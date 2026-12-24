@@ -8,6 +8,7 @@ import { dirname, join, posix } from "node:path";
 // Windows needs T3 without its .cmd launcher, Git's bash instead of WSL's, and its own paths.
 
 export const isWindows = process.platform === "win32";
+export const isLinux = process.platform === "linux";
 
 /** A program as execFile takes it: `args` go before the caller's, `env` on top of the process's. */
 export type Program = { command: string; args: string[]; env?: Record<string, string> };
@@ -111,5 +112,8 @@ export const joinOn = (base: string, ...parts: string[]) => (base.startsWith("/"
 export const runnerStopPath = () => join(dirname(runnerLogPath()), "runner.stop");
 
 /** Where the installed runner writes its log. */
-export const runnerLogPath = () =>
-  isWindows ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "projecthub-factory", "runner.log") : join(homedir(), "Library/Logs/projecthub-factory/runner.log");
+export function runnerLogPath() {
+  if (isWindows) return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "projecthub-factory", "runner.log");
+  if (isLinux) return join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "projecthub-factory/runner.log");
+  return join(homedir(), "Library/Logs/projecthub-factory/runner.log");
+}

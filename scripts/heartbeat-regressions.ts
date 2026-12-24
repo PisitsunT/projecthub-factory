@@ -9,9 +9,10 @@ const { db } = await import("../db/client");
 const { jobs, machines } = await import("../db/schema");
 const { isOnline, heartbeatSchema, inventorySchema, parseHeartbeat } = await import("../lib/machine");
 const { parseConnectStatus, readProjects } = await import("../lib/t3-state");
-const { collectHeartbeat, createBeat, identify, inventoryReporter, parseDf, parseOrigin, parseVmStat, writeHeartbeat, writeInventory } = await import("../runner/heartbeat");
+const { collectHeartbeat, createBeat, identify, inventoryReporter, linuxMachineId, parseDf, parseMeminfo, parseOrigin, parseVmStat, writeHeartbeat, writeInventory } = await import("../runner/heartbeat");
 const { claimLaunch, releaseLaunch } = await import("../runner/ops");
 const { linearJob } = await import("./fixtures");
+const { runnerUnit } = await import("./install-runner-linux");
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures/heartbeat", name), "utf8");
 
@@ -34,6 +35,23 @@ assert.deepEqual(
   "df reports available and total from the 1024-blocks table",
 );
 assert.throws(() => parseDf("Filesystem   1024-blocks"), "garbled df throws");
+assert.deepEqual(
+  parseMeminfo("MemTotal:       16000000 kB\nMemFree:          500000 kB\nMemAvailable:   12000000 kB\n"),
+  { usedBytes: 4_000_000 * 1024, totalBytes: 16_000_000 * 1024 },
+  "memory in use on Linux excludes the disk cache",
+);
+assert.throws(() => parseMeminfo("MemTotal: 16000000 kB"), "meminfo without a needed line throws");
+
+const etc = "0123456789abcdef0123456789abcdef";
+assert.match(linuxMachineId(`${etc}\n`)!, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+assert.equal(linuxMachineId(etc), linuxMachineId(`${etc}\n`), "the same machine keeps its id");
+assert.ok(!linuxMachineId(etc)!.replaceAll("-", "").includes(etc.slice(0, 12)), "the machine's own value isn't sent");
+for (const bad of ["", "uninitialized\n"]) assert.equal(linuxMachineId(bad), undefined, "a machine-id that isn't set");
+
+const unit = runnerUnit({ bun: "/home/a b/bun", root: "/srv/100%/$x", path: "/usr/bin:/bin", t3: '/t"3', log: "/var/log/r.log" });
+for (const line of ['ExecStart="/home/a b/bun" "/srv/100%%/$$x/runner/index.ts"', "WorkingDirectory=/srv/100%%/$x", 'Environment="PATH=/usr/bin:/bin"', 'Environment="T3CODE_CLI_PATH=/t\\"3"', "StandardOutput=append:/var/log/r.log"]) {
+  assert.ok(unit.split("\n").includes(line), `${line}\n${unit}`);
+}
 
 assert.equal(parseOrigin("git@github.com:PisitsunT/projecthub-factory.git\n"), "PisitsunT/projecthub-factory", "an ssh remote");
 assert.equal(parseOrigin("https://github.com/ski043/factory-demo"), "ski043/factory-demo", "an https remote");
@@ -99,9 +117,9 @@ const path = process.env.PATH;
 process.env.PATH = "/nonexistent";
 try {
   assert.deepEqual(
-    await identify(),
+    await identify(undefined, "/nonexistent"),
     { id: `hostname:${hostname()}`, name: hostname(), idFrom: "hostname" },
-    "without ioreg the runner falls back to the host name instead of crashing",
+    "without the system's id the runner falls back to the host name instead of crashing",
   );
 } finally {
   process.env.PATH = path;

@@ -10,7 +10,9 @@ async function Panel() {
   await connection();
   const user = await assertUser();
   const machines = await load(machinesQuery(await assertMachineScope()));
-  return <Machines machines={machines} me={user.email} />;
+  // Vercel names the repo it deployed.
+  const { VERCEL_GIT_REPO_OWNER: owner = "<you>", VERCEL_GIT_REPO_SLUG: slug = "projecthub-factory" } = process.env;
+  return <Machines machines={machines} me={user.email} repoUrl={`https://github.com/${owner}/${slug}.git`} />;
 }
 
 export default function MachinesPage() {
