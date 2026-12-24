@@ -7,7 +7,7 @@ import { intents, jobs, taskComments, taskImages as images, tasks } from "../../
 import type { Stage } from "../events";
 import { panelUrl } from "../panel-url";
 import { checkMachine, claimIntent } from "../task-claims";
-import { taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
+import { taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
 import type { Job as AnyJob, FiledJob, SourceAdapter } from "./types";
@@ -73,7 +73,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
         key: taskKey(t.number),
         title: t.title,
         url: `${panelUrl()}${taskPath(taskKey(t.number))}`,
-        description: t.description,
+        description: taskBrief(t),
         machineId: t.machine_id,
         writeback: { kind: "board" as const, taskId: t.id },
         sourceState: { announced: false, overrides: t.overrides },

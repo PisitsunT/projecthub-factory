@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { MachineRow, TaskRow } from "@/db/schema";
 import type { TaskOutcome } from "@/lib/task-actions";
-import { TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
+import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
 
 /** Runs one task action at a time and says how it went. */
 export function useTaskAction() {
@@ -45,6 +45,7 @@ export function StartButton({ task, size = "xs" }: { task: Pick<TaskRow, "id" | 
 /** A task no runner has claimed: its page on click, and Start while it is only written down. */
 export function TaskCard({ task, machines }: { task: TaskRow; machines: ReadonlyMap<string, MachineRow> }) {
   const key = taskKey(task.number);
+  const issue = task.issue_url && issueRef(task.issue_url);
   const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? task.machine_id);
   return (
     <div data-card={task.id} className="relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input">
@@ -58,6 +59,11 @@ export function TaskCard({ task, machines }: { task: TaskRow; machines: Readonly
       )}
       <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
         <span className="shrink-0 font-mono">{key}</span>
+        {issue && (
+          <span className="shrink-0" title={`From GitHub issue ${issue.text}`}>
+            #{issue.number}
+          </span>
+        )}
         {task.assignee && <Assignee email={task.assignee} />}
         <span className="ms-auto flex shrink-0 items-center gap-2">
           {machine && task.status !== "ready" && (

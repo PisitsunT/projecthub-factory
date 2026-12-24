@@ -237,6 +237,7 @@ The Jobs page and the Inbox have a repository filter in the header. It is kept i
 **Start a job.** Either:
 
 - In the panel, click **New job**, then write a title, a description, and optionally paste or drop images. **Start now** hands the task to the runners; **Add to backlog** keeps it in the Board's first column until someone presses **Start**.
+- On GitHub, add the `factory` label to an issue in a repo listed under **Repositories**. It appears in the Board's Backlog; press **Start** when you want it done. Taking the label off or closing the issue takes it out of the backlog again; a task already started is stopped on its own page. The task keeps the issue's text from when it was labelled, so to copy a later edit, take the label off and add it again. The pull request closes the issue when it merges into the default branch. Images in the issue stay links and are not downloaded.
 - With Linear connected, add the `factory` label to an issue in Todo.
 - In Slack, type `/factory <what to build>`, or pick **Send to factory** from a message's ⋯ menu. Both open the same form ([Connecting Slack](#connecting-slack)).
 

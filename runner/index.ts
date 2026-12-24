@@ -34,6 +34,7 @@ const { syncOverrideLabels } = await import("./overrides");
 const { baseImageIdle, rebuildBaseImage, stopBaseImage } = await import("./base-image");
 const { advanceOnboarding, onboardRepo, repoPushed, requestRebuild } = await import("./onboarding");
 const { repoPushDetailSchema } = await import("../lib/webhooks");
+const { syncIssues } = await import("./issues");
 const { notifySlack, sendSlackTest, slackFromEnv } = await import("./slack");
 const { keepSubscribed } = await import("./realtime");
 type IntentRow = typeof intents.$inferSelect;
@@ -252,6 +253,7 @@ if (process.argv.includes("--once")) {
   await beat({ inventory: false });
   await serial("registry", ops.registerCheckouts);
   await serial("reconcile", startupReconcile);
+  await serial("issues", () => syncIssues());
   if (slackFromEnv()) await serial("slack", () => notifySlack());
   takeIntents(await openIntents());
   await queue.idle();
@@ -318,12 +320,16 @@ await realtime.start();
 const hourlyCleanup = everyAtMost(3_600_000, () => ops.cleanup());
 const labelSync = ops.config.factory.syncLinearLabels ? everyAtMost(86_400_000, () => syncOverrideLabels()) : undefined;
 if (ops.config.factory.syncLinearLabels) void serial("labelSync", () => syncOverrideLabels());
+// The webhook imports a labelled issue at once; this catches the ones it missed.
+const issueSync = everyAtMost(600_000, () => syncIssues());
+void serial("issues", () => syncIssues());
 setInterval(() => {
   void serial("tick", async () => {
     const result = { ...(await tick()), ...(await launchAndAnnounce()) };
     const cleaned = await hourlyCleanup();
     const labels = await labelSync?.();
-    return { ...result, ...(cleaned !== undefined && { cleaned }), ...(labels !== undefined && { labels }) };
+    const issues = await issueSync();
+    return { ...result, ...(cleaned !== undefined && { cleaned }), ...(labels !== undefined && { labels }), ...(issues !== undefined && { issues }) };
   });
   // Its own step, so a snapshot that takes minutes never pushes the tick past its timeout.
   void serial("onboarding", () => advanceOnboarding());
