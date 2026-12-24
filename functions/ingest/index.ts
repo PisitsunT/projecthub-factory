@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { attachDatabasePool } from "@neon/functions";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "../../db/schema";
@@ -9,7 +9,7 @@ import { ingest } from "../../lib/ingest";
 import { applyIssueChange, issueChange, type IssueChange } from "../../lib/issue-intake";
 import { isJobSource, sourceFor } from "../../lib/sources";
 import type { JobSource } from "../../lib/sources/types";
-import { githubIntent, githubPushIntent, verifyGithub, type IntentDraft } from "../../lib/webhooks";
+import { githubIntent, githubPushIntent, pushedRepo, verifyGithub, type IntentDraft } from "../../lib/webhooks";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
 attachDatabasePool(pool);
@@ -76,7 +76,16 @@ async function githubWebhook(request: Request) {
   const event = request.headers.get("x-github-event") ?? "?";
   if (!deliveryId) return Response.json({ error: "missing X-GitHub-Delivery" }, { status: 400 });
   const body = JSON.parse(raw) as unknown;
-  return Response.json(await record("github", deliveryId, event, body, [githubIntent(event, body), githubPushIntent(event, body)], issueChange(event, body)));
+  const base = await namedBase(pushedRepo(event, body));
+  return Response.json(await record("github", deliveryId, event, body, [githubIntent(event, body, base), githubPushIntent(event, body, base)], issueChange(event, body)));
+}
+
+/** The base branch the owner named for the repo; null when they named none or the repo is not registered. */
+async function namedBase(repo: string | null) {
+  if (!repo) return null;
+  const { repo: name, base_branch } = schema.repoSettings;
+  const [row] = await db.select({ base: base_branch }).from(schema.repoSettings).where(sql`lower(${name}) = lower(${repo})`);
+  return row?.base ?? null;
 }
 
 async function ingestEvents(request: Request) {

@@ -5,7 +5,8 @@ import { z } from "zod";
 import { db } from "../db/client";
 import { repoSettings, type RepoSettingsRow } from "../db/schema";
 import type { RepoName } from "../lib/github/app";
-import { fileOnDefaultBranch } from "../lib/github/installation";
+import { baseBranch, withBaseBranch } from "../lib/base-branch";
+import { fileOnBranch } from "../lib/github/installation";
 import { github } from "../lib/github/pulls";
 import { HostGoneError, type JobHost } from "../lib/host";
 import { createSandbox, deleteSnapshot, modal, modalHost, rememberSandbox, terminateSandbox } from "../lib/modal-host";
@@ -45,19 +46,19 @@ import { thisMachine } from "./heartbeat";
 import { startThread } from "./launch";
 import { launchSettings } from "./ops";
 import { leasedSlots, loginFailed, TOKEN_REFRESH_MS, uniqueViolation, writeBackLogin } from "./lifecycle";
-import { CodexLoginError, sandboxHarness, sandboxRuntime, sandboxSecrets, setupSandbox, usableSlots, writeGithubToken } from "./sandbox";
+import { cloneRepo, CodexLoginError, sandboxHarness, sandboxRuntime, sandboxSecrets, setupSandbox, usableSlots, writeGithubToken } from "./sandbox";
 import { threads } from "./threads";
 
 // Runs a repo's onboarding on Modal, tracked on its registry row rather than as a job. Each step is
 // short and the tick advances it, so nothing long ever holds the runner's queue:
 //
-//   onboard   main has a valid recipe: take it (its checks run in the image build). Otherwise an
+//   onboard   the base branch has a valid recipe: take it (its checks run in the image build). Otherwise an
 //             agent run: a sandbox from the base image, T3 started as for a job, one thread on the
 //             Settings harness with playbooks/onboarding.md, which commits the recipe on
 //             factory/onboarding, opens its PR and writes ONBOARDING_RESULT
 //   agent     the tick waits for the thread to settle, reads the result, hands the login back and
 //             ends the sandbox; the recipe then needs secrets (needs_input) or goes to building
-//   build     a sandbox from the base image clones origin/main, installs and sets up in the
+//   build     a sandbox from the base image clones the base branch, installs and sets up in the
 //             background; once it exits 0 the token and the build files go, the filesystem is
 //             snapshotted to the repo's warm image, and the old image is deleted
 //
@@ -77,7 +78,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message.spli
 
 /** What onboarding reads from outside the database; regressions replace any of it. */
 export const onboardingRuntime = {
-  committedRecipe: (repo: string): Promise<string | null> => fileOnDefaultBranch(repo as RepoName, RECIPE_PATH),
+  /** `base` is the branch the repo names as its base; null reads GitHub's default branch. */
+  committedRecipe: (repo: string, base: string | null): Promise<string | null> => fileOnBranch(repo as RepoName, RECIPE_PATH, base),
   bugbotRan: (prUrl: string): Promise<boolean> => github.bugbotRan(prUrl),
   playbook: () => readFileSync(PLAYBOOK, "utf8"),
   now: () => new Date(),
@@ -213,20 +215,21 @@ async function applyRecipe(repo: string, recipe: Recipe, extra: Partial<Onboardi
   return updated?.onboarding_state ?? null;
 }
 
-function agentMessage(repo: string, detail: OnboardingDetail, committedError: string | undefined) {
-  return [
+function agentMessage(repo: string, detail: OnboardingDetail, committedError: string | undefined, base: string | null) {
+  const message = [
     `Onboard ${repo} to projecthub-factory: write its setup recipe, ${RECIPE_PATH}, prove it, and open a pull request with it.`,
     "",
     `This is an unattended onboarding run. Follow the playbook below. The repo is cloned at ${REPO_DIR}; your worktree is on branch ${ONBOARDING_BRANCH}. Write the result to ${ONBOARDING_RESULT} last, then end the turn.`,
-    ...(committedError ? ["", `main already has a ${RECIPE_PATH}, but the factory cannot use it: ${committedError} Fix it in your recipe.`] : []),
+    ...(committedError ? ["", `${baseBranch({ base_branch: base })} already has a ${RECIPE_PATH}, but the factory cannot use it: ${committedError} Fix it in your recipe.`] : []),
     ...((detail.secretsSet ?? []).length > 0 ? ["", `These env vars have values in this sandbox already: ${detail.secretsSet!.join(", ")}.`] : []),
     "",
     onboardingRuntime.playbook(),
   ].join("\n");
+  return withBaseBranch(message, base);
 }
 
 /**
- * Starts onboarding a repo: main's recipe when it has a valid one, else an agent run that writes
+ * Starts onboarding a repo: its base branch's recipe when it has a valid one, else an agent run that writes
  * one. A runner that cannot start sandboxes says why on the row; the owner retries from the panel.
  */
 export async function onboardRepo(repo: string) {
@@ -237,7 +240,7 @@ export async function onboardRepo(repo: string) {
     return { repo, skipped: `${detail.run.kind === "agent" ? "an agent" : "a build"} run is in flight` };
   }
   if (row.onboarding_state !== "analyzing") await update(repo, (_r, d) => ({ state: "analyzing", detail: { ...d, failure: undefined } }));
-  const committed = await onboardingRuntime.committedRecipe(repo);
+  const committed = await onboardingRuntime.committedRecipe(repo, row.base_branch);
   const parsed = committed === null ? null : parseRecipe(committed);
   if (parsed?.ok) {
     const state = await applyRecipe(repo, parsed.recipe, { recipeSource: "committed", checks: undefined, summary: undefined });
@@ -286,10 +289,11 @@ async function runAgent(repo: string, run: StartedRun, host: JobHost, committedE
     const [row] = await db.select().from(repoSettings).where(eq(repoSettings.repo, repo));
     const detail = parseDetail(row?.onboarding_detail);
     const githubToken = await sandboxRuntime.githubToken(repo as RepoName);
-    const setup = { repo, choice, hasClaude: Boolean(claudeToken), codex: { slot, auth: sandboxRuntime.slotAuth(slot) }, githubToken, ingest: null };
+    const base = row?.base_branch ?? null;
+    const setup = { repo, base, choice, hasClaude: Boolean(claudeToken), codex: { slot, auth: sandboxRuntime.slotAuth(slot) }, githubToken, ingest: null };
     const outcome = await setupSandbox(host, setup, limits.codexModel);
     await host.run("mkdir", ["-p", BUILD_DIR], { timeoutMs: 30_000 });
-    const threadId = await startThread(host, REPO_DIR, ONBOARDING_BRANCH, `Onboard ${repo}`, agentMessage(repo, detail, committedError), outcome.choice);
+    const threadId = await startThread(host, REPO_DIR, ONBOARDING_BRANCH, `Onboard ${repo}`, agentMessage(repo, detail, committedError, base), outcome.choice, baseBranch(row));
     await update(repo, (_r, d) => (d.run?.sandboxId === run.sandboxId ? { detail: { ...d, run: { ...run, threadId } } } : null));
     log("onboarding:agent-started", { repo, sandbox: run.sandboxId, threadId, harness: outcome.choice });
     return { repo, agent: threadId };
@@ -349,11 +353,11 @@ async function advanceAgent(row: RepoSettingsRow, run: StartedRun) {
   return { repo: row.repo, recipe: "agent", prUrl, state };
 }
 
-/** In the sandbox: the token, the clone at origin/main, and the build script started in the background. */
-export async function startImageBuild(host: JobHost, { repo, recipe, githubToken, checks }: { repo: string; recipe: Recipe; githubToken: string; checks: boolean }) {
+/** In the sandbox: the token, the clone at the base branch, and the build script started in the background. */
+export async function startImageBuild(host: JobHost, { repo, base, recipe, githubToken, checks }: { repo: string; base: string | null; recipe: Recipe; githubToken: string; checks: boolean }) {
   await host.run("mkdir", ["-p", BUILD_DIR], { timeoutMs: 30_000 });
   await writeGithubToken(host, githubToken);
-  await host.run("git", ["clone", "--quiet", `https://github.com/${repo}.git`, REPO_DIR], { timeoutMs: 300_000 });
+  await cloneRepo(host, repo, base);
   await host.writeFile(BUILD_FILES.script, buildScript(recipe, REPO_DIR, { checks }));
   const code = BUILD_FILES.code;
   await host.run(
@@ -403,7 +407,7 @@ async function startBuild(row: RepoSettingsRow, image: SandboxImage) {
     return undefined;
   }
   try {
-    await startImageBuild(created.host, { repo: row.repo, recipe, githubToken: await sandboxRuntime.githubToken(row.repo as RepoName), checks });
+    await startImageBuild(created.host, { repo: row.repo, base: row.base_branch, recipe, githubToken: await sandboxRuntime.githubToken(row.repo as RepoName), checks });
     log("onboarding:build-started", { repo: row.repo, sandbox: created.sandboxId, checks });
     return { repo: row.repo, build: created.sandboxId };
   } catch (error) {
@@ -485,31 +489,35 @@ export async function requestRebuild(repo: string, reason: string) {
 }
 
 /**
- * A push to a registered repo's default branch. One touching the recipe takes main's recipe; one
- * touching its warmKey rebuilds. A repo whose agent is still writing its recipe is left alone.
+ * A push to a registered repo's base branch, or a new choice of it (writeRepository). One touching
+ * the recipe takes that branch's recipe; one touching its warmKey rebuilds. A repo whose agent is
+ * still writing its recipe is left alone.
  */
 export async function repoPushed(push: RepoPushDetail) {
   const [row] = await db.select().from(repoSettings).where(sql`lower(${repoSettings.repo}) = lower(${push.repo})`);
   if (!row?.onboarding_state) return { repo: push.repo, skipped: "not onboarded" };
+  const base = baseBranch(row);
   const detail = parseDetail(row.onboarding_detail);
   if (detail.run?.kind === "agent") return { repo: row.repo, skipped: "the onboarding agent is still running" };
   const recipeChanged = push.truncated || push.files.includes(RECIPE_PATH);
   if (!recipeChanged && !(detail.recipe && warmKeyTouched(detail.recipe, push.files))) return { repo: row.repo, skipped: "nothing the warm image depends on changed" };
   if (recipeChanged) {
-    const text = await onboardingRuntime.committedRecipe(row.repo);
+    const text = await onboardingRuntime.committedRecipe(row.repo, row.base_branch);
     const parsed = text === null ? null : parseRecipe(text);
+    // The recipe is still used, but the branch lacks it, so threads have to be told its commands (unmergedRecipe).
+    if (text === null && detail.recipeSource === "committed") await update(row.repo, (_r, d) => ({ detail: { ...d, recipeSource: "agent" } }));
     if (parsed?.ok) {
       const changed = !detail.recipe || recipeHash(parsed.recipe) !== recipeHash(detail.recipe) || detail.recipeSource !== "committed";
       if (changed) {
         await update(row.repo, (_r, d) => ({ detail: { ...d, recipe: parsed.recipe, recipeSource: "committed" } }));
-        return requestRebuild(row.repo, "the recipe changed on main");
+        return requestRebuild(row.repo, `the recipe changed on ${base}`);
       }
     } else if (parsed && !parsed.ok) {
-      return fail(row.repo, `main's ${RECIPE_PATH} is not a valid recipe: ${parsed.error}`);
+      return fail(row.repo, `${base}'s ${RECIPE_PATH} is not a valid recipe: ${parsed.error}`);
     }
   }
   if (!detail.recipe) return { repo: row.repo, skipped: "no recipe yet" };
-  return requestRebuild(row.repo, push.truncated ? "a push to main changed more than the factory can list" : recipeChanged ? "the recipe changed on main" : "dependencies changed on main");
+  return requestRebuild(row.repo, push.truncated ? `a push to ${base} changed more than the factory can list` : recipeChanged ? `the recipe changed on ${base}` : `dependencies changed on ${base}`);
 }
 
 /**

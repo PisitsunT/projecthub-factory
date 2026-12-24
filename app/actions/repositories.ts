@@ -3,7 +3,8 @@
 import { db } from "@/db/client";
 import { machines } from "@/db/schema";
 import { auth } from "@/lib/auth/server";
-import { installationRepos } from "@/lib/github/installation";
+import type { RepoName } from "@/lib/github/app";
+import { branchExists, installationRepos } from "@/lib/github/installation";
 import { reportedHarnesses } from "@/lib/machine";
 import { modalEnvConfigured, modalSecretStore } from "@/lib/modal-secrets";
 import {
@@ -39,6 +40,7 @@ export async function saveRepository(input: RepositoryInput) {
       user,
       registry,
       harnesses: async () => reportedHarnesses(await db.select().from(machines), Date.now()),
+      branchExists: (repo, branch) => branchExists(repo as RepoName, branch),
       save: (choice, by) => writeRepository(db, choice, by, new Date()),
     },
     input,

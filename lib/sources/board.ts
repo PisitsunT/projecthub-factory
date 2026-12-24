@@ -5,9 +5,10 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema";
 import { intents, jobs, taskComments, taskImages as images, tasks } from "../../db/schema";
 import type { Stage } from "../events";
+import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
 import { checkMachine, claimIntent } from "../task-claims";
-import { taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
+import { issueRef, taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
 import type { Job as AnyJob, FiledJob, SourceAdapter } from "./types";
@@ -35,6 +36,11 @@ const STOPPED: Partial<Record<TaskStatus, string>> = {
   backlog: "the task was moved back to the backlog",
 };
 const DELETED = "the task was deleted from the Board";
+
+/** What the Board asks of GitHub; regressions replace it. Loaded when used, since the panel and ingest bundle this adapter too. */
+export const boardRuntime = {
+  closeIssue: async (repo: string, number: number) => (await import("../github/issues")).closeIssue(repo as RepoName, number),
+};
 
 export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<"board"> {
   let loaded: Db | undefined;
@@ -94,10 +100,14 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
     async writeBack(job, { stage, eventId }) {
       const action = WRITE_BACK[stage];
       if (!action) return false;
-      if (!(await taskOf(job.external_id))) throw new SourceGoneError(`${job.key} is no longer on the Board`);
+      const task = await taskOf(job.external_id);
+      if (!task) throw new SourceGoneError(`${job.key} is no longer on the Board`);
       if (action.comment) await comment(job.external_id, `stage:${eventId}`, action.comment(job));
       // A run the owner stopped fails, but its task stays canceled; a merge counts whatever they chose.
       if (action.status) await setStatus(job.external_id, action.status, stage === "merged" ? undefined : ne(tasks.status, "canceled"));
+      // Last, so GitHub being down holds back nothing on the Board; the write-back is then tried again.
+      const issue = stage === "merged" && task.issue_url ? issueRef(task.issue_url) : undefined;
+      if (issue) await boardRuntime.closeIssue(issue.repo, issue.number);
       return true;
     },
 

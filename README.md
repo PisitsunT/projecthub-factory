@@ -194,7 +194,7 @@ Run the commands from Git Bash. What differs:
 
 ## Add your repo
 
-A target repo is any git repo whose `origin` is on GitHub and whose default branch is `main`. The GitHub App must be installed on it.
+A target repo is any git repo whose `origin` is on GitHub. The GitHub App must be installed on it. Jobs work on `main` unless you name another **Base branch** for the repo under [Repositories](#repositories); commit what `install-target` writes to that branch, since a job only sees what is on it.
 
 ```sh
 bun scripts/install-target.ts ~/code/my-app
@@ -216,17 +216,19 @@ Then restart the runner so it loads the new repo: `bun scripts/install-runner.ts
 
 ## Repositories
 
-The factory can work in several repos. **Repositories** in the panel lists each one with its open jobs, its last job, where its jobs can run (Modal, a runner's local checkout, or neither yet) and how far the factory may merge there. Open a repo to change its display name, make it the default, disable it, give it a default harness and place, or set merging and **Require Bugbot review**.
+The factory can work in several repos. **Repositories** in the panel lists each one with its open jobs, its last job, where its jobs can run (Modal, a runner's local checkout, or neither yet) and how far the factory may merge there. Open a repo to change its display name or base branch, make it the default, disable it, give it a default harness and place, or set merging and **Require Bugbot review**.
 
 **New job** has a Repository select. A Linear issue picks its repo with a child of the **Repository** label group in Linear, named by the repo's display name (`factory-demo` for `ski043/factory-demo` unless you rename it). An issue without one goes to the default repo. A label that names an unknown or disabled repo also goes to the default, and the task or issue gets one comment saying so.
 
 Per repo, a default harness and place apply when the ticket has no Harness or Runs on label: the ticket's label beats the repo default, which beats Settings. A local run needs the runner's checkout of the repo; without one the job runs in a Modal sandbox when Modal is ready, and otherwise stays queued.
 
+A repo's **Base branch** is where its jobs start and what their pull requests merge into, such as `develop`; empty means `main`. The branch must exist on GitHub. A job keeps the base it started with, and the factory refuses to merge a pull request that targets another branch until you change its base on GitHub.
+
 To add a repo, click **Add repository** on the Repositories page and pick one of the repos the GitHub App can reach. **Grant access to more repositories** opens the App's installation settings when the one you want is missing. The factory then onboards it without you:
 
-1. If the repo's `main` has a `.factory/setup.json`, the factory uses it. Otherwise an agent reads the repo in a Modal sandbox, writes that setup recipe, runs the setup and every check until they pass, and opens a pull request titled **Add the factory setup recipe**. Merge it when it looks right.
+1. If the repo's base branch has a `.factory/setup.json`, the factory uses it. Otherwise an agent reads the repo in a Modal sandbox, writes that setup recipe, runs the setup and every check until they pass, and opens a pull request titled **Add the factory setup recipe**. Merge it when it looks right.
 2. If the recipe names secrets the checks need, the repo shows **Needs input** with each name and what it is for. Paste the values in the repo's detail pane, or, when the panel has no Modal token, run the command it shows on the runner Mac (`bun scripts/repo-secret.ts owner/name NAME`), which asks for the value without echoing it. Values go straight to a Modal secret for that repo and are never stored by the factory.
-3. The factory builds a warm sandbox image with the repo cloned and set up, and the repo turns **Ready**. Its Modal jobs start from that image, and a push to `main` that changes the recipe or a lockfile rebuilds it in the background.
+3. The factory builds a warm sandbox image with the repo cloned and set up, and the repo turns **Ready**. Its Modal jobs start from that image, and a push to the base branch that changes the recipe or a lockfile rebuilds it in the background.
 
 The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
 
@@ -237,7 +239,7 @@ The Jobs page and the Inbox have a repository filter in the header. It is kept i
 **Start a job.** Either:
 
 - In the panel, click **New job**, then write a title, a description, and optionally paste or drop images. **Start now** hands the task to the runners; **Add to backlog** keeps it in the Board's first column until someone presses **Start**.
-- On GitHub, add the `factory` label to an issue in a repo listed under **Repositories**. It appears in the Board's Backlog; press **Start** when you want it done. Taking the label off or closing the issue takes it out of the backlog again; a task already started is stopped on its own page. The task keeps the issue's text from when it was labelled, so to copy a later edit, take the label off and add it again. The pull request closes the issue when it merges into the default branch. Images in the issue stay links and are not downloaded.
+- On GitHub, add the `factory` label to an issue in a repo listed under **Repositories**. It appears in the Board's Backlog; press **Start** when you want it done. Taking the label off or closing the issue takes it out of the backlog again; a task already started is stopped on its own page. The task keeps the issue's text from when it was labelled, so to copy a later edit, take the label off and add it again. The factory closes the issue when the pull request merges, whichever branch it merges into. Images in the issue stay links and are not downloaded.
 - With Linear connected, add the `factory` label to an issue in Todo.
 - In Slack, type `/factory <what to build>`, or pick **Send to factory** from a message's ⋯ menu. Both open the same form ([Connecting Slack](#connecting-slack)).
 

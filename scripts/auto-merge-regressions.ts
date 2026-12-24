@@ -2,6 +2,7 @@ import "./test-guard";
 import assert from "node:assert/strict";
 import { eq, inArray, like } from "drizzle-orm";
 import type { MergeAssessment } from "../lib/assessment";
+import type { JobId } from "../lib/sources/shapes";
 
 const { db } = await import("../db/client");
 const { auditLog, events, jobEvidence, jobs, repoSettings, runs } = await import("../db/schema");
@@ -15,7 +16,7 @@ const { hosts } = await import("../lib/host");
 const { github, mergeMethodOf, failedChecksOf, pullsClient } = await import("../lib/github/pulls");
 const { DECISION_MARKER, prCommentBody, sourceCommentBody } = await import("../lib/merge-comments");
 const { writeRepoAutonomy } = await import("../lib/settings");
-const { decideMerges, RECHECK_MS } = await import("../runner/merge-decision");
+const { approveMerge, decideMerges, RECHECK_MS } = await import("../runner/merge-decision");
 const { revertDeps, watchMerges } = await import("../runner/post-merge");
 const { runnerEventId } = await import("../lib/stages");
 const { config, ingestClient, postMerged } = await import("../runner/ops");
@@ -347,6 +348,26 @@ try {
   await decideMerges({ only: [TRIALED], now: at(31) + RECHECK_MS });
   assert.equal(notesOf(TRIALED).length, 2, "an unchanged decision posts nothing");
   assert.equal(writes.filter((w) => w.method === "PATCH" || (w.method === "POST" && w.path.endsWith("/comments"))).length, 7, "six PRs commented, one edit");
+
+  // --- a PR into another branch than the job's base is never merged, by the factory or on approval
+  const WRONG = await job("WRONG", AUTO, 20);
+  await db.update(jobs).set({ base_branch: "develop" }).where(eq(jobs.key, WRONG));
+  const wrong = "The pull request targets main, but this job's base branch is develop. Change the base on GitHub, then merge.";
+  assert.deepEqual(await decideMerges({ only: [WRONG], now: at(32) }), [`${WRONG}:handover`]);
+  assert.deepEqual((await decision(WRONG)).reasons, [wrong]);
+  assert.deepEqual(await approveMerge((await row(WRONG)).id as JobId, { actor: "owner@example.com", headSha: "h20", via: "inbox" }, at(33)), { blocked: wrong });
+  // Right when decided, changed on GitHub before the merge.
+  const MOVED = await job("MOVED", AUTO, 21);
+  await db.update(jobs).set({ base_branch: "develop" }).where(eq(jobs.key, MOVED));
+  let baseReads = 0;
+  Object.defineProperty(pulls.get(pullKey(AUTO, 21))!, "base", { get: () => (baseReads++ === 0 ? "develop" : "main") });
+  assert.deepEqual(await decideMerges({ only: [MOVED], now: at(32) }), [`${MOVED}:merge`]);
+  assert.ok(baseReads > 1, "the base is read again right before the merge");
+  assert.equal(putsTo(AUTO, 20).length + putsTo(AUTO, 21).length, 0);
+  const RIGHT = await job("RIGHT", AUTO, 22, { base: "develop" });
+  await db.update(jobs).set({ base_branch: "develop" }).where(eq(jobs.key, RIGHT));
+  assert.deepEqual(await decideMerges({ only: [RIGHT], now: at(32) }), [`${RIGHT}:merge`, `${RIGHT}:merged`]);
+  assert.equal((await decision(RIGHT)).merged!.base, "develop");
 
   // --- post-merge watch
   checksOf.set("m1", { runs: [checkRun("ci", "success")], statuses: [] });

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DEFAULT_BASE } from "../lib/base-branch";
 import type { FactoryConfig, SandboxLimits } from "../lib/config";
 import type { ExecError } from "../lib/exec";
 import { sandboxTokens, type RepoName } from "../lib/github/app";
@@ -189,6 +190,8 @@ export type CodexLogin = { slot: string; auth: string };
 
 export type SandboxSetup = {
   repo: string;
+  /** The base branch the repo names in the registry, if any: checked out in the clone, whose committed wiring the thread runs with. */
+  base?: string | null;
   choice: HarnessChoice;
   hasClaude: boolean;
   /** A leased slot's Codex login; null for a Claude Code job, which holds none. */
@@ -206,14 +209,18 @@ export type SandboxSetup = {
 
 const WARM_SETUP_TIMEOUT_MS = 180_000;
 
+/** Clones the repo to REPO_DIR with its base branch checked out, or GitHub's default branch when the repo names none. */
+export const cloneRepo = (host: JobHost, repo: string, base: string | null) =>
+  host.run("git", ["clone", "--quiet", ...(base ? ["--branch", base] : []), `https://github.com/${repo}.git`, REPO_DIR], { timeoutMs: 300_000 });
+
 /**
- * A warm image has the repo cloned at the commit it was built from: bring it to origin/main and run
+ * A warm image has the repo cloned at the commit it was built from: bring it to the base branch and run
  * the recipe's setup again, which only adds what changed since. A setup that fails or runs long is
  * logged and the launch goes on; the thread's own worktree installs what it needs.
  */
-async function refreshWarmCheckout(host: JobHost, repo: string, setup: readonly string[]) {
+async function refreshWarmCheckout(host: JobHost, repo: string, base: string, setup: readonly string[]) {
   await host.run("git", ["-C", REPO_DIR, "fetch", "--quiet", "origin", "--prune"], { timeoutMs: 120_000 });
-  await host.run("git", ["-C", REPO_DIR, "checkout", "--quiet", "-B", "main", "origin/main"], { timeoutMs: 60_000 });
+  await host.run("git", ["-C", REPO_DIR, "checkout", "--quiet", "-B", base, `origin/${base}`], { timeoutMs: 60_000 });
   const started = Date.now();
   for (const command of setup) {
     const left = WARM_SETUP_TIMEOUT_MS - (Date.now() - started);
@@ -252,8 +259,8 @@ export async function setupSandbox(host: JobHost, setup: SandboxSetup, codexMode
   await host.writeFile(`${T3_USERDATA}/settings.json`, json(t3Settings(choice, hasClaude)));
   if (setup.ingest !== null) await writeSecretFile(host, INGEST_CONFIG_PATH, setup.ingest);
   await writeGithubToken(host, setup.githubToken);
-  if (setup.warm) await refreshWarmCheckout(host, setup.repo, setup.warm.setup);
-  else await host.run("git", ["clone", "--quiet", `https://github.com/${setup.repo}.git`, REPO_DIR], { timeoutMs: 300_000 });
+  if (setup.warm) await refreshWarmCheckout(host, setup.repo, setup.base ?? DEFAULT_BASE, setup.warm.setup);
+  else await cloneRepo(host, setup.repo, setup.base ?? null);
   await wire(host);
   if (!(await pstackEnabled(host))) sandboxRuntime.log("sandbox:no-pstack", { repo: setup.repo, plugin: PSTACK_PLUGIN });
   await startT3(host);
@@ -262,7 +269,7 @@ export async function setupSandbox(host: JobHost, setup: SandboxSetup, codexMode
 }
 
 /**
- * T3 cuts each thread's worktree from origin/main, so the repo's committed wiring is what the
+ * T3 cuts each thread's worktree from the base branch, so the repo's committed wiring is what the
  * thread sees. That runs the shims in the home directory, written here for the sandbox's copy; wiring
  * from before the shims names a checkout, and each one becomes a link to the copy. User-level wiring
  * covers a repo that commits none.

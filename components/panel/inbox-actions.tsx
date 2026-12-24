@@ -186,7 +186,7 @@ function ApproveButton({ job, headSha, disabled, loading, onApprove }: { job: Jo
             <span className="font-medium text-foreground">{job.title}</span>
             <span>
               The factory merges {headSha ? <span className="font-mono">{headSha.slice(0, 7)}</span> : "the latest commit"} into{" "}
-              <span className="font-mono">{job.repo}</span> the way it merges on its own, then watches main. A newer push, a red or running check, a conflict, or
+              <span className="font-mono">{job.repo}</span> the way it merges on its own, then watches the base branch. A newer push, a red or running check, a conflict, or
               GitHub refusing the merge still stops it.
             </span>
           </AlertDialogDescription>

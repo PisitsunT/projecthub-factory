@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db/client";
 import { auditLog, jobs, type AuditRow } from "../db/schema";
 import { parseAssessment } from "../lib/assessment";
+import { wrongBase } from "../lib/base-branch";
 import type { RepoName } from "../lib/github/app";
 import { github, type MergeCandidate } from "../lib/github/pulls";
 import { DECISION_MARKER, fingerprint, prCommentBody, sourceCommentBody } from "../lib/merge-comments";
@@ -155,6 +156,8 @@ export async function mergeNow(job: Job, evaluated: MergeDecision, via: MergeVia
   const url = job.pr_url!;
   const pull = await github.mergeCandidate(url);
   if (pull.state !== "open" || pull.headSha !== evaluated.headSha) return null;
+  // The base can change on GitHub without a new head; the next decision then says so.
+  if (wrongBase(job.base_branch, pull.baseRef)) return null;
   const { method, canPush } = await github.repoMerging(job.repo as RepoName);
   if (!canPush) return block(job, evaluated, "it has no write access to the repo's contents.");
   const decision = await markMerging(job, evaluated, method, via, now);

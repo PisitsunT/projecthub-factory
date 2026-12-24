@@ -3,6 +3,7 @@ import { and, eq, isNotNull, inArray } from "drizzle-orm";
 import { db } from "../db/client";
 import { auditLog, jobEvidence, jobs, type AuditRow, type RepoSettingsRow } from "../db/schema";
 import { parseAssessment } from "../lib/assessment";
+import { wrongBase } from "../lib/base-branch";
 import { headEvidence, type EvidenceRow, type HeadEvidence, type PlannedCheck } from "../lib/evidence";
 import { parseDetail } from "../lib/onboarding";
 import { CHECKS, type Recipe } from "../lib/recipe";
@@ -117,6 +118,7 @@ async function evaluate(job: Job, policy: RepoPolicy, previous: MergeDecision | 
     runner,
     browser: job.execution === "modal",
     trustEdits: await changedTrust(job, detail, pr, required),
+    wrongBase: wrongBase(job.base_branch, detail.baseRef),
   });
   return { decision, headSha: detail.headSha, headSeenAt, review: reviewSummary(pr), evidence, runner };
 }
@@ -222,7 +224,8 @@ export async function approveMerge(id: JobId, { actor, headSha, via }: ApproveDe
   }
   const seenAt = previous?.headSha === detail.headSha && previous.headSeenAt ? Date.parse(previous.headSeenAt) : undefined;
   const pr = await prFacts(job.pr_url, job.repo as RepoName, detail.headSha, detail.baseRef, detail.mergeable, seenAt);
-  const blockers = approvalBlockers(pr);
+  const target = wrongBase(job.base_branch, detail.baseRef);
+  const blockers = [...(target ? [target] : []), ...approvalBlockers(pr)];
   if (blockers.length > 0) return stop("not_mergeable", detail.headSha, { blocked: blockers.join(" ") });
   const policy = resolvePolicy(await readRepoSettings(db), job.repo);
   const iso = new Date(now).toISOString();

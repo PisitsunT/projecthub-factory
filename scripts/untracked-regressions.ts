@@ -41,7 +41,7 @@ const lookedUp: string[] = [];
 const prs = new Map<string, { url: string; state: "open" | "merged" }>();
 github.pullRequestForBranch = async (_repo, branch) => (lookedUp.push(branch), prs.get(branch) ?? null);
 const pullStates = new Map<string, Awaited<ReturnType<typeof github.pullRequest>>>();
-github.pullRequest = async (url) => pullStates.get(url) ?? { state: "open", mergeable: "mergeable", headSha: "h", title: "t" };
+github.pullRequest = async (url) => pullStates.get(url) ?? { state: "open", mergeable: "mergeable", headSha: "h", baseRef: "main", title: "t" };
 const shown = new Map<string, ThreadRead>();
 const read: string[] = [];
 threads.read = async (threadId) => (read.push(threadId!), shown.get(threadId!) ?? { state: "running", status: "running", lastMessage: null });
@@ -107,19 +107,19 @@ try {
   assert.equal((await runFor(PR))?.pr_url, prUrl(1), "the run records the PR, as a reported pr would");
 
   // The PR merges: the PR check moves it on like any tracked job's.
-  pullStates.set(prUrl(1), { state: "merged", mergeable: "unknown", headSha: "h", title: "t" });
+  pullStates.set(prUrl(1), { state: "merged", mergeable: "unknown", headSha: "h", baseRef: "main", title: "t" });
   const checked = await checkPullRequests({ only: keys });
   assert.ok(!checked.errors.some((e) => keys.includes(e.key)), JSON.stringify(checked));
   assert.equal((await row(PR)).stage, "merged");
 
   // A conflict sends the thread back; once it settles again the job is back in pr with the same PR.
   const CONFLICT = await insert("CONFLICT", { stage: "pr", stage_at: hourAgo, pr_url: prUrl(4) });
-  pullStates.set(prUrl(4), { state: "open", mergeable: "conflicting", headSha: "head-c", title: "t" });
+  pullStates.set(prUrl(4), { state: "open", mergeable: "conflicting", headSha: "head-c", baseRef: "main", title: "t" });
   const sentBack = await checkPullRequests({ only: keys });
   assert.ok(sentBack.conflicts.includes(CONFLICT), JSON.stringify(sentBack));
   assert.equal((await row(CONFLICT)).stage, "implementing");
   assert.ok(sent.some((s) => s.threadId === `thread-${CONFLICT}` && /conflicts with main/.test(s.message)));
-  pullStates.set(prUrl(4), { state: "open", mergeable: "mergeable", headSha: "head-d", title: "t" });
+  pullStates.set(prUrl(4), { state: "open", mergeable: "mergeable", headSha: "head-d", baseRef: "main", title: "t" });
   assert.deepEqual(await inferUntracked({ only: [CONFLICT] }), [], "not while the thread may still be starting");
   shown.set(`thread-${CONFLICT}`, { state: "stopped", status: "completed", lastMessage: "Merged main." });
   assert.deepEqual(await inferUntracked({ only: [CONFLICT], now: later() }), [`${CONFLICT}:pr`]);

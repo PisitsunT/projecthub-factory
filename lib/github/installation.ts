@@ -37,11 +37,21 @@ export async function installationRepos({ api = GITHUB_API, app = () => appCrede
 
 const contentSchema = z.object({ content: z.string(), encoding: z.literal("base64") });
 
-/** A file's text on the repo's default branch, or null when it has none. */
-export async function fileOnDefaultBranch(repo: RepoName, path: string, { api = GITHUB_API, tokens = installationTokens }: { api?: string; tokens?: Pick<TokenSource, "get"> } = {}) {
-  forbidInTest("the GitHub App");
-  const { status, json } = await githubRequest(api, await tokens.get(repo), "GET", `/repos/${repo}/contents/${path}`, { allow: [404] });
+type Options = { api?: string; tokens?: Pick<TokenSource, "get"> };
+
+/** A file's text on a branch, the repo's default one when none is named, or null when it has none. */
+export async function fileOnBranch(repo: RepoName, path: string, branch: string | null, { api = GITHUB_API, tokens = installationTokens }: Options = {}) {
+  if (api === GITHUB_API) forbidInTest("the GitHub App");
+  const ref = branch ? `?ref=${encodeURIComponent(branch)}` : "";
+  const { status, json } = await githubRequest(api, await tokens.get(repo), "GET", `/repos/${repo}/contents/${path}${ref}`, { allow: [404] });
   if (status === 404) return null;
   const file = contentSchema.parse(json);
   return Buffer.from(file.content, "base64").toString("utf8");
+}
+
+/** Whether the repo has the branch. Asked as a ref, since the branches endpoint follows a rename to another name. */
+export async function branchExists(repo: RepoName, branch: string, { api = GITHUB_API, tokens = installationTokens }: Options = {}) {
+  if (api === GITHUB_API) forbidInTest("the GitHub App");
+  const { status } = await githubRequest(api, await tokens.get(repo), "GET", `/repos/${repo}/git/ref/heads/${branch}`, { allow: [404] });
+  return status !== 404;
 }

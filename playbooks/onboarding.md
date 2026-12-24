@@ -11,7 +11,7 @@ No human reads this thread while it runs. The factory reads one file when the th
 - **Never ask in the thread.** Nobody answers. Decide, note the decision in the PR body, and go on.
 - **Never invent secret values.** When a check needs an env var you do not have, name it in the recipe's `env` with what it is for. Do not put a value, a placeholder token or a fake key anywhere: not in the recipe, a file, a commit, the PR or the result.
 - **Change nothing but the recipe.** Commit only `.factory/setup.json`. Do not fix the repo's code, tests or CI, even when a check fails; report it instead.
-- **Never merge.** Open the PR and stop. Never push to `main`.
+- **Never merge.** Open the PR and stop. Never push to the base branch: the one the message names under Base branch, else `main`.
 
 ## Read the repo
 
@@ -45,7 +45,7 @@ Write `.factory/setup.json`:
 ## Prove it
 
 1. From a clean clone state, run every `system` install, then every `setup` command, then every check. Fix the recipe until they pass.
-2. A check that fails for a reason outside the recipe (a broken test on main, a missing secret, a service) stays in the recipe if the repo means it to run; record it as failing with the reason.
+2. A check that fails for a reason outside the recipe (a broken test on the base branch, a missing secret, a service) stays in the recipe if the repo means it to run; record it as failing with the reason.
 3. Run the whole recipe once more from the top after your last change.
 
 ## Deliver it

@@ -158,7 +158,9 @@ export const jobs = pgTable(
     stop_event_id: text("stop_event_id"),
     /** Where the attempt's stop is on its way to a verified end; see lib/stop.ts. Null for a job never stopped. */
     stop: jsonb("stop").$type<StopRecord>(),
-    /** The PR head the factory last sent back to its thread because it conflicted with main. */
+    /** The branch this attempt's thread was cut from and told to target; null before a launch and for launches recorded before it was kept. */
+    base_branch: text("base_branch"),
+    /** The PR head the factory last sent back to its thread because it conflicted with its base branch. */
     conflict_head: text("conflict_head"),
     t3_thread_id: text("t3_thread_id"),
     machine_id: text("machine_id"),
@@ -473,6 +475,8 @@ export const repoSettings = pgTable(
     provider: text("provider"),
     /** Where this repo's jobs run without a Runs on label; null means Settings. */
     execution: text("execution").$type<Execution>(),
+    /** The branch jobs start from and pull requests target; null means main. See lib/base-branch.ts. */
+    base_branch: text("base_branch"),
     autonomy: text("autonomy").$type<Autonomy>().notNull().default("off"),
     /** Globs a PR may not touch to merge on its own; null means the defaults. */
     protected_paths: jsonb("protected_paths").$type<string[]>(),

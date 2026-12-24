@@ -11,6 +11,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { RepoSettingsRow } from "@/db/schema";
+import { baseBranch } from "@/lib/base-branch";
 import { componentName, IMAGE_COMPONENTS } from "@/lib/machine";
 import { parseDetail, STATE_LABELS, stateLine, type OnboardingState } from "@/lib/onboarding";
 import { CHECKS, RECIPE_PATH } from "@/lib/recipe";
@@ -286,7 +287,7 @@ export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSetting
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground">Recipe</span>
             <span className="font-mono text-xs">{RECIPE_PATH}</span>
-            <span className="text-muted-foreground">{detail.recipeSource === "committed" ? "on main" : "from the onboarding agent"}</span>
+            <span className="text-muted-foreground">{detail.recipeSource === "committed" ? `on ${baseBranch(row)}` : "from the onboarding agent"}</span>
             {detail.recipePr && (
               <a href={detail.recipePr} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-2 hover:underline">
                 Recipe pull request

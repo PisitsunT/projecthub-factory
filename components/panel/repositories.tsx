@@ -16,6 +16,7 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import type { MachineRow, RepoSettingsRow } from "@/db/schema";
+import { DEFAULT_BASE } from "@/lib/base-branch";
 import { EXECUTIONS, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { parseInventory, rebuildText, reportedDrift, reportedHarnesses, reportedSandbox, sandboxLogin, UNKNOWN } from "@/lib/machine";
@@ -154,6 +155,7 @@ function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harness
   const router = useRouter();
   const { row, stats, places } = entry;
   const [name, setName] = useState(displayName(row));
+  const [base, setBase] = useState(row.base_branch ?? "");
   const [enabled, setEnabled] = useState(row.enabled);
   const [provider, setProvider] = useState(row.provider ?? SETTINGS_DEFAULT);
   const [execution, setExecution] = useState<Execution | typeof SETTINGS_DEFAULT>(row.execution ?? SETTINGS_DEFAULT);
@@ -197,6 +199,7 @@ function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harness
         execution: execution === SETTINGS_DEFAULT ? null : execution,
         autonomy,
         requireBugbot,
+        baseBranch: base,
       }),
     );
   };
@@ -238,6 +241,13 @@ function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harness
             <FieldLabel htmlFor={id("name")}>Display name</FieldLabel>
             <Input id={id("name")} value={name} onChange={(e) => setName(e.target.value)} />
             <FieldDescription>How tasks name it. With Linear on, also its child in the Repository label group; run the label sync after a rename.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={id("base")}>Base branch</FieldLabel>
+            <Input id={id("base")} value={base} onChange={(e) => setBase(e.target.value)} placeholder={DEFAULT_BASE} spellCheck={false} autoCapitalize="none" className="font-mono" />
+            <FieldDescription>
+              New jobs start from it and their pull requests merge into it. Empty means {DEFAULT_BASE}. A job already running keeps the one it started with.
+            </FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor={id("enabled")}>New jobs</FieldLabel>

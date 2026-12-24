@@ -56,7 +56,7 @@ const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"
 
 /**
  * Follows every factory PR: a merged one moves its job to merged, and one that conflicts with
- * main while its job sits in pr sends the thread back to merge main. The conflict is handled
+ * its base branch while its job sits in pr sends the thread back to merge it in. The conflict is handled
  * once per PR head, so a pass never repeats the request while the thread works on it. Each PR is
  * checked on its own: one that fails (an uninstalled repo, a bad URL, a GitHub hiccup) is reported
  * and the next timer pass retries it, while the rest of this pass goes on. A job no machine holds,
@@ -79,7 +79,7 @@ export async function checkPullRequests({ only }: { only?: readonly string[] } =
     await each(job.key, job.pr_url!, async () => {
       const pr = await github.pullRequest(job.pr_url!);
       if (pr.state === "open" && pr.mergeable === "conflicting" && job.stage === "pr" && job.machine_id !== null) {
-        if (await sendBackForConflict(job, pr.headSha)) conflicts.push(job.key);
+        if (await sendBackForConflict(job, pr.headSha, pr.baseRef)) conflicts.push(job.key);
         return;
       }
       if (pr.state === "merged") await postMerged(job.key, job.pr_url!, job.session_id ?? runnerEventId("merged", job.external_id));
@@ -108,7 +108,7 @@ export async function postMerged(jobKey: string, prUrl: string, sessionId: strin
   });
 }
 
-async function sendBackForConflict(job: Job, head: string) {
+async function sendBackForConflict(job: Job, head: string, base: string) {
   // Handled already: checked before a hibernated job is woken for it.
   if (job.conflict_head === head) return false;
   // Ask T3 first: a CLI error then fails this PR's check before anything is claimed.
@@ -132,12 +132,12 @@ async function sendBackForConflict(job: Job, head: string) {
         at: now,
         kind: "stage",
         stage: "failed",
-        summary: `${job.pr_url} conflicts with main and its T3 thread is gone.`,
+        summary: `${job.pr_url} conflicts with ${base} and its T3 thread is gone.`,
         jobKey: job.key,
       });
       return true;
     }
-    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job))), host);
+    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job)), base), host);
   } catch (error) {
     await release();
     throw error;
@@ -149,7 +149,7 @@ async function sendBackForConflict(job: Job, head: string) {
     at: now,
     kind: "stage",
     stage: "implementing",
-    summary: `${job.pr_url} conflicts with main; the thread is merging main into the branch.`,
+    summary: `${job.pr_url} conflicts with ${base}; the thread is merging ${base} into the branch.`,
     jobKey: job.key,
   });
   return true;
@@ -647,7 +647,7 @@ export function launchMessage(job: Job) {
     ...(job.previous_failure
       ? [
           "",
-          `This is attempt ${job.attempt}. The previous attempt failed: ${job.previous_failure} Start fresh from main on this branch.`,
+          `This is attempt ${job.attempt}. The previous attempt failed: ${job.previous_failure} Start fresh on this branch, which was cut from the base branch.`,
         ]
       : []),
     ...(ownerNote ? ["", ownerNote] : []),
@@ -855,7 +855,7 @@ export async function claimLaunch(
   marker: string,
   machine: LaunchSlot,
   harness?: HarnessChoice,
-  where?: { execution: Execution; ticket: TicketRecord | null },
+  where?: { execution: Execution; ticket: TicketRecord | null; base?: string },
 ) {
   if (machine.repos.length === 0) return false;
   const working = sql.join(IN_FLIGHT.map((stage) => sql`${stage}`), sql`, `);
@@ -865,7 +865,7 @@ export async function claimLaunch(
       t3_thread_id: marker,
       machine_id: machine.id,
       ...(harness && { provider: harness.provider, model: harness.model }),
-      ...(where && { execution: where.execution, ticket_overrides: where.ticket }),
+      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null }),
     })
     .where(
       and(
@@ -886,7 +886,7 @@ export async function claimLaunch(
 export async function releaseLaunch(key: string, marker: string) {
   await db
     .update(jobs)
-    .set({ t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, sandbox_id: null, codex_slot: null })
+    .set({ t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, base_branch: null, sandbox_id: null, codex_slot: null })
     .where(and(eq(jobs.key, key), eq(jobs.t3_thread_id, marker)));
 }
 

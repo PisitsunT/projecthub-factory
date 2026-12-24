@@ -5,7 +5,7 @@ import { GITHUB_API, GitHubError, githubRequest, installationTokens, type RepoNa
 
 export type PullState = "open" | "closed" | "merged";
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
-export type PullRequest = { state: PullState; mergeable: Mergeable; headSha: string; title: string };
+export type PullRequest = { state: PullState; mergeable: Mergeable; headSha: string; baseRef: string; title: string };
 export type HeadPull = { state: PullState; headSha: string; mergedAt: Date | null; closedAt: Date | null };
 export type BranchPull = { url: string; state: "open" | "merged" };
 export type MergeResult =
@@ -264,8 +264,8 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
     async pullRequest(url: string): Promise<PullRequest> {
       const { repo, number } = parsePullUrl(url);
       const { json } = await request(repo, "GET", `/repos/${repo}/pulls/${number}`);
-      const pull = pullSchema.extend({ mergeable: z.boolean().nullable(), title: z.string() }).parse(json);
-      return { state: stateOf(pull), mergeable: mergeableOf(pull.mergeable), headSha: pull.head.sha, title: pull.title };
+      const pull = pullSchema.extend({ mergeable: z.boolean().nullable(), base: z.object({ ref: z.string() }), title: z.string() }).parse(json);
+      return { state: stateOf(pull), mergeable: mergeableOf(pull.mergeable), headSha: pull.head.sha, baseRef: pull.base.ref, title: pull.title };
     },
 
     async pullsForHead(repo: RepoName, branch: string): Promise<HeadPull[]> {
