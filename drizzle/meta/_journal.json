@@ -288,6 +288,13 @@
       "when": 1798087501423,
       "tag": "0040_board_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798092925863,
+      "tag": "0041_task_issue_url",
+      "breakpoints": true
     }
   ]
 }

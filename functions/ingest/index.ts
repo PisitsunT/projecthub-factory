@@ -6,6 +6,7 @@ import { Pool } from "pg";
 import * as schema from "../../db/schema";
 import { ingestBodySchema } from "../../lib/events";
 import { ingest } from "../../lib/ingest";
+import { applyIssueChange, issueChange, type IssueChange } from "../../lib/issue-intake";
 import { isJobSource, sourceFor } from "../../lib/sources";
 import type { JobSource } from "../../lib/sources/types";
 import { githubIntent, githubPushIntent, verifyGithub, type IntentDraft } from "../../lib/webhooks";
@@ -21,10 +22,10 @@ function authorized(request: Request) {
 }
 
 /**
- * Stores the delivery and the intents it implies in one transaction. A delivery id seen before
- * stores nothing, so a redelivery or replay has no effect.
+ * Stores the delivery, the intents it implies and what a GitHub issue changes in the backlog, in one
+ * transaction. A delivery id seen before stores nothing, so a redelivery or replay has no effect.
  */
-async function record(source: string, deliveryId: string, event: string, payload: unknown, drafts: IntentDraft | null | readonly (IntentDraft | null)[]) {
+async function record(source: string, deliveryId: string, event: string, payload: unknown, drafts: IntentDraft | null | readonly (IntentDraft | null)[], issue: IssueChange | null = null) {
   const all = (Array.isArray(drafts) ? drafts : [drafts]).filter((d): d is IntentDraft => d !== null);
   return db.transaction(async (tx) => {
     const now = new Date();
@@ -47,7 +48,8 @@ async function record(source: string, deliveryId: string, event: string, payload
         created_at: now,
       }).onConflictDoNothing();
     }
-    return { duplicate: false, intent: all.map((i) => i.kind).join(",") || null };
+    const task = issue && (await applyIssueChange(tx, issue));
+    return { duplicate: false, intent: all.map((i) => i.kind).join(",") || null, ...(task && { task }) };
   });
 }
 
@@ -74,7 +76,7 @@ async function githubWebhook(request: Request) {
   const event = request.headers.get("x-github-event") ?? "?";
   if (!deliveryId) return Response.json({ error: "missing X-GitHub-Delivery" }, { status: 400 });
   const body = JSON.parse(raw) as unknown;
-  return Response.json(await record("github", deliveryId, event, body, [githubIntent(event, body), githubPushIntent(event, body)]));
+  return Response.json(await record("github", deliveryId, event, body, [githubIntent(event, body), githubPushIntent(event, body)], issueChange(event, body)));
 }
 
 async function ingestEvents(request: Request) {

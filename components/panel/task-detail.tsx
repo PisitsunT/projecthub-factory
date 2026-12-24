@@ -24,7 +24,7 @@ import { toastManager } from "@/components/ui/toast";
 import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
-import { EDITABLE, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
+import { EDITABLE, issueRef, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
 import { jobsHref } from "./job-view";
 import type { PanelRepo } from "./live-panel";
@@ -232,6 +232,12 @@ export function TaskDetail({
                   {STAGE_META[job.stage].label}
                   {job.attempt > 1 && ` · attempt ${job.attempt}`}
                 </Badge>
+              )}
+              {task.issue_url && (
+                <Button size="sm" variant="ghost" render={<a href={task.issue_url} target="_blank" rel="noreferrer" />}>
+                  {issueRef(task.issue_url)?.text ?? "GitHub issue"}
+                  <ExternalLinkIcon data-icon="inline-end" />
+                </Button>
               )}
               {job?.session_id && (
                 <Button size="sm" variant="ghost" render={<Link href={jobsHref("board", job.session_id)} />}>

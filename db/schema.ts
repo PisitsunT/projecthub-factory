@@ -220,6 +220,8 @@ export const tasks = pgTable(
     assignee: text("assignee"),
     /** The only machine that may run it; null lets any runner take it. */
     machine_id: text("machine_id"),
+    /** The GitHub issue it was imported from (lib/issue-intake.ts); null for one written on the Board. */
+    issue_url: text("issue_url").unique(),
     created_by: text("created_by").notNull(),
     created_at: ts("created_at").notNull().defaultNow(),
     updated_at: ts("updated_at").notNull().defaultNow(),

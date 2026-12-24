@@ -36,6 +36,19 @@ export function taskNumber(key: string): number | undefined {
 
 export const taskPath = (key: string) => `/tasks/${key}`;
 
+/** A GitHub issue's URL as GitHub itself writes it, `owner/name#12`; undefined for any other URL. */
+export function issueRef(url: string) {
+  const [, repo, number] = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/.exec(url) ?? [];
+  return repo && number ? { repo, number: Number(number), text: `${repo}#${number}` } : undefined;
+}
+
+/** The task's text as the agent gets it: one from a GitHub issue also says how its pull request closes that issue. */
+export function taskBrief(task: Pick<TaskRow, "description" | "issue_url">) {
+  const issue = task.issue_url && issueRef(task.issue_url);
+  if (!issue) return task.description;
+  return [task.description.trim(), `This task came from the GitHub issue ${task.issue_url}. Put \`Fixes ${issue.text}\` on a line of its own in the pull request body.`].filter(Boolean).join("\n\n");
+}
+
 /** No runner has started an attempt that is still going, so the task may still be changed. */
 export const EDITABLE: readonly TaskStatus[] = ["backlog", "ready", "failed", "canceled"];
 
