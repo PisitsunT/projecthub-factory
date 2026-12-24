@@ -1,18 +1,23 @@
 "use client";
 
-import { MonitorIcon, PlayIcon, UserIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, MonitorIcon, PlayIcon, UserIcon } from "lucide-react";
 import Link from "next/link";
 import { useTransition } from "react";
 import { startTask } from "@/app/actions/tasks";
 import { Button } from "@/components/ui/button";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { MachineRow, TaskRow } from "@/db/schema";
+import { isOnline } from "@/lib/machine";
+import { machineChoices, type MachineChoices, type PickableMachine } from "@/lib/machine-choices";
 import type { TaskOutcome } from "@/lib/task-actions";
 import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
 import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
-import { useCan } from "./access";
+import { cn } from "@/lib/utils";
+import { useCan, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
+import { useNow } from "./time";
 
 /** Runs one task action at a time and says how it went. */
 export function useTaskAction() {
@@ -35,11 +40,62 @@ export function Assignee({ email }: { email: string }) {
   );
 }
 
-type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when">;
+type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when" | "assignee" | "machine_id">;
+
+const CLOCK_TICK_MS = 30_000;
+
+/** Whose a machine is and that it is off, for a list to pick from. */
+export function machineNote({ whose, seen }: MachineChoices["options"][number], now: number | null) {
+  return [whose, now !== null && !isOnline(seen, now) && "offline"].filter(Boolean).join(" · ");
+}
+
+/** Start where the task is set to run, or on the machine picked from the menu beside it. */
+function StartOn({ task, machines, size }: { task: Startable; machines: readonly PickableMachine[]; size: "xs" | "sm" }) {
+  const { pending, run } = useTaskAction();
+  const me = useMe();
+  const now = useNow(CLOCK_TICK_MS);
+  const { any, options } = machineChoices(machines, me, task.assignee);
+  const key = taskKey(task.number);
+  const variant = size === "xs" ? "outline" : "default";
+  // One of someone else's isn't in the list, and Start doesn't keep it on a task of the viewer's.
+  const dropped = task.machine_id !== null && (task.assignee ?? me) === me && !options.some((o) => o.id === task.machine_id);
+  const current = dropped ? null : task.machine_id;
+  const mark = (id: string | null) => <CheckIcon className={cn("size-4", current !== id && "invisible")} aria-hidden />;
+  return (
+    <span className="relative inline-flex items-center gap-1">
+      <Button size={size} variant={variant} loading={pending} aria-label={`Start ${key}`} onClick={() => run(() => startTask(task.id))}>
+        <PlayIcon data-icon="inline-start" />
+        Start
+      </Button>
+      {options.length > 0 && (
+        <Menu>
+          <MenuTrigger render={<Button size={size === "xs" ? "icon-xs" : "icon-sm"} variant={variant} disabled={pending} aria-label={`Pick a machine and start ${key}`} title="Start on" />}>
+            <ChevronDownIcon />
+          </MenuTrigger>
+          <MenuPopup align="end" className="min-w-56">
+            <MenuGroup>
+              <MenuGroupLabel>Start on</MenuGroupLabel>
+              <MenuItem onClick={() => run(() => startTask(task.id, null))}>
+                {mark(null)}
+                {any}
+              </MenuItem>
+              {options.map((option) => (
+                <MenuItem key={option.id} onClick={() => run(() => startTask(task.id, option.id))}>
+                  {mark(option.id)}
+                  <span className="min-w-0 truncate">{option.name}</span>
+                  <span className="ms-auto ps-4 text-xs text-muted-foreground">{machineNote(option, now)}</span>
+                </MenuItem>
+              ))}
+            </MenuGroup>
+          </MenuPopup>
+        </Menu>
+      )}
+    </span>
+  );
+}
 
 /** Start, or that the task doesn't say enough yet; its page says what is missing. Nothing for a viewer. */
-export function StartButton({ task, size = "xs" }: { task: Startable; size?: "xs" | "sm" }) {
-  const { pending, run } = useTaskAction();
+export function StartButton({ task, machines, size = "xs" }: { task: Startable; machines: readonly PickableMachine[]; size?: "xs" | "sm" }) {
   const work = useCan("work");
   if (!work) return null;
   const missing = missingToStart(task);
@@ -50,12 +106,7 @@ export function StartButton({ task, size = "xs" }: { task: Startable; size?: "xs
       </span>
     );
   }
-  return (
-    <Button size={size} variant={size === "xs" ? "outline" : "default"} loading={pending} aria-label={`Start ${taskKey(task.number)}`} onClick={() => run(() => startTask(task.id))}>
-      <PlayIcon data-icon="inline-start" />
-      Start
-    </Button>
-  );
+  return <StartOn task={task} machines={machines} size={size} />;
 }
 
 /** A task no runner has claimed: its page on click, and Start while it is only written down. */
@@ -88,7 +139,7 @@ export function TaskCard({ task, machines }: { task: TaskRow; machines: Readonly
               <MonitorIcon className="size-3.5" aria-label={`Runs only on ${machine}`} />
             </span>
           )}
-          {task.status === "backlog" && <StartButton task={task} />}
+          {task.status === "backlog" && <StartButton task={task} machines={[...machines.values()]} />}
         </span>
       </div>
     </div>
@@ -96,7 +147,7 @@ export function TaskCard({ task, machines }: { task: TaskRow; machines: Readonly
 }
 
 /** The backlog above the list view's jobs. */
-export function TaskRows({ tasks }: { tasks: readonly TaskRow[] }) {
+export function TaskRows({ tasks, machines }: { tasks: readonly TaskRow[]; machines: ReadonlyMap<string, MachineRow> }) {
   if (tasks.length === 0) return null;
   return (
     <section aria-label="Backlog" className="shrink-0">
@@ -118,7 +169,7 @@ export function TaskRows({ tasks }: { tasks: readonly TaskRow[] }) {
                   <Assignee email={task.assignee} />
                 </span>
               )}
-              {task.status === "backlog" ? <StartButton task={task} /> : <span className="text-xs text-muted-foreground">{TASK_LABELS[task.status]}</span>}
+              {task.status === "backlog" ? <StartButton task={task} machines={[...machines.values()]} /> : <span className="text-xs text-muted-foreground">{TASK_LABELS[task.status]}</span>}
             </li>
           );
         })}

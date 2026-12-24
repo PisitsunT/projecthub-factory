@@ -42,6 +42,12 @@ export function issueRef(url: string) {
   return repo && number ? { repo, number: Number(number), text: `${repo}#${number}` } : undefined;
 }
 
+/** Who filed a task that came from a GitHub issue: its author's login, which is nobody's email. */
+export const GITHUB_FILER = "github:";
+
+/** Whether a task is `person`'s own: they filed it, or it came from a GitHub issue, which is everyone's. */
+export const ownsTask = (person: string, createdBy: string | null) => createdBy !== null && (createdBy === person || createdBy.startsWith(GITHUB_FILER));
+
 /** The task's text as the agent gets it: with when it is done, and for one from a GitHub issue how its pull request closes that issue. */
 export function taskBrief(task: Pick<TaskRow, "description" | "issue_url" | "done_when">) {
   const issue = task.issue_url && issueRef(task.issue_url);

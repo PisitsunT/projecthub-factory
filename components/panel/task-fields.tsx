@@ -9,21 +9,27 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import type { MachineRow, RepoSettingsRow } from "@/db/schema";
+import type { RepoSettingsRow } from "@/db/schema";
 import { EXECUTIONS, executionSchema } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
+import { machineChoices, type PickableMachine } from "@/lib/machine-choices";
 import { displayName } from "@/lib/repo-name";
 import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, type ImageUploadOutcome, type NewJob } from "@/lib/new-job-schema";
+import { useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
+import { machineNote } from "./task-card";
+import { useNow } from "./time";
+
+const CLOCK_TICK_MS = 30_000;
 
 /** What a task's form offers to pick from. */
 export type TaskChoices = {
   harnesses: readonly Harness[];
   repos: readonly (Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default"> & { hidden?: boolean })[];
-  machines: readonly Pick<MachineRow, "id" | "name">[];
+  machines: readonly PickableMachine[];
   /** The emails the viewer can give a task to; with only one the form doesn't ask. */
   people: readonly string[];
 };
@@ -119,7 +125,7 @@ function Choice({
           {items.map((item) => (
             <SelectItem key={item.value} value={item.value}>
               {item.label}
-              {item.detail && <span className="font-mono text-xs text-muted-foreground">{item.detail}</span>}
+              {item.detail && <span className="ms-2 font-mono text-xs text-muted-foreground">{item.detail}</span>}
             </SelectItem>
           ))}
         </SelectPopup>
@@ -152,9 +158,14 @@ export function TaskFields({
   const repoItems = repos.filter((r) => r.enabled && (!r.hidden || r.repo === picked)).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
   const defaultRepo = repos.find((r) => r.is_default)?.repo ?? null;
   const harnessItems = [{ value: UNSET, label: "Settings default" }, ...harnesses.map((h) => ({ value: h.id, label: h.name }))];
-  const machineItems = [{ value: UNSET, label: "Any machine" }, ...machines.map((m) => ({ value: m.id, label: m.name }))];
+  const me = useMe();
+  const now = useNow(CLOCK_TICK_MS);
+  const assignee = useWatch({ control: form.control, name: "assignee" });
   const pinned = useWatch({ control: form.control, name: "machineId" });
-  if (pinned && !machines.some((m) => m.id === pinned)) machineItems.push({ value: pinned, label: HIDDEN_MACHINE });
+  const { any, options } = machineChoices(machines, me, assignee ?? null);
+  const machineItems: Item[] = [{ value: UNSET, label: any }, ...options.map((o) => ({ value: o.id, label: o.name, detail: machineNote(o, now) }))];
+  // One the task already names stays in the list, or saving would show another.
+  if (pinned && !options.some((o) => o.id === pinned)) machineItems.push({ value: pinned, label: machines.find((m) => m.id === pinned)?.name ?? HIDDEN_MACHINE });
   const peopleItems = [{ value: UNSET, label: unassigned }, ...people.map((email) => ({ value: email, label: email }))];
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {

@@ -188,7 +188,7 @@ export function JobList({
   return (
     <div ref={listRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
       <div className="flex-1">
-        <TaskRows tasks={tasks} />
+        <TaskRows tasks={tasks} machines={machines} />
         {STAGES.map((stage) => {
           const rows = cards.filter((c) => c.stage === stage);
           if (rows.length === 0) return null;

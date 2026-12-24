@@ -5,8 +5,8 @@ import { jobs, machines, tasks } from "../db/schema";
 import { can, type SessionUser } from "./auth/owner";
 import { REFUSED } from "./auth/roles";
 
-// Whose machine is whose. A machine is someone's, shared, or new. Someone's runs their jobs and the
-// ones nobody has, and their jobs run on it; a shared one runs those of everyone without a machine;
+// Whose machine is whose. A machine is someone's, shared, or new. Someone's runs their jobs, the
+// ones nobody has and those they pin to it; a shared one runs those of everyone without a machine;
 // a new one runs only what is pinned to it until it is set up as either. While no machine is set up,
 // as in a factory of one person, every machine runs every job.
 
@@ -14,18 +14,20 @@ type Db = NodePgDatabase<typeof schema>;
 type Reader = Pick<Db, "select">;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Whether a machine may run a job of `person` that is pinned to `target`; both may be null. */
+/**
+ * Whether a machine may run a job of `person` that is pinned to `target`; both may be null. A pin
+ * holds whoever has the job, since only someone who may use the machine can set it (`checkPick`).
+ */
 export const mayRun = (machineId: string, person: SQL, target: SQL): SQL =>
-  sql`coalesce((${target} is null or ${target} = ${machineId}) and (
+  sql`coalesce(${target} = ${machineId} or (${target} is null and (
     not exists (select 1 from machines m where m.person is not null or m.shared)
-    or (${target} = ${machineId} and not exists (select 1 from machines m where m.id = ${machineId} and m.person is not null))
     or exists (
       select 1 from machines m where m.id = ${machineId} and (
         (m.person is not null and (${person} is null or m.person = ${person}))
         or (m.shared and (${person} is null or not exists (select 1 from machines o where o.person = ${person})))
       )
     )
-  ), false)`;
+  )), false)`;
 
 const readKnown = (db: Reader) =>
   db.select({ id: machines.id, person: machines.person, shared: machines.shared, seen: machines.last_seen_at }).from(machines);
@@ -43,11 +45,32 @@ export async function machineFor(db: Reader, person: string | null): Promise<str
   return (latestFirst.find((m) => m.person === person) ?? latestFirst.find((m) => m.shared))?.id ?? null;
 }
 
-/** Throws when a task of `person` can't be pinned to the machine; someone else's reads the same as one that never reported in. */
-export async function checkMachine(db: Reader, machineId: string | null | undefined, person: string | null) {
-  if (!machineId) return;
+/**
+ * The machine a task already names, or null when it is someone's who isn't in `whose`; left out, it
+ * may be anyone's. Throws when it never reported in.
+ */
+export async function checkMachine(db: Reader, machineId: string | null | undefined, whose?: readonly (string | null)[]): Promise<string | null> {
+  if (!machineId) return null;
   const [known] = await db.select({ person: machines.person }).from(machines).where(eq(machines.id, machineId));
-  if (!known || (person && known.person && known.person !== person)) throw new Error(`no machine ${machineId} that can run this task has reported in`);
+  if (!known) throw cantRun(machineId);
+  return whose && known.person && !whose.includes(known.person) ? null : machineId;
+}
+
+const cantRun = (machineId: string) => new Error(`no machine ${machineId} that can run this task has reported in`);
+
+/**
+ * The machine `picker` chose, or null for none. Throws unless it is their own or shared, or no machine
+ * is set up yet. Whose the task is doesn't matter; someone else's machine reads as one that never reported in.
+ */
+export async function checkPick(db: Reader, machineId: string | null | undefined, picker: string): Promise<string | null> {
+  if (!machineId) return null;
+  const known = await readKnown(db);
+  const machine = known.find((m) => m.id === machineId);
+  if (!machine || (machine.person && machine.person !== picker)) throw cantRun(machineId);
+  if (!machine.person && !machine.shared && known.some((m) => m.person || m.shared)) {
+    throw new Error("This machine isn't set up yet. Make it yours or share it on the Machines page first.");
+  }
+  return machineId;
 }
 
 export type MachineDeps = { db: Db; user: () => Promise<SessionUser | null | undefined> };

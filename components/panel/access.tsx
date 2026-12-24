@@ -5,9 +5,18 @@ import { allows, type Access, type Capability } from "@/lib/auth/roles";
 
 const AccessContext = createContext<Access | null>(null);
 
-export function AccessProvider({ access, children }: { access: Access; children: ReactNode }) {
-  return <AccessContext value={access}>{children}</AccessContext>;
+const MeContext = createContext("");
+
+export function AccessProvider({ access, me, children }: { access: Access; me: string; children: ReactNode }) {
+  return (
+    <AccessContext value={access}>
+      <MeContext value={me}>{children}</MeContext>
+    </AccessContext>
+  );
 }
+
+/** The viewer's email, as tasks and machines name them. */
+export const useMe = () => useContext(MeContext);
 
 export const useAccess = () => useContext(AccessContext);
 

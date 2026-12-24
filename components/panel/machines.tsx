@@ -266,9 +266,11 @@ function AddMine() {
   return (
     <form onSubmit={submit} className="mb-6 flex flex-col gap-2 rounded-lg border p-4">
       <label htmlFor="machine-id" className="text-sm font-medium">
-        Add your machine
+        Add a machine of yours
       </label>
-      <p className="text-xs text-muted-foreground">Install the runner on it, then enter the machine ID the installer printed. It runs your jobs, and nobody else sees it.</p>
+      <p className="text-xs text-muted-foreground">
+        Install the runner on it, then enter the machine ID the installer printed. It runs your jobs, and nobody else sees it. You can add as many as you use.
+      </p>
       <div className="flex gap-2">
         <Input id="machine-id" value={id} onChange={(event) => setId(event.target.value)} placeholder="Machine ID" autoComplete="off" className="max-w-md font-mono" />
         <Button type="submit" variant="outline" disabled={pending || id.trim() === ""}>
@@ -291,7 +293,7 @@ function MachineSection({ machine, me, now }: { machine: MachineRow; me: string;
             className={cn("size-2 shrink-0 rounded-full", online === null ? "bg-faint" : online ? "bg-success" : "bg-muted-foreground/40")}
             aria-hidden
           />
-          <h2 className="text-base font-semibold">{machine.name}</h2>
+          <h3 className="text-base font-semibold">{machine.name}</h3>
           {online !== null && (
             <Badge variant="outline" className={cn("rounded-md font-normal", online ? "text-success" : "text-muted-foreground")}>
               {online ? "Online" : "Offline"}
@@ -331,6 +333,11 @@ export function Machines({ machines, me }: { machines: Feed<MachineRow>; me: str
           (a, b) =>
             Number(isOnline(b.last_seen_at, now)) - Number(isOnline(a.last_seen_at, now)) || b.last_seen_at.getTime() - a.last_seen_at.getTime(),
         );
+  const groups = [
+    { title: "Yours", of: sorted.filter((m) => m.person === me) },
+    { title: "Shared with the team", of: sorted.filter((m) => m.shared) },
+    { title: "New", of: sorted.filter((m) => m.person === null && !m.shared) },
+  ].filter(({ of }) => of.length > 0);
 
   return (
     <>
@@ -348,9 +355,18 @@ export function Machines({ machines, me }: { machines: Feed<MachineRow>; me: str
               </EmptyHeader>
             </Empty>
           ) : (
-            <div className="flex flex-col divide-y">
-              {sorted.map((machine) => (
-                <MachineSection key={machine.id} machine={machine} me={me} now={now} />
+            <div className="flex flex-col gap-10">
+              {groups.map(({ title, of }) => (
+                <section key={title} aria-label={title}>
+                  <h2 className="mb-4 text-sm font-medium text-muted-foreground">
+                    {title} <span className="tabular-nums">{of.length}</span>
+                  </h2>
+                  <div className="flex flex-col divide-y">
+                    {of.map((machine) => (
+                      <MachineSection key={machine.id} machine={machine} me={me} now={now} />
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
           )}

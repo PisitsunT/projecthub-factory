@@ -7,8 +7,8 @@ import { backlogTask as backlog, cancelTask as cancel, editTask as edit, startTa
 
 const deps: TaskDeps = { db, user: newJobDeps.user, newJob: newJobDeps };
 
-export async function startTask(id: string) {
-  return start(deps, id);
+export async function startTask(id: string, machine?: string | null) {
+  return start(deps, id, machine);
 }
 
 export async function backlogTask(id: string) {

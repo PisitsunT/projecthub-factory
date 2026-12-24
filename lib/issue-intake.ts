@@ -5,6 +5,7 @@ import { z } from "zod";
 import type * as schema from "../db/schema";
 import { repoSettings, tasks } from "../db/schema";
 import { kindFromLabels } from "./task-kinds";
+import { GITHUB_FILER } from "./tasks";
 import { NO_OVERRIDES } from "./ticket-overrides";
 
 // GitHub issues become Board tasks. An open issue with the factory label, in a registered and
@@ -109,7 +110,7 @@ export async function applyIssueChange(db: Db, change: IssueChange): Promise<Iss
       // The full name, since a display name can change before the task is started.
       overrides: { ...NO_OVERRIDES, repository: [repo.repo] },
       issue_url: issue.url,
-      created_by: `github:${issue.author}`,
+      created_by: `${GITHUB_FILER}${issue.author}`,
     })
     .onConflictDoNothing()
     .returning({ id: tasks.id });

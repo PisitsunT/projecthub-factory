@@ -25,9 +25,9 @@ import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, issueRef, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
+import { EDITABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
-import { useCan } from "./access";
+import { useCan, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
 import { jobsHref } from "./job-view";
 import type { PanelRepo } from "./live-panel";
@@ -204,6 +204,8 @@ export function TaskDetail({
   const harnesses = useMemo(() => (reportedHarnesses(machineRows, 0) ?? []).filter((h) => h.enabled), [machineRows]);
   const { pending, run } = useTaskAction();
   const work = useCan("work");
+  const admin = useCan("admin");
+  const me = useMe();
   const task = taskRows[0];
   if (!task) {
     return (
@@ -260,7 +262,7 @@ export function TaskDetail({
               )}
             </div>
             {work && <div className="flex flex-wrap items-center gap-2">
-              {task.status === "backlog" && problems.length === 0 && <StartButton task={task} size="sm" />}
+              {task.status === "backlog" && problems.length === 0 && <StartButton task={task} machines={machineRows} size="sm" />}
               {job && (job.stage === "waiting" || job.stage === "failed") && !job.dismissed_at && (
                 <Button size="sm" render={<Link href={`/inbox?job=${key}`} />}>
                   <InboxIcon data-icon="inline-start" />
@@ -273,7 +275,7 @@ export function TaskDetail({
                   Move to backlog
                 </Button>
               )}
-              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={choices} />}
+              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: admin || ownsTask(me, task.created_by) ? people : [] }} />}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
             </div>}
             {problems.length > 0 && (
