@@ -39,6 +39,18 @@ async function waitUntilReachable(url: string) {
   throw new Error("the test branch never became reachable");
 }
 
+/** Empties every table of ours. Only call it with a URL already checked to be the test branch's. */
+async function emptyTables(url: string) {
+  const client = new Client({ connectionString: url.replace("sslmode=require", "sslmode=verify-full") });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ name: string }>("select format('%I.%I', schemaname, tablename) as name from pg_tables where schemaname = 'public'");
+    if (rows.length > 0) await client.query(`truncate ${rows.map((row) => row.name).join(", ")} restart identity cascade`);
+  } finally {
+    await client.end();
+  }
+}
+
 function spawnInherit(command: string, args: string[], env: NodeJS.ProcessEnv) {
   return new Promise<number>((resolve) => {
     const child = spawn(command, args, { env, stdio: "inherit" });
@@ -93,6 +105,8 @@ try {
   if (endpointOf(direct) !== endpoints[0]!.id) throw new Error("the connection string is not for the branch's endpoint");
   // The branch copies the parent's schema; regressions run against this checkout's migrations.
   if ((await spawnInherit("bunx", ["drizzle-kit", "migrate"], env)) !== 0) throw new Error("migrating the test branch failed");
+  // It copies the parent's rows too; production's tasks and jobs would mix with the ones the scripts make.
+  await emptyTables(direct);
   for (const script of scripts) {
     console.log(`\n== ${script}`);
     if ((await spawnInherit("bun", [join("scripts", script)], env)) !== 0) failed.push(script);

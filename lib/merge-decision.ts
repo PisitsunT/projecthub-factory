@@ -136,6 +136,8 @@ export type PrFacts = {
   mergeable: "mergeable" | "conflicting" | "unknown";
   /** Every check run and commit status on the head, Bugbot's aside; pending also when none reported yet, none once the repo has no CI. */
   checks: CheckState;
+  /** Set while checks are pending only because CI may not have started: when the repo counts as having none. */
+  ciWaitUntil?: number;
   bugbot: { review: BugbotReview; findings: readonly BugbotFinding[] };
   files: readonly ChangedFile[];
 };
@@ -272,14 +274,24 @@ export function reviewSummary(pr: Pick<PrFacts, "headSha" | "files" | "bugbot">)
   };
 }
 
+/** The next full minute, in the runner's time zone, which the text names. */
+const clockAfter = (at: number) =>
+  new Date(Math.ceil(at / 60_000) * 60_000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+
 /**
  * What still stops a merge the owner approved. Only facts about the PR count: the agent's
  * reasons, the policy's limits and Bugbot's findings are the owner's to overrule.
  */
-export function approvalBlockers(pr: Pick<PrFacts, "checks" | "mergeable">): string[] {
+export function approvalBlockers(pr: Pick<PrFacts, "checks" | "ciWaitUntil" | "mergeable">): string[] {
   const reasons: string[] = [];
   if (pr.checks === "failure") reasons.push("A check failed on the latest commit.");
-  if (pr.checks === "pending") reasons.push("Checks are still running on the latest commit.");
+  if (pr.checks === "pending") {
+    reasons.push(
+      pr.ciWaitUntil === undefined
+        ? "Checks are still running on the latest commit."
+        : `No check has reported on the latest commit yet, and CI may still start. If this repo has no CI, merge again after ${clockAfter(pr.ciWaitUntil)}.`,
+    );
+  }
   if (pr.mergeable === "conflicting") reasons.push("The pull request conflicts with its base branch.");
   if (pr.mergeable === "unknown") reasons.push("GitHub is still checking whether the pull request merges cleanly.");
   return reasons;

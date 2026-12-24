@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { z } from "zod";
-import type { ExecError } from "../lib/exec";
+import { failureReason, type ExecError } from "../lib/exec";
 import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, localHost, type JobHost } from "../lib/host";
 import { terminateSandbox } from "../lib/modal-host";
@@ -211,7 +211,7 @@ export async function launchEntries(entries: readonly LaunchEntry[], deps: Launc
       if (!timedOut) await deps.release(entry.key, marker);
       results.push({
         key: entry.key,
-        error: error instanceof Error ? error.message.split("\n")[0] : String(error),
+        error: failureReason(error),
         retry: timedOut ? "after launch recovery" : "next pass",
       });
     }

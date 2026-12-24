@@ -91,23 +91,25 @@ export type NoCiFacts = { pushedAt: number; now: number; graceMs: number; requir
 /**
  * Every check run and commit status on a commit, Bugbot's run aside. A commit nothing reported on
  * yet is pending: CI may not have started. It has none once it is older than the grace period and
- * its base branch requires no check. One GitHub listed more checks for than it returned is pending.
+ * its base branch requires no check; until then `ciWaitUntil` says when that is. One GitHub listed
+ * more checks for than it returned is pending.
  */
 export function checkStateOf(
   runs: readonly CheckRun[],
   status: z.infer<typeof combinedStatusSchema>,
   complete = true,
   noCi?: NoCiFacts,
-): { checks: CheckState; bugbot: BugbotReview } {
+): { checks: CheckState; ciWaitUntil?: number; bugbot: BugbotReview } {
   const others = runs.filter((run) => !isBugbot(run));
   const states: CheckState[] = others.map((run) =>
     run.status !== "completed" ? "pending" : PASSING.has(run.conclusion ?? "") ? "success" : "failure",
   );
   if (status.total_count > 0) states.push(status.state === "success" ? "success" : status.state === "pending" ? "pending" : "failure");
   if (!complete) states.push("pending");
-  const unreported = states.length === 0 && noCi !== undefined && noCi.required.length === 0 && noCi.now - noCi.pushedAt >= noCi.graceMs;
+  const waitUntil = states.length === 0 && noCi !== undefined && noCi.required.length === 0 ? noCi.pushedAt + noCi.graceMs : undefined;
+  const unreported = waitUntil !== undefined && noCi!.now >= waitUntil;
   const checks: CheckState = states.includes("failure") ? "failure" : unreported ? "none" : states.length === 0 || states.includes("pending") ? "pending" : "success";
-  return { checks, bugbot: bugbotReviewOf(runs) };
+  return { checks, ...(waitUntil !== undefined && !unreported && { ciWaitUntil: waitUntil }), bugbot: bugbotReviewOf(runs) };
 }
 
 /** Whether no check but Bugbot's reported on the commit; only then is it worth asking whether the repo has CI. */

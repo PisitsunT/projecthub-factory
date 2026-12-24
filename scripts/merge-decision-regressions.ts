@@ -239,6 +239,10 @@ const unreported = (over: { pushedAt?: number; required?: string[] } = {}) => ({
 assert.equal(checkStateOf([], none, true, unreported()).checks, "none", "nothing reported past the grace period, nothing required: no CI");
 assert.equal(checkStateOf([run("Cursor Bugbot", "completed", "success")], none, true, unreported()).checks, "none", "Bugbot alone is no CI");
 assert.equal(checkStateOf([], none, true, unreported({ pushedAt: NOW - GRACE + 1 })).checks, "pending", "inside the grace period CI may still start");
+assert.equal(checkStateOf([], none, true, unreported({ pushedAt: NOW - 60_000 })).ciWaitUntil, NOW - 60_000 + GRACE, "and it says when the wait ends");
+assert.equal(checkStateOf([], none, true, unreported()).ciWaitUntil, undefined);
+assert.equal(checkStateOf([run("ci", "in_progress", null)], none, true, unreported({ pushedAt: NOW })).ciWaitUntil, undefined, "a running check has no such time");
+assert.equal(checkStateOf([], none, true, unreported({ pushedAt: NOW, required: ["ci"] })).ciWaitUntil, undefined, "nor does a required one");
 assert.equal(checkStateOf([], none, true, unreported({ required: ["ci"] })).checks, "pending", "a required check that never reported is pending, never none");
 assert.equal(checkStateOf([], none, false, unreported()).checks, "pending", "an incomplete listing is never none");
 assert.equal(checkStateOf([run("ci", "completed", "failure")], none, true, unreported()).checks, "failure", "a reported check decides as before");
