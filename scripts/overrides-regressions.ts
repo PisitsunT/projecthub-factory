@@ -189,7 +189,7 @@ assert.deepEqual([split.local.map((e) => e.key), split.modal.map((e) => e.key)],
 const machine = (over: Partial<Parameters<typeof runsOn>[0]>) => ({ execution: null, machine_id: null, sandbox_id: null, sandbox_snapshot: null, ...over });
 assert.equal(runsOn(machine({})), null, "not launched: nothing to say");
 assert.equal(whereLine(runsOn(machine({ execution: "local", machine_id: "m1" }))!, "Mac mini"), "Local · Mac mini");
-assert.equal(whereLine(runsOn(machine({ machine_id: "m1" }))!, null), "Local · m1", "a launch recorded before execution was kept, without a sandbox, ran locally");
+assert.equal(whereLine(runsOn(machine({ machine_id: "m1" }))!, null), "Local · a machine you don't see", "a launch recorded before execution was kept, without a sandbox, ran locally; a machine the viewer doesn't see isn't named");
 assert.deepEqual(runsOn(machine({ execution: "modal", machine_id: "m1", sandbox_id: "sb" })), { kind: "modal", sandbox: "running" });
 assert.deepEqual(runsOn(machine({ machine_id: "m1", sandbox_snapshot: "im" })), { kind: "modal", sandbox: "hibernated" });
 assert.equal(whereLine({ kind: "modal", sandbox: null }, "Mac mini"), "Cloud sandbox");

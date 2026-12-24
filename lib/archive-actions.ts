@@ -2,18 +2,19 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { auditLog, jobs } from "@/db/schema";
 import { archiveRefusal, FINISHED_STAGES, isArchived } from "@/lib/archive";
-import { isOwner } from "@/lib/auth/owner";
+import { can } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import type { InboxDeps } from "@/lib/inbox-actions";
+import { scoped, scopeOf } from "@/lib/scope";
 import type { JobId } from "@/lib/sources/shapes";
 
-// The panel's owner-only Archive and Unarchive. Each sets or clears jobs.archived_at and audits the
+// The panel's Archive and Unarchive, for owners and members. Each sets or clears jobs.archived_at and audits the
 // change per job; nothing else changes, so the runner, the source and GitHub never see it. Both are
 // idempotent: a job already in the asked state is left alone and not audited again.
 
 export type ArchiveDeps = Pick<InboxDeps, "db" | "user" | "now">;
 export type ArchiveOutcome = { ok: true; message: string } | { ok: false; message: string };
 
-const OWNER_ONLY = "Only the factory owner can archive jobs.";
 /** The jobs feed's limit; the panel never shows more to pick from. */
 const MAX_JOBS = 200;
 const idsSchema = z.array(z.string().min(1)).min(1, "Pick at least one job.").max(MAX_JOBS, `Pick at most ${MAX_JOBS} jobs.`);
@@ -22,11 +23,11 @@ const plural = (n: number) => `${n} ${n === 1 ? "job" : "jobs"}`;
 
 async function ownerJobs(deps: ArchiveDeps, raw: unknown) {
   const user = await deps.user();
-  if (!isOwner(user)) return { ok: false, message: OWNER_ONLY } as const;
+  if (!can(user, "work")) return { ok: false, message: REFUSED.work } as const;
   const parsed = idsSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]!.message } as const;
   const ids = [...new Set(parsed.data)] as JobId[];
-  const rows = await deps.db.select().from(jobs).where(inArray(jobs.id, ids));
+  const rows = await deps.db.select().from(jobs).where(and(inArray(jobs.id, ids), scoped(scopeOf(user)!, jobs)));
   const missing = ids.find((id) => !rows.some((r) => r.id === id));
   if (missing) return { ok: false, message: `No job ${missing}.` } as const;
   return { ok: true, actor: user!.email, rows } as const;

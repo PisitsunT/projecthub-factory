@@ -16,16 +16,19 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import type { MachineRow, RepoSettingsRow } from "@/db/schema";
-import { DEFAULT_BASE } from "@/lib/base-branch";
+import { baseBranch, DEFAULT_BASE } from "@/lib/base-branch";
 import { EXECUTIONS, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { parseInventory, rebuildText, reportedDrift, reportedHarnesses, reportedSandbox, sandboxLogin, UNKNOWN } from "@/lib/machine";
 import { AUTONOMY_LABELS, AUTONOMY_LEVELS, type Autonomy } from "@/lib/merge-decision";
 import { repoImage } from "@/lib/onboarding";
+import { personalRegistry, type PersonalRepo, type PersonPrefs } from "@/lib/personal-registry";
 import { displayName } from "@/lib/repo-name";
 import type { RepoStats } from "@/lib/repositories";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
+import { useCan } from "./access";
+import { MyRepository } from "./personal-settings";
 import { useRowKeys } from "./row-keys";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader, type KeyHint } from "./panel-header";
@@ -84,13 +87,14 @@ function placesOf(rows: readonly MachineRow[], now: number, row: RepoSettingsRow
 
 function placesLine({ modal, modalNote, machines, rebuild }: Places) {
   const parts = [modal && modalNote, rebuild, machines.length > 0 && `Local checkout on ${machines.join(", ")}`].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : "Neither a cloud sandbox image nor a local checkout";
+  return parts.length > 0 ? parts.join(" · ") : "Neither a cloud sandbox image nor a local checkout on the machines you see";
 }
 
-type Entry = { row: RepoSettingsRow; stats: RepoStats | undefined; places: Places };
+/** `row` as the team set it, `mine` as the viewer's own forms have it. */
+type Entry = { row: RepoSettingsRow; mine: PersonalRepo; stats: RepoStats | undefined; places: Places };
 
 function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cursor: boolean; onFocus: () => void }) {
-  const { row, stats, places } = entry;
+  const { row, mine, stats, places } = entry;
   const nowhere = !places.modal && places.machines.length === 0;
   return (
     <div
@@ -113,9 +117,19 @@ function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cu
       <span className={cn("size-2 shrink-0 rounded-full", row.enabled ? "bg-success" : "bg-muted-foreground/50")} title={row.enabled ? "Takes new jobs" : "Disabled"} />
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <span className="truncate font-medium">{displayName(row)}</span>
-        {row.is_default && (
+        {mine.is_default && (
           <Badge variant="secondary" size="sm">
             Default
+          </Badge>
+        )}
+        {row.is_default && !mine.is_default && (
+          <Badge variant="outline" size="sm">
+            Team default
+          </Badge>
+        )}
+        {mine.hidden && (
+          <Badge variant="outline" size="sm">
+            Not used by you
           </Badge>
         )}
         {!row.enabled && (
@@ -151,9 +165,58 @@ function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cu
   );
 }
 
-function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harnesses: readonly Harness[]; panelTakesSecrets: boolean }) {
+function Detail({ entry, prefs, harnesses, panelTakesSecrets }: { entry: Entry; prefs: PersonPrefs; harnesses: readonly Harness[]; panelTakesSecrets: boolean }) {
+  const { row, mine, stats, places } = entry;
+  const admin = useCan("admin");
+  const saved = prefs.repos.find((r) => r.repo === row.repo);
+  return (
+    <aside aria-label={`${displayName(row)} details`} className="flex min-h-0 flex-col border-l bg-card">
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="flex flex-col gap-2 px-4.5 py-4">
+          <div className="flex items-center justify-between font-mono text-xs text-faint">
+            <span>{row.repo}</span>
+            <Button render={<Link href="/repositories" scroll={false} />} variant="ghost" size="icon-sm" aria-label="Close">
+              <XIcon />
+            </Button>
+          </div>
+          <h2 className="text-base font-semibold">{displayName(row)}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {row.is_default && <Badge variant="secondary">Team default</Badge>}
+            {!row.enabled && <Badge variant="outline">Disabled</Badge>}
+            <span className="text-muted-foreground">
+              {stats?.open ?? 0} open {stats?.open === 1 ? "job" : "jobs"}
+            </span>
+            <Button render={<a href={githubUrl(row.repo)} target="_blank" rel="noreferrer" />} variant="outline" size="sm" className="ml-auto">
+              GitHub
+              <ExternalLinkIcon data-icon="inline-end" />
+            </Button>
+          </div>
+          <p className={cn("text-sm", !places.modal && places.machines.length === 0 ? "text-warning" : "text-muted-foreground")}>{placesLine(places)}</p>
+          <p className="text-sm text-muted-foreground">
+            Base branch <span className="font-mono text-xs">{baseBranch(row)}</span> · Merging {AUTONOMY_LABELS[row.autonomy].toLowerCase()}
+          </p>
+        </div>
+        <Separator />
+        <MyRepository
+          key={`${saved?.updated_at.toISOString()}-${mine.is_default}`}
+          row={row}
+          mine={saved}
+          isDefault={mine.is_default}
+          ownDefault={mine.is_default && prefs.settings?.default_repo === row.repo}
+          harnesses={harnesses}
+        />
+        <Separator />
+        <OnboardingSection key={`${row.onboarding_state}-${row.onboarding_at?.toISOString()}`} row={row} panelTakesSecrets={panelTakesSecrets} />
+        {admin && <Separator />}
+        {admin && <TeamRules row={row} harnesses={harnesses} />}
+      </ScrollArea>
+    </aside>
+  );
+}
+
+/** What the repository does for everyone, which only an owner changes. */
+function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readonly Harness[] }) {
   const router = useRouter();
-  const { row, stats, places } = entry;
   const [name, setName] = useState(displayName(row));
   const [base, setBase] = useState(row.base_branch ?? "");
   const [enabled, setEnabled] = useState(row.enabled);
@@ -205,38 +268,15 @@ function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harness
   };
 
   return (
-    <aside aria-label={`${displayName(row)} details`} className="flex min-h-0 flex-col border-l bg-card">
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-2 px-4.5 py-4">
-          <div className="flex items-center justify-between font-mono text-xs text-faint">
-            <span>{row.repo}</span>
-            <Button render={<Link href="/repositories" scroll={false} />} variant="ghost" size="icon-sm" aria-label="Close">
-              <XIcon />
-            </Button>
-          </div>
-          <h2 className="text-base font-semibold">{displayName(row)}</h2>
-          <div className="flex flex-wrap items-center gap-2">
-            {row.is_default ? (
-              <Badge variant="secondary">Default</Badge>
-            ) : (
-              <Button variant="outline" size="sm" disabled={pending || !row.enabled} onClick={() => run(() => makeDefaultRepository({ repo: row.repo }))}>
-                Make default
+        <div className="flex flex-col gap-5 px-4.5 py-4">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-medium">For the team</h3>
+            {!row.is_default && (
+              <Button variant="outline" size="sm" className="ml-auto" disabled={pending || !row.enabled} onClick={() => run(() => makeDefaultRepository({ repo: row.repo }))}>
+                Make team default
               </Button>
             )}
-            <span className="text-muted-foreground">
-              {stats?.open ?? 0} open {stats?.open === 1 ? "job" : "jobs"}
-            </span>
-            <Button render={<a href={githubUrl(row.repo)} target="_blank" rel="noreferrer" />} variant="outline" size="sm" className="ml-auto">
-              GitHub
-              <ExternalLinkIcon data-icon="inline-end" />
-            </Button>
           </div>
-          <p className={cn("text-sm", !places.modal && places.machines.length === 0 ? "text-warning" : "text-muted-foreground")}>{placesLine(places)}</p>
-        </div>
-        <Separator />
-        <OnboardingSection key={`${row.onboarding_state}-${row.onboarding_at?.toISOString()}`} row={row} panelTakesSecrets={panelTakesSecrets} />
-        <Separator />
-        <div className="flex flex-col gap-5 px-4.5 py-4">
           <Field>
             <FieldLabel htmlFor={id("name")}>Display name</FieldLabel>
             <Input id={id("name")} value={name} onChange={(e) => setName(e.target.value)} />
@@ -344,16 +384,14 @@ function Detail({ entry, harnesses, panelTakesSecrets }: { entry: Entry; harness
               {failure}
             </p>
           )}
+          <div className="flex items-center gap-3">
+            <Button onClick={save} disabled={pending}>
+              {pending && <Spinner data-icon="inline-start" />}
+              Save for the team
+            </Button>
+            {savedNow && !pending && <span className="text-sm text-muted-foreground">Saved. New jobs use it.</span>}
+          </div>
         </div>
-      </ScrollArea>
-      <div className="flex shrink-0 items-center gap-3 border-t px-4.5 py-3.5">
-        <Button onClick={save} disabled={pending}>
-          {pending && <Spinner data-icon="inline-start" />}
-          Save
-        </Button>
-        {savedNow && !pending && <span className="text-sm text-muted-foreground">Saved. New jobs use it.</span>}
-      </div>
-    </aside>
   );
 }
 
@@ -362,12 +400,15 @@ export function Repositories({
   registry,
   stats,
   machines,
+  prefs,
   selected,
   panelTakesSecrets,
 }: {
   registry: readonly RepoSettingsRow[];
   stats: readonly RepoStats[];
   machines: Feed<MachineRow>;
+  /** What the viewer set for their own jobs. */
+  prefs: PersonPrefs;
   selected: string | undefined;
   /** The panel holds a Modal token, so it takes secret values itself. */
   panelTakesSecrets: boolean;
@@ -377,8 +418,11 @@ export function Repositories({
   const now = useNow(CLOCK_TICK_MS) ?? 0;
   const harnesses = useMemo(() => (reportedHarnesses(rows, now) ?? []).filter((h) => h.enabled), [rows, now]);
   const entries = useMemo(
-    () => registry.map((row): Entry => ({ row, stats: stats.find((s) => s.repo === row.repo), places: placesOf(rows, now, row) })),
-    [registry, stats, rows, now],
+    () => {
+      const mine = personalRegistry(registry, prefs);
+      return registry.map((row, i): Entry => ({ row, mine: mine[i]!, stats: stats.find((s) => s.repo === row.repo), places: placesOf(rows, now, row) }));
+    },
+    [registry, prefs, stats, rows, now],
   );
   const listRef = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState<string | null>(selected ?? null);
@@ -411,7 +455,7 @@ export function Repositories({
               ))}
             </ul>
           </div>
-          {open && <Detail key={open.row.repo} entry={open} harnesses={harnesses} panelTakesSecrets={panelTakesSecrets} />}
+          {open && <Detail key={open.row.repo} entry={open} prefs={prefs} harnesses={harnesses} panelTakesSecrets={panelTakesSecrets} />}
         </div>
       )}
       <PanelFooter

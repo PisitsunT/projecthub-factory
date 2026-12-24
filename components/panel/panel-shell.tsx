@@ -1,6 +1,6 @@
 "use client";
 
-import { ActivityIcon, FolderGit2Icon, InboxIcon, KanbanIcon, type LucideIcon, PanelLeftIcon, ServerIcon, SettingsIcon } from "lucide-react";
+import { ActivityIcon, FolderGit2Icon, InboxIcon, KanbanIcon, type LucideIcon, PanelLeftIcon, ServerIcon, SettingsIcon, UsersIcon } from "lucide-react";
 import { LayoutGroup, MotionConfig, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -10,12 +10,14 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Sheet, SheetPopup, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { allows, type Capability } from "@/lib/auth/roles";
 import { cn } from "@/lib/utils";
+import { useAccess } from "./access";
 
 /** The layout reads this cookie, so a reload keeps the rail collapsed. */
 export const COLLAPSED_COOKIE = "sidebar_state";
 
-type NavItem = { href: "/inbox" | "/" | "/activity" | "/machines" | "/repositories" | "/settings"; label: string; icon: LucideIcon };
+type NavItem = { href: "/inbox" | "/" | "/activity" | "/machines" | "/repositories" | "/team" | "/settings"; label: string; icon: LucideIcon; needs?: Capability };
 
 /** The jobs come first, led by the inbox of jobs that need the owner. */
 const NAV: readonly (readonly NavItem[])[] = [
@@ -26,8 +28,9 @@ const NAV: readonly (readonly NavItem[])[] = [
   [
     { href: "/activity", label: "Other activity", icon: ActivityIcon },
     { href: "/machines", label: "Machines", icon: ServerIcon },
-    { href: "/repositories", label: "Repositories", icon: FolderGit2Icon },
-    { href: "/settings", label: "Settings", icon: SettingsIcon },
+    { href: "/repositories", label: "Repositories", icon: FolderGit2Icon, needs: "work" },
+    { href: "/team", label: "Team", icon: UsersIcon, needs: "admin" },
+    { href: "/settings", label: "Settings", icon: SettingsIcon, needs: "work" },
   ],
 ];
 
@@ -72,6 +75,7 @@ function Nav({
   onToggle?: () => void;
 }) {
   const pathname = usePathname();
+  const access = useAccess();
   const fade = cn("transition-opacity duration-150", collapsed && "pointer-events-none opacity-0");
   return (
     <div className="flex h-full min-h-0 flex-col whitespace-nowrap">
@@ -82,7 +86,7 @@ function Nav({
       <nav aria-label="Panel" data-collapsed={collapsed || undefined} className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-1.5 py-2">
         {NAV.map((group) => (
           <div key={group[0]!.href} className="flex flex-col gap-px">
-            {group.map(({ href, label, icon: Icon }) => {
+            {group.filter((item) => allows(access, item.needs ?? "view")).map(({ href, label, icon: Icon }) => {
               const on = isActive(href, pathname);
               return (
                 <RailTip key={href} collapsed={collapsed} label={label}>

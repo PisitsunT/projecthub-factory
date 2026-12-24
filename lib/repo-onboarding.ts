@@ -4,7 +4,8 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
 import { intents, repoSettings, type IntentKind } from "@/db/schema";
-import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { can, isOwner, type SessionUser } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import type { Installable } from "@/lib/github/installation";
 import { scrubbed } from "@/lib/modal-secrets";
 import { afterRecipe, modalSecretName, parseDetail, type OnboardingState } from "@/lib/onboarding";
@@ -14,13 +15,15 @@ import { missingEnv } from "@/lib/recipe";
 import type { SettingsOutcome } from "@/lib/settings";
 import type { LabelGroupSpec } from "@/lib/sources/types";
 
-// The Repositories page's onboarding actions, owner only: add a repo the GitHub App reaches, save
-// the secrets its recipe names, retry onboarding, rebuild its warm image. Each hands the runner an
+// The Repositories page's onboarding actions. Whoever can work may add a repo the GitHub App reaches
+// and retry its onboarding; only an owner saves the secrets its recipe names or rebuilds its warm
+// image. A repo is added with the factory's defaults, so nobody gains a merge by it. Each hands the runner an
 // intent; secret values go straight to Modal and nowhere else.
 
 type Db = NodePgDatabase<typeof schema>;
 
 const FORBIDDEN = { ok: false, status: 403, message: "Only the factory owner can change repositories." } as const;
+const VIEW_ONLY = { ok: false, status: 403, message: REFUSED.work } as const;
 const invalid = (message: string) => ({ ok: false, status: 400, message }) as const;
 const failed = (what: string, error: unknown) => ({ ok: false, status: 502, message: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}` }) as const;
 
@@ -39,8 +42,7 @@ export type AddRepositoryDeps = {
 
 /** The repos the App can reach that are not registered yet, and where to grant it more. */
 export async function listAddable(deps: Pick<AddRepositoryDeps, "user" | "registry" | "installable">): Promise<AddableOutcome> {
-  const user = await deps.user();
-  if (!user || !isOwner(user)) return FORBIDDEN;
+  if (!can(await deps.user(), "work")) return VIEW_ONLY;
   try {
     const [installable, registry] = await Promise.all([deps.installable(), deps.registry()]);
     const known = new Set(registry.map((r) => r.repo.toLowerCase()));
@@ -58,7 +60,7 @@ export type AddOutcome = { ok: true; labelNote?: string } | { ok: false; status:
  */
 export async function addRepository(deps: AddRepositoryDeps, input: unknown): Promise<AddOutcome> {
   const user = await deps.user();
-  if (!user || !isOwner(user)) return FORBIDDEN;
+  if (!user || !can(user, "work")) return VIEW_ONLY;
   const parsed = repoInput.safeParse(input);
   if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? "The repository is not valid.");
   const { repo } = parsed.data;
@@ -191,8 +193,7 @@ export type RepoActionDeps = {
 
 /** Starts onboarding again from the recipe: the committed one if main has it now, else an agent writes one. */
 export async function retryOnboarding(deps: RepoActionDeps, input: unknown): Promise<SettingsOutcome> {
-  const user = await deps.user();
-  if (!user || !isOwner(user)) return FORBIDDEN;
+  if (!can(await deps.user(), "work")) return VIEW_ONLY;
   const parsed = repoInput.safeParse(input);
   if (!parsed.success) return invalid("Name the repo as owner/name.");
   const row = (await deps.registry()).find((r) => r.repo === parsed.data.repo);

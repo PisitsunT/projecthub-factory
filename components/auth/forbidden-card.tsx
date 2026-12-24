@@ -7,14 +7,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { authClient } from "@/lib/auth/client";
 
 const COPY = {
-  "not-owner": {
-    title: "Not an owner",
-    description: "This account is signed in but is not an owner of the factory.",
+  "not-on-team": {
+    title: "Not on the team",
+    description: "This account is signed in but is not on the factory's team. Ask an owner to add its email.",
     action: "Sign in with another account",
   },
   unverified: {
     title: "Email not verified",
-    description: "The owner account has not confirmed its email yet. Sign in again to get a code.",
+    description: "This account has not confirmed its email yet. Sign in again to get a code.",
     action: "Sign in again",
   },
 } as const;

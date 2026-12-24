@@ -17,7 +17,8 @@ import { sourceLink } from "@/lib/sources/shapes";
 import { parseStop, stopLine, stopView } from "@/lib/stop";
 import { runFeedPath } from "@/lib/run-links";
 import { RUNS_ON_LABELS, ticketRecordSchema } from "@/lib/ticket-overrides";
-import { runsOn } from "./cards";
+import { useCan } from "./access";
+import { HIDDEN_MACHINE, runsOn } from "./cards";
 import { AgentTree } from "./agent-tree";
 import { useArchiveAction, type ArchiveAction } from "./archive-action";
 import { EventFeed } from "./event-feed";
@@ -123,9 +124,11 @@ function ActionsMenu({
 function JobActions({ job, source, sandboxed, t3Link }: { job: JobRow; source: MenuLink | null; sandboxed: boolean; t3Link: MenuLink | null }) {
   const pairing = useSandboxT3(job.id);
   const archive = useArchiveAction(job);
+  const admin = useCan("admin");
+  const sandboxT3 = admin ? { label: "Open in T3", open: pairing.open } : null;
   return (
     <>
-      <ActionsMenu source={source} t3={sandboxed ? { label: "Open in T3", open: pairing.open } : t3Link} archive={archive} />
+      <ActionsMenu source={source} t3={sandboxed ? sandboxT3 : t3Link} archive={archive} />
       {sandboxed && pairing.dialog}
     </>
   );
@@ -139,6 +142,7 @@ const STOP_BOX = {
 
 /** Where the job's stop is: what the runner last did, why it counts as stopped, or why it could not tell. */
 function StopBanner({ job, t3Href }: { job: JobRow; t3Href: string | null }) {
+  const admin = useCan("admin");
   const sandboxed = runsOn(job)?.kind === "modal";
   const view = stopView(job.stop, sandboxed);
   const stop = parseStop(job.stop);
@@ -156,7 +160,7 @@ function StopBanner({ job, t3Href }: { job: JobRow; t3Href: string | null }) {
       {view.kind === "unconfirmed" && (
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {sandboxed ? (
-            <OpenSandboxT3 jobId={job.id} />
+            admin && <OpenSandboxT3 jobId={job.id} />
           ) : (
             t3Href && (
               <Button render={<a href={t3Href} />} variant="outline" size="sm">
@@ -208,7 +212,7 @@ export function RunDetail({
   const { rows: stageRows } = useFeed(stages, stagesPath);
   const stage = job?.stage ?? run.stage;
   const link = job && sourceLink(job);
-  const machineName = machine?.name ?? job?.machine_id ?? null;
+  const machineName = machine?.name ?? (job?.machine_id ? HIDDEN_MACHINE : null);
   const t3 = machine && parseInventory(machine.inventory)?.t3;
   const environmentId = t3 && t3 !== UNKNOWN ? t3.environmentId : null;
   const sandboxed = job ? sandboxState(job) !== null : false;

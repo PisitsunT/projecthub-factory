@@ -4,7 +4,6 @@ import { JOB_VIEW_COOKIE, parseJobView } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
 import { db } from "@/db/client";
-import { ownerEmails } from "@/lib/auth/owner";
 import {
   agentsOverviewQuery,
   jobAuditQuery,
@@ -21,12 +20,13 @@ import {
   sessionStagesQuery,
   tasksQuery,
 } from "@/lib/live-queries";
+import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
+import { peopleFor } from "@/lib/members";
+import { panelRepos } from "@/lib/new-job-deps";
 import { REPO_FILTER_COOKIE, repoFilter } from "@/lib/repo-filter";
 import { parseSessionId, runFeedPath } from "@/lib/run-links";
-import { readRegistry } from "@/lib/repositories";
 
-async function loadDetail(sessionId: string): Promise<DetailProps> {
-  const { jobKey, jobId } = await runJob(sessionId);
+async function loadDetail(sessionId: string, { jobKey, jobId }: NonNullable<Awaited<ReturnType<typeof runJob>>>): Promise<DetailProps> {
   const [agents, events, stages, audit, evidence] = await Promise.all([
     load(sessionAgentsQuery(sessionId)),
     load(sessionEventsQuery(sessionId)),
@@ -45,27 +45,31 @@ async function loadDetail(sessionId: string): Promise<DetailProps> {
 async function Panel({ view, searchParams }: { view: PanelView; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { run, job, view: rawView, repo, archived } = await searchParams;
   const sessionId = parseSessionId(typeof run === "string" ? run : undefined);
+  const user = await assertUser();
+  const scope = await assertScope();
+  // A link to a run they don't see opens the page without it.
+  const seen = sessionId ? await runJob(sessionId) : null;
   // Not awaited: the page streams while the run's own feeds load, and the side panel waits for them on its own.
-  const detail = sessionId ? { sessionId, data: loadDetail(sessionId) } : undefined;
-  const [jobs, tasks, runs, agents, machines, jar] = await Promise.all([
-    load(jobsQuery()),
-    load(tasksQuery()),
-    load(runsQuery()),
-    load(agentsOverviewQuery()),
-    load(machinesQuery()),
+  const detail = sessionId && seen ? { sessionId, data: loadDetail(sessionId, seen) } : undefined;
+  const [jobs, tasks, runs, agents, machines, jar, registry, people] = await Promise.all([
+    load(jobsQuery(scope)),
+    load(tasksQuery(scope)),
+    load(runsQuery(scope)),
+    load(agentsOverviewQuery(scope)),
+    load(machinesQuery(await assertMachineScope())),
     cookies(),
+    panelRepos(user),
+    peopleFor(db, user),
   ]);
   const jobView = parseJobView(rawView) ?? parseJobView(jar.get(JOB_VIEW_COOKIE)?.value) ?? "board";
-  // After the loads, which check the owner.
-  const registry = await readRegistry(db);
   return (
     <LivePanel
       view={view}
       jobView={jobView}
       repo={repoFilter(repo, jar.get(REPO_FILTER_COOKIE)?.value)}
       archived={view === "jobs" && archived === "1"}
-      registry={registry.map((r) => ({ repo: r.repo, display_name: r.display_name, enabled: r.enabled, is_default: r.is_default }))}
-      owners={ownerEmails()}
+      registry={registry}
+      people={people}
       jobs={jobs}
       tasks={tasks}
       runs={runs}

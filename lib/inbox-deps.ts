@@ -8,10 +8,10 @@ export function inboxDeps(user: InboxDeps["user"]): InboxDeps {
   return {
     db,
     user,
-    reply: async (job, requestId, body) => {
+    reply: async (job, requestId, body, by) => {
       const reply = sourceFor(job.source).reply;
       if (!reply) throw new Error(`${job.source} jobs can't be answered from the panel`);
-      await reply(job, requestId, body);
+      await reply(job, requestId, body, by);
     },
     newJob: { ...newJobDeps, user },
   };

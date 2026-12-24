@@ -1,4 +1,4 @@
-import { jobStagesQuery, parseJobKey, sealedResponse } from "@/lib/live-queries";
+import { jobIdForKey, jobStagesQuery, parseJobKey, sealedResponse } from "@/lib/live-queries";
 
 export async function POST(
   _request: Request,
@@ -8,5 +8,6 @@ export async function POST(
   if (!key) {
     return Response.json({ error: "invalid job key" }, { status: 400 });
   }
+  if (!(await jobIdForKey(key))) return Response.json({ error: "no such job" }, { status: 404 });
   return sealedResponse(jobStagesQuery(key));
 }

@@ -2,7 +2,7 @@ import type { AgentRow, MachineRow, RunRow, TaskRow } from "@/db/schema";
 import { cn } from "@/lib/utils";
 import { STAGES } from "@/lib/events";
 import { t3ThreadLink } from "@/lib/machine";
-import { t3EnvironmentId, type BoardCard } from "./cards";
+import { HIDDEN_MACHINE, t3EnvironmentId, type BoardCard } from "./cards";
 import { StageCard } from "./run-card";
 import { STAGE_META } from "./stages";
 import { TaskCard } from "./task-card";
@@ -74,7 +74,7 @@ export function Board({
                 <StageCard
                   key={card.id}
                   card={card}
-                  machineName={card.machineId && (machines.get(card.machineId)?.name ?? card.machineId)}
+                  machineName={card.machineId && (machines.get(card.machineId)?.name ?? HIDDEN_MACHINE)}
                   agents={agentsOf(card.runs)}
                   selected={card.runs.some((r) => r.session_id === selected)}
                   repoLabel={card.repo ? repoLabels?.get(card.repo) : undefined}

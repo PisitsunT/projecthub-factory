@@ -23,6 +23,8 @@ export type JobDraft<S extends JobSource = JobSource> = {
   description: string | null;
   /** The only machine that may claim and launch it; unset lets any. */
   machineId?: string | null;
+  /** Whose job it will be, which decides the machines that may claim it (lib/machine-owner.ts); unset is nobody's. */
+  person?: string | null;
   /** Unset leaves it to the agent's triage. */
   kind?: TaskKind | null;
   writeback: WritebackOf<S>;
@@ -87,8 +89,8 @@ export interface SourceAdapter<S extends JobSource> {
    * since the agent cannot fetch them. Returns the text unchanged when it has none.
    */
   localizeImages?(job: Pick<Job<S>, "key">, text: string): Promise<string>;
-  /** Posts the owner's answer to a waiting job as a person would; the runner then reads it as a reply. */
-  reply?(job: Job<S>, requestId: string, body: string): Promise<void>;
+  /** Posts the answer to a waiting job as a person would; the runner then reads it as a reply. `by` is who answered, for a source that can say so. */
+  reply?(job: Job<S>, requestId: string, body: string, by?: string): Promise<void>;
   /** Files a new job in the source as a person would; the source's own intake then claims it. */
   file?(draft: FileDraft, by?: string): Promise<FiledJob>;
   /** Creates the label groups and children the source is missing; it never renames or deletes one. */

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, Suspense, use, useMemo, useOptimistic, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RepoSettingsRow, RunRow, TaskRow } from "@/db/schema";
+import { useCan } from "./access";
 import { Board } from "./board";
 import { panelCards } from "./cards";
 import { splitArchived } from "@/lib/archive";
@@ -58,7 +59,7 @@ function LoadedRunDetail({ data, ...props }: LoadedDetailProps) {
 export type PanelView = "inbox" | "jobs" | "activity";
 
 /** What the jobs page and the inbox need of each registered repo. */
-export type PanelRepo = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">;
+export type PanelRepo = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default"> & { hidden?: boolean };
 
 const LIST_KEYS: readonly KeyHint[] = [
   { keys: ["J", "K"], label: "move" },
@@ -153,7 +154,7 @@ export function LivePanel({
   repo: currentRepo,
   archived,
   registry,
-  owners,
+  people,
   jobs,
   tasks,
   runs,
@@ -173,7 +174,7 @@ export function LivePanel({
   /** The inbox item open on the right, by job key. */
   inboxKey: string | undefined;
   /** Whom a task can be assigned to, by email. */
-  owners: readonly string[];
+  people: readonly string[];
   jobs: Feed<JobRow>;
   tasks: Feed<TaskRow>;
   runs: Feed<RunRow>;
@@ -181,6 +182,7 @@ export function LivePanel({
   machines: Feed<MachineRow>;
   detail: OpenRun | undefined;
 }) {
+  const mayWork = useCan("work");
   const { rows: jobRows } = useFeed(jobs, "/api/live/jobs");
   const { rows: taskRows } = useFeed(tasks, "/api/live/tasks");
   const { rows: runRows, status } = useFeed(runs, "/api/live/runs");
@@ -295,7 +297,7 @@ export function LivePanel({
                   {inboxCount} {inboxCount === 1 ? "needs" : "need"} you
                 </Button>
               )}
-              <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, owners }} />
+              {mayWork && <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, people }} />}
             </>
           ) : view === "inbox" ? (
             repoSelect

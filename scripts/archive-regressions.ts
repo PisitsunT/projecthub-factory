@@ -14,6 +14,7 @@ const { auditLog, jobs, runs } = await import("../db/schema");
 const { linearJob } = await import("./fixtures");
 const { archiveRefusal, isArchived, splitArchived } = await import("../lib/archive");
 const { archiveJobs, unarchiveJobs } = await import("../lib/archive-actions");
+const { REFUSED } = await import("../lib/auth/roles");
 const { inboxItems } = await import("../lib/inbox");
 const { requestedStop } = await import("../lib/stop");
 const { panelCards } = await import("../components/panel/cards");
@@ -88,8 +89,8 @@ assert.deepEqual(before.archived, []);
 assert.ok(before.inbox.includes(KEYS.failed), "the failed job starts in the inbox");
 
 for (const user of [null, { email: "stranger@example.com", emailVerified: true }, { email: OWNER, emailVerified: false }]) {
-  assert.deepEqual(await archiveJobs(deps(user), [ids.merged]), { ok: false, message: "Only the factory owner can archive jobs." }, "only the owner archives");
-  assert.deepEqual(await unarchiveJobs(deps(user), [ids.merged]), { ok: false, message: "Only the factory owner can archive jobs." }, "only the owner restores");
+  assert.deepEqual(await archiveJobs(deps(user), [ids.merged]), { ok: false, message: REFUSED.work }, "only the team archives");
+  assert.deepEqual(await unarchiveJobs(deps(user), [ids.merged]), { ok: false, message: REFUSED.work }, "only the team restores");
 }
 assert.deepEqual(await archiveJobs(deps(), []), { ok: false, message: "Pick at least one job." });
 assert.deepEqual(await archiveJobs(deps(), "nope"), { ok: false, message: "Invalid input: expected array, received string" }, "the ids are validated");

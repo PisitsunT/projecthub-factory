@@ -27,6 +27,8 @@ import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, issueRef, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
+import { useCan } from "./access";
+import { HIDDEN_MACHINE } from "./cards";
 import { jobsHref } from "./job-view";
 import type { PanelRepo } from "./live-panel";
 import { PanelFooter, PanelHeader } from "./panel-header";
@@ -47,7 +49,7 @@ function TaskText({ text }: { text: string }) {
         if (i % 4 !== 2) return null;
         return (
           <a key={i} href={part} target="_blank" rel="noreferrer" className="w-fit">
-            {/* Served from the panel's own database to its owner; next/image would fetch it without a session. */}
+            {/* Served from the panel's own database to a session; next/image would fetch it without a session. */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={part} alt={parts[i - 1]} className="max-h-96 max-w-full rounded-md border object-contain" />
           </a>
@@ -177,7 +179,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-/** One Board task: what it asks for, who has it, what was said on it, and what the owner can do now. */
+/** One Board task: what it asks for, who has it, what was said on it, and what can be done with it now. */
 export function TaskDetail({
   id,
   task: taskFeed,
@@ -185,7 +187,7 @@ export function TaskDetail({
   jobs,
   machines,
   registry,
-  owners,
+  people,
 }: {
   id: string;
   task: Feed<TaskRow>;
@@ -193,7 +195,7 @@ export function TaskDetail({
   jobs: Feed<JobRow>;
   machines: Feed<MachineRow>;
   registry: readonly PanelRepo[];
-  owners: readonly string[];
+  people: readonly string[];
 }) {
   const { rows: taskRows, status } = useFeed(taskFeed, `/api/live/tasks/${id}`);
   const { rows: comments } = useFeed(commentFeed, `/api/live/tasks/${id}/comments`);
@@ -201,6 +203,7 @@ export function TaskDetail({
   const { rows: machineRows } = useFeed(machines, "/api/live/machines");
   const harnesses = useMemo(() => (reportedHarnesses(machineRows, 0) ?? []).filter((h) => h.enabled), [machineRows]);
   const { pending, run } = useTaskAction();
+  const work = useCan("work");
   const task = taskRows[0];
   if (!task) {
     return (
@@ -214,8 +217,8 @@ export function TaskDetail({
   const key = taskKey(task.number);
   const job = jobRows.find((j) => j.key === key);
   const running = job !== undefined && job.stage !== "failed" && job.stage !== "merged";
-  const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? task.machine_id);
-  const choices: TaskChoices = { harnesses, repos: registry, machines: machineRows, owners };
+  const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? HIDDEN_MACHINE);
+  const choices: TaskChoices = { harnesses, repos: registry, machines: machineRows, people };
   const asked = [...task.overrides.harness, ...task.overrides.runsOn].join(" · ");
   const wrongRepo = repoProblem(task, registry);
   const problems = task.status === "backlog" ? [...missingToStart(task), ...(wrongRepo ? [wrongRepo] : [])] : [];
@@ -256,7 +259,7 @@ export function TaskDetail({
                 </Button>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            {work && <div className="flex flex-wrap items-center gap-2">
               {task.status === "backlog" && problems.length === 0 && <StartButton task={task} size="sm" />}
               {job && (job.stage === "waiting" || job.stage === "failed") && !job.dismissed_at && (
                 <Button size="sm" render={<Link href={`/inbox?job=${key}`} />}>
@@ -272,7 +275,7 @@ export function TaskDetail({
               )}
               {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={choices} />}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
-            </div>
+            </div>}
             {problems.length > 0 && (
               <div className="text-sm text-warning">
                 <p>Before it can start:</p>

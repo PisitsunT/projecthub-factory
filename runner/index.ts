@@ -11,7 +11,7 @@ process.loadEnvFile(".env.local");
 
 const { createRealtime } = await import("@neon/realtime/server");
 const { drizzleAdapter } = await import("@neon/realtime-drizzle");
-const { and, asc, eq, getTableColumns, isNull } = await import("drizzle-orm");
+const { and, asc, eq, getTableColumns, isNull, sql } = await import("drizzle-orm");
 const { db } = await import("../db/client");
 const { intents, jobs } = await import("../db/schema");
 const ops = await import("./ops");
@@ -186,8 +186,10 @@ async function runBroadcast(intent: IntentRow) {
 }
 
 async function openIntents(): Promise<OpenIntent[]> {
+  // A retry of someone's job waits for their own machine as it does for one the job is pinned to.
+  const own = sql<string | null>`(select m.id from machines m where m.person = ${jobs.person} order by m.last_seen_at desc limit 1)`;
   return db
-    .select({ intent: intents, owner: jobs.machine_id, target: jobs.target_machine_id })
+    .select({ intent: intents, owner: jobs.machine_id, target: sql<string | null>`coalesce(${jobs.target_machine_id}, ${own})` })
     .from(intents)
     .leftJoin(jobs, eq(jobs.id, intents.job_id))
     .where(isNull(intents.handled_at))

@@ -10,11 +10,13 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import type { MachineRow, NotificationSettingsRow, SettingsRow } from "@/db/schema";
+import type { MachineRow, NotificationSettingsRow, PersonSettingsRow, SettingsRow } from "@/db/schema";
 import { DEFAULT_EXECUTION, EXECUTIONS, type Execution } from "@/lib/execution";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, harnessLabel, trackingOf, type Harness, type Tracking } from "@/lib/harness";
 import { componentName, IMAGE_COMPONENTS, rebuildText, reportedDrift, reportedHarnesses, reportedSandbox, reportedSlack, sandboxLogin, type SandboxReadiness } from "@/lib/machine";
+import { useCan } from "./access";
 import { NotificationsCard } from "./notifications-card";
+import { MySettings } from "./personal-settings";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { SettingsSection } from "./settings-section";
@@ -172,7 +174,7 @@ function SandboxReadinessList({ readiness }: { readiness: SandboxReadiness | nul
     return (
       <div role="note" className="flex gap-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
         <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
-        <p>No online runner reports its cloud sandbox setup yet. Jobs stay queued until one is ready.</p>
+        <p>No online runner on the machines you see reports its cloud sandbox setup yet. Jobs stay queued until one is ready.</p>
       </div>
     );
   }
@@ -235,14 +237,40 @@ function Current({ saved, harnesses }: { saved: SettingsRow | null; harnesses: r
   );
 }
 
-export function SettingsForm({ machines, saved, notifications }: { machines: Feed<MachineRow>; saved: SettingsRow | null; notifications: NotificationSettingsRow | null }) {
-  const router = useRouter();
+/** Everyone who works sets what their own jobs start on; an owner also sets the team's defaults and the notifications. */
+export function SettingsForm({
+  machines,
+  saved,
+  mine,
+  notifications,
+}: {
+  machines: Feed<MachineRow>;
+  saved: SettingsRow | null;
+  mine: PersonSettingsRow | null;
+  notifications: NotificationSettingsRow | null;
+}) {
+  const admin = useCan("admin");
   const { rows, status } = useFeed(machines, "/api/live/machines");
   const now = useNow(CLOCK_TICK_MS);
   const reported = reportedHarnesses(rows, now ?? 0);
+  return (
+    <>
+      <PanelHeader title="Settings" />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-6xl flex-col divide-y p-4 md:p-8">
+          <MySettings mine={mine} harnesses={reported?.filter((h) => h.enabled) ?? []} />
+          {admin && <TeamSettings saved={saved} reported={reported} readiness={reportedSandbox(rows, now ?? 0)} />}
+          {admin && <NotificationsCard saved={notifications} slack={now === null ? null : reportedSlack(rows, now)} />}
+        </div>
+      </div>
+      <PanelFooter status={status} />
+    </>
+  );
+}
+
+function TeamSettings({ saved, reported, readiness }: { saved: SettingsRow | null; reported: readonly Harness[] | null; readiness: SandboxReadiness | null }) {
+  const router = useRouter();
   const harnesses = reported?.filter((h) => h.enabled) ?? [];
-  const readiness = reportedSandbox(rows, now ?? 0);
-  const slack = now === null ? null : reportedSlack(rows, now);
 
   const [provider, setProvider] = useState(saved?.provider ?? DEFAULT_PROVIDER);
   const [model, setModel] = useState(saved?.model ?? DEFAULT_MODEL);
@@ -278,17 +306,13 @@ export function SettingsForm({ machines, saved, notifications }: { machines: Fee
   };
 
   return (
-    <>
-      <PanelHeader title="Settings" />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-6xl flex-col divide-y p-4 md:p-8">
           <SettingsSection
             id="new-jobs"
-            title="New jobs"
+            title="Team defaults"
             description={
               <>
-                The T3 harness and model every runner starts new factory threads on, and where they run. Threads already running keep theirs. A
-                repository can override these, and sets how far the factory merges, on{" "}
+                The T3 harness and model new factory threads start on, and where they run, for whoever hasn&apos;t set their own. Threads already
+                running keep theirs. A repository can override these, and sets how far the factory merges, on{" "}
                 <Link href="/repositories" className="underline underline-offset-2">
                   Repositories
                 </Link>
@@ -399,10 +423,5 @@ export function SettingsForm({ machines, saved, notifications }: { machines: Fee
               )}
             </Card>
           </SettingsSection>
-          <NotificationsCard saved={notifications} slack={slack} />
-        </div>
-      </div>
-      <PanelFooter status={status} />
-    </>
   );
 }

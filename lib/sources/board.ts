@@ -7,7 +7,8 @@ import { intents, jobs, taskComments, taskImages as images, tasks } from "../../
 import type { Stage } from "../events";
 import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
-import { checkMachine, claimIntent } from "../task-claims";
+import { checkMachine } from "../machine-owner";
+import { claimIntent } from "../task-claims";
 import { issueRef, taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
@@ -81,6 +82,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
         url: `${panelUrl()}${taskPath(taskKey(t.number))}`,
         description: taskBrief(t),
         machineId: t.machine_id,
+        person: t.assignee,
         kind: t.kind,
         writeback: { kind: "board" as const, taskId: t.id },
         sourceState: { announced: false, overrides: t.overrides },
@@ -193,15 +195,16 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
       });
     },
 
-    async reply(job, requestId, body) {
+    async reply(job, requestId, body, by) {
       const db = await database();
-      await db.insert(taskComments).values({ id: `${job.external_id}:answer:${requestId}`, task_id: job.external_id, author: "owner", body, answers: job.stage_event_id }).onConflictDoNothing();
+      await db.insert(taskComments).values({ id: `${job.external_id}:answer:${requestId}`, task_id: job.external_id, author: by ?? "owner", body, answers: job.stage_event_id }).onConflictDoNothing();
     },
 
     /** The request id is the task's id, so a double submit or a retry finds the first task. Whoever files it is its assignee unless the draft names another. */
     async file(draft, by): Promise<FiledJob> {
       const db = await database();
-      await checkMachine(db, draft.machineId);
+      const assignee = (draft.assignee ?? by)?.trim().toLowerCase() ?? null;
+      await checkMachine(db, draft.machineId, assignee);
       return db.transaction(async (tx) => {
         const [added] = await tx
           .insert(tasks)
@@ -214,13 +217,13 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
             done_when: draft.doneWhen || null,
             overrides: overridesOf(draft.labels),
             tags: draft.tags ?? [],
-            assignee: draft.assignee ?? by ?? null,
+            assignee,
             machine_id: draft.machineId ?? null,
             created_by: by ?? FACTORY_AUTHOR,
           })
           .onConflictDoNothing()
           .returning();
-        if (added?.status === "ready") await tx.insert(intents).values(claimIntent(added));
+        if (added?.status === "ready") await tx.insert(intents).values(await claimIntent(tx, added));
         const task = added ?? (await tx.select().from(tasks).where(eq(tasks.id, draft.requestId)))[0]!;
         const key = taskKey(task.number);
         return { key, url: `${panelUrl()}${taskPath(key)}` };

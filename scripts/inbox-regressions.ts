@@ -27,6 +27,7 @@ const { writeRepoAutonomy } = await import("../lib/settings");
 const { allows, approveDetailSchema, changesMessage, feedbackDetailSchema, followUpHint, followUpIssue, inboxItems, inboxKind, isDismissed } = await import("../lib/inbox");
 const { approvalBlockers, reviewSummary } = await import("../lib/merge-decision");
 const { githubIntent } = await import("../lib/webhooks");
+const { REFUSED } = await import("../lib/auth/roles");
 const inbox = await import("../lib/inbox-actions");
 const { approveMerge } = await import("../runner/merge-decision");
 const { closeJob, forwardReview, REVIEW_WAIT_MS, requestChanges } = await import("../runner/inbox");
@@ -295,12 +296,12 @@ try {
   const handId = (await row(HAND)).id;
   const id1 = crypto.randomUUID();
   for (const user of [null, stranger, { ...owner, emailVerified: false }]) {
-    assert.deepEqual(await inbox.approveMerge(deps(user), handId, id1, "h1"), { ok: false, message: "Only the factory owner can act on the inbox." });
+    assert.deepEqual(await inbox.approveMerge(deps(user), handId, id1, "h1"), { ok: false, message: REFUSED.work });
     assert.equal((await inbox.requestChanges(deps(user), handId, id1, "x")).ok, false);
     assert.equal((await inbox.closeJob(deps(user), handId, id1, "")).ok, false);
     assert.equal((await inbox.dismissJob(deps(user), handId)).ok, false);
     assert.equal((await inbox.answerQuestion(deps(user), handId, id1, "x")).ok, false);
-    assert.deepEqual(await inbox.intentOutcome(deps(user), `panel:approve_merge:${id1}`), { status: "failed", message: "Only the factory owner can act on the inbox." });
+    assert.deepEqual(await inbox.intentOutcome(deps(user), `panel:approve_merge:${id1}`), { status: "failed", message: REFUSED.work });
   }
   assert.equal((await intentRows(HAND)).length, 0, "a non-owner records nothing");
   assert.deepEqual(await inbox.approveMerge(deps(), handId, "not-a-uuid", "h1"), { ok: false, message: "The request is not valid." });
@@ -361,7 +362,7 @@ try {
   const detailId = (await row(DETAIL)).id;
   const id5 = crypto.randomUUID();
   for (const user of [null, stranger, { ...owner, emailVerified: false }]) {
-    assert.deepEqual(await inbox.approveFromRunDetail(deps(user), detailId, id5, "h20"), { ok: false, message: "Only the factory owner can act on the inbox." });
+    assert.deepEqual(await inbox.approveFromRunDetail(deps(user), detailId, id5, "h20"), { ok: false, message: REFUSED.work });
     assert.equal(await inbox.mergeTarget({ ...deps(user), pulls: github }, detailId), null, "a non-owner gets no merge target");
   }
   assert.equal((await intentRows(DETAIL)).length, 0, "a non-owner records nothing from run detail");

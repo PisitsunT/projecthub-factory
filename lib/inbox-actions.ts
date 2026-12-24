@@ -3,7 +3,8 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { auditLog, intents, jobs, type IntentKind, type JobRow } from "@/db/schema";
-import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { can, type SessionUser } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import { DEFAULT_BASE } from "@/lib/base-branch";
 import type { RepoName } from "@/lib/github/app";
 import type { Mergeable, PullsClient } from "@/lib/github/pulls";
@@ -21,21 +22,22 @@ import {
   type RetryDetail,
 } from "@/lib/inbox";
 import { mergeDecisionSchema, reviewSummary, type ReviewSummary } from "@/lib/merge-decision";
-import { createJob, type NewJobDeps } from "@/lib/new-job";
+import { createJob, jobPeople, type NewJobDeps } from "@/lib/new-job";
+import { inScope, scopeOf } from "@/lib/scope";
 import { mergeOnGithub } from "@/lib/trusted-checks";
 import { parseJob } from "@/lib/sources";
 import type { Job, JobId } from "@/lib/sources/types";
 
-// The inbox's owner-only actions, and run detail's Merge, which records the inbox's approval. Each one checks the owner and that the job still offers the
-// action, then records an intent for the job's runner; only dismiss and the answer's comment act
-// at once. A request id from the browser keys each intent, so a double submit records it once.
+// The inbox's actions, and run detail's Merge, which records the inbox's approval. Each one checks
+// that the person may do it (lib/auth/roles.ts) and that the job still offers the action,
+// then records an intent for the job's runner; only dismiss and the answer's comment act at once. A request id from the browser keys each intent, so a double submit records it once.
 // The browser asks for the intent's outcome until the runner has handled it.
 
 export type InboxDeps = {
   db: NodePgDatabase<typeof schema>;
   user: () => Promise<SessionUser | null | undefined>;
-  /** Posts the owner's answer in the job's source; see SourceAdapter.reply. */
-  reply: (job: Job, requestId: string, body: string) => Promise<void>;
+  /** Posts the answer in the job's source; see SourceAdapter.reply. */
+  reply: (job: Job, requestId: string, body: string, by: string) => Promise<void>;
   /** Files a job the way the panel's New job does. */
   newJob: NewJobDeps;
   now?: () => Date;
@@ -44,7 +46,6 @@ export type InboxDeps = {
 /** An action done at once has no intent, and may say what it did. */
 export type InboxOutcome = { ok: true; intentId: string | null; message?: string } | { ok: false; message: string };
 
-const OWNER_ONLY = "Only the factory owner can act on the inbox.";
 const requestIdSchema = z.uuid();
 
 const NOT_OFFERED: Record<InboxAction, string> = {
@@ -58,10 +59,19 @@ const NOT_OFFERED: Record<InboxAction, string> = {
   retry: "Only a failed job can be retried.",
 };
 
-async function ownerJob(deps: InboxDeps, jobId: JobId, action: InboxAction) {
+/** The job if `user` sees it (lib/scope.ts); someone else's is as missing as one that never was. */
+async function visibleJob(db: InboxDeps["db"], user: SessionUser | null | undefined, jobId: JobId): Promise<JobRow | undefined> {
+  const [job] = await db.select().from(jobs).where(eq(jobs.id, jobId));
+  return job && inScope(scopeOf(user), job) ? job : undefined;
+}
+
+async function jobFor(deps: InboxDeps, jobId: JobId, action: InboxAction) {
   const user = await deps.user();
-  if (!isOwner(user)) return { ok: false, message: OWNER_ONLY } as const;
-  const [job] = await deps.db.select().from(jobs).where(eq(jobs.id, jobId));
+  const needs = action === "approve" ? "merge" : "work";
+  // Whoever may only view hears that first: asking to merge would not be enough for them.
+  if (!can(user, "work")) return { ok: false, message: REFUSED.work } as const;
+  if (!can(user, needs)) return { ok: false, message: REFUSED[needs] } as const;
+  const job = await visibleJob(deps.db, user, jobId);
   if (!job) return { ok: false, message: `No job ${jobId}.` } as const;
   if (!allows(inboxKind(job), action)) return { ok: false, message: NOT_OFFERED[action] } as const;
   return { ok: true, actor: user!.email, job } as const;
@@ -81,7 +91,7 @@ const badRequest = (requestId: string) => !requestIdSchema.safeParse(requestId).
 /** Asks the runner to merge the PR at the head the owner reviewed; null merges whatever head it has. */
 export async function approveMerge(deps: InboxDeps, jobId: JobId, requestId: string, headSha: string | null): Promise<InboxOutcome> {
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
-  const found = await ownerJob(deps, jobId, "approve");
+  const found = await jobFor(deps, jobId, "approve");
   if (!found.ok) return found;
   return record(deps, found.job, "approve_merge", requestId, { actor: found.actor, headSha, via: "inbox" } satisfies ApproveDetail);
 }
@@ -103,8 +113,9 @@ function notMergeable(job: JobRow): string | null {
 export async function approveFromRunDetail(deps: InboxDeps, jobId: JobId, requestId: string, headSha: string): Promise<InboxOutcome> {
   if (badRequest(requestId) || !headSha) return { ok: false, message: "The request is not valid." };
   const user = await deps.user();
-  if (!isOwner(user)) return { ok: false, message: OWNER_ONLY };
-  const [job] = await deps.db.select().from(jobs).where(eq(jobs.id, jobId));
+  if (!can(user, "work")) return { ok: false, message: REFUSED.work };
+  if (!can(user, "merge")) return { ok: false, message: REFUSED.merge };
+  const job = await visibleJob(deps.db, user, jobId);
   if (!job) return { ok: false, message: `No job ${jobId}.` };
   const refused = notMergeable(job);
   if (refused) return { ok: false, message: refused };
@@ -114,10 +125,11 @@ export async function approveFromRunDetail(deps: InboxDeps, jobId: JobId, reques
 /** `onGithub`: why only a person can merge it, at `prUrl`; null when the factory can. */
 export type MergeTarget = { title: string; headSha: string; repo: string; mergeable: Mergeable; prUrl: string; onGithub: string | null };
 
-/** What run detail's merge dialog shows, read on the server through the App: null for a non-owner or a job with nothing to merge. */
+/** What run detail's merge dialog shows, read on the server through the App: null for someone who may not merge or a job with nothing to merge. */
 export async function mergeTarget(deps: Pick<InboxDeps, "db" | "user"> & { pulls: Pick<PullsClient, "pullRequest" | "pullFiles"> }, jobId: JobId): Promise<MergeTarget | null> {
-  if (!isOwner(await deps.user())) return null;
-  const [job] = await deps.db.select().from(jobs).where(eq(jobs.id, jobId));
+  const user = await deps.user();
+  if (!can(user, "merge")) return null;
+  const job = await visibleJob(deps.db, user, jobId);
   if (!job || notMergeable(job)) return null;
   const prUrl = job.pr_url!;
   // Without its files the dialog still opens: the runner reads them again before it merges.
@@ -133,7 +145,7 @@ export async function requestChanges(deps: InboxDeps, jobId: JobId, requestId: s
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
   const text = feedbackSchema.safeParse(body);
   if (!text.success) return { ok: false, message: text.error.issues[0]!.message };
-  const found = await ownerJob(deps, jobId, "request_changes");
+  const found = await jobFor(deps, jobId, "request_changes");
   if (!found.ok) return found;
   const detail: FeedbackDetail = { from: "panel", id: `panel:${requestId}`, actor: found.actor, body: text.data };
   return record(deps, found.job, "request_changes", requestId, detail);
@@ -151,19 +163,22 @@ export async function fileFollowUp(deps: InboxDeps, jobId: JobId, requestId: str
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
   const text = followUpSchema.safeParse(body);
   if (!text.success) return { ok: false, message: text.error.issues[0]!.message };
-  const found = await ownerJob(deps, jobId, "follow_up");
+  const found = await jobFor(deps, jobId, "follow_up");
   if (!found.ok) return found;
   const { job } = found;
   const decision = mergeDecisionSchema.safeParse(job.merge_decision).data ?? null;
   const issue = followUpIssue(job, decision, text.data);
   const overrides = job.ticket_overrides;
+  const user = await deps.user();
+  // The fix stays with whoever has the job; one who left the team can't take it, so it goes to whoever files it.
+  const assignee = job.person && (await jobPeople(deps.newJob, user, { assignee: job.person })).ok ? job.person : undefined;
   // A harness turned off since the original ran falls back to Settings rather than blocking the fix.
-  const provider = overrides?.provider && (await deps.newJob.harnesses())?.some((h) => h.id === overrides.provider && h.enabled) ? overrides.provider : undefined;
+  const provider = overrides?.provider && (await deps.newJob.harnesses(user))?.some((h) => h.id === overrides.provider && h.enabled) ? overrides.provider : undefined;
   // The fix goes to the base branch of the same repo; a repo disabled since then sends it to the default.
-  const repo = (await deps.newJob.registry()).some((r) => r.repo === job.repo && r.enabled) ? job.repo : undefined;
+  const repo = (await deps.newJob.registry(user)).some((r) => r.repo === job.repo && r.enabled) ? job.repo : undefined;
   // Its kind and end are known, so it starts at once.
   const known = { kind: "bug", doneWhen: "The failed checks named above pass again on the base branch." } as const;
-  const filed = await createJob(deps.newJob, { ...issue, ...known, requestId, provider, execution: overrides?.execution, repo });
+  const filed = await createJob(deps.newJob, { ...issue, ...known, requestId, provider, execution: overrides?.execution, repo, assignee });
   if (!filed.ok) return { ok: false, message: filed.message };
   const now = (deps.now ?? (() => new Date()))();
   await deps.db.update(jobs).set({ dismissed_at: now }).where(eq(jobs.id, job.id));
@@ -189,10 +204,10 @@ export async function answerQuestion(deps: InboxDeps, jobId: JobId, requestId: s
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
   const text = feedbackSchema.safeParse(body);
   if (!text.success) return { ok: false, message: "Write an answer." };
-  const found = await ownerJob(deps, jobId, "answer");
+  const found = await jobFor(deps, jobId, "answer");
   if (!found.ok) return found;
   try {
-    await deps.reply(parseJob(found.job), requestId, text.data);
+    await deps.reply(parseJob(found.job), requestId, text.data, found.actor);
   } catch (error) {
     return { ok: false, message: `Could not post the answer: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -203,7 +218,7 @@ export async function answerQuestion(deps: InboxDeps, jobId: JobId, requestId: s
 export async function closeJob(deps: InboxDeps, jobId: JobId, requestId: string, reason: string): Promise<InboxOutcome> {
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
   if (reason.length > 2000) return { ok: false, message: "The reason is too long." };
-  const found = await ownerJob(deps, jobId, "close");
+  const found = await jobFor(deps, jobId, "close");
   if (!found.ok) return found;
   return record(deps, found.job, "close_job", requestId, { actor: found.actor, reason: reason.trim() } satisfies CloseDetail);
 }
@@ -211,7 +226,7 @@ export async function closeJob(deps: InboxDeps, jobId: JobId, requestId: string,
 /** Asks the job's runner to interrupt the stopped job's threads again and wait for them to settle. */
 export async function retryStop(deps: InboxDeps, jobId: JobId, requestId: string): Promise<InboxOutcome> {
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
-  const found = await ownerJob(deps, jobId, "retry_stop");
+  const found = await jobFor(deps, jobId, "retry_stop");
   if (!found.ok) return found;
   return record(deps, found.job, "retry_stop", requestId, { actor: found.actor });
 }
@@ -227,7 +242,7 @@ export async function retryFailed(deps: InboxDeps, jobId: JobId, requestId: stri
   if (badRequest(requestId)) return { ok: false, message: "The request is not valid." };
   const text = retryNoteSchema.safeParse(note);
   if (!text.success) return { ok: false, message: text.error.issues[0]!.message };
-  const found = await ownerJob(deps, jobId, "retry");
+  const found = await jobFor(deps, jobId, "retry");
   if (!found.ok) return found;
   return record(deps, found.job, "retry_job", requestId, { actor: found.actor, attempt: found.job.attempt, note: text.data } satisfies RetryDetail);
 }
@@ -237,7 +252,7 @@ export async function retryFailed(deps: InboxDeps, jobId: JobId, requestId: stri
  * nothing else; a later failure shows again. Dismissing an unconfirmed stop also lets the label retry the job.
  */
 export async function dismissJob(deps: InboxDeps, jobId: JobId): Promise<InboxOutcome> {
-  const found = await ownerJob(deps, jobId, "dismiss");
+  const found = await jobFor(deps, jobId, "dismiss");
   if (!found.ok) return found;
   await deps.db.update(jobs).set({ dismissed_at: (deps.now ?? (() => new Date()))() }).where(eq(jobs.id, found.job.id));
   return { ok: true, intentId: null };
@@ -300,12 +315,13 @@ export function describeOutcome(kind: (typeof INBOX_INTENTS)[number], raw: strin
 }
 
 export async function intentOutcome(deps: Pick<InboxDeps, "db" | "user">, intentId: string): Promise<IntentOutcome> {
-  if (!isOwner(await deps.user())) return { status: "failed", message: OWNER_ONLY };
+  const user = await deps.user();
+  if (!can(user, "work")) return { status: "failed", message: REFUSED.work };
   const [intent] = await deps.db
     .select()
     .from(intents)
     .where(and(eq(intents.id, intentId), inArray(intents.kind, [...INBOX_INTENTS])));
-  if (!intent || !intent.id.startsWith("panel:")) return { status: "failed", message: "No such request." };
+  if (!intent || !intent.id.startsWith("panel:") || !(await visibleJob(deps.db, user, intent.job_id as JobId))) return { status: "failed", message: "No such request." };
   if (!intent.handled_at) return { status: "pending" };
   return describeOutcome(intent.kind as (typeof INBOX_INTENTS)[number], intent.result);
 }
@@ -317,8 +333,7 @@ export type ReviewDeps = Pick<InboxDeps, "db" | "user"> & { pulls: Pick<PullsCli
  * on this report, else read from GitHub here on the server, as when autonomy is off.
  */
 export async function inboxReview(deps: ReviewDeps, jobId: JobId): Promise<ReviewSummary | null> {
-  if (!isOwner(await deps.user())) return null;
-  const [job] = await deps.db.select().from(jobs).where(eq(jobs.id, jobId));
+  const job = await visibleJob(deps.db, await deps.user(), jobId);
   if (!job?.pr_url || !inboxKind(job)) return null;
   const decision = mergeDecisionSchema.safeParse(job.merge_decision).data;
   if (decision?.review && (decision.stageEventId === job.stage_event_id || decision.merged)) return decision.review;

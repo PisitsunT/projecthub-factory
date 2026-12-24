@@ -81,7 +81,8 @@ export type ModalOptions = { registry: Registry; harnesses: readonly Harness[] }
 
 /** The repositories and harnesses the panel's form offers. */
 async function modalOptions(deps: InteractionDeps): Promise<ModalOptions> {
-  const [registry, harnesses] = await Promise.all([deps.inbox.newJob.registry(), deps.inbox.newJob.harnesses()]);
+  const user = await deps.inbox.user();
+  const [registry, harnesses] = await Promise.all([deps.inbox.newJob.registry(user), deps.inbox.newJob.harnesses(user)]);
   return { registry, harnesses: (harnesses ?? []).filter((h) => h.enabled) };
 }
 
