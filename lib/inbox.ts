@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { JobRow } from "../db/schema";
+import { branchTitle } from "./base-branch";
 import { MERGE_VIAS, mergeDecisionSchema, type MergeDecision } from "./merge-decision";
 import { parseStop, stopLine, stopNeedsOwner, stopView } from "./stop";
 
@@ -212,7 +213,7 @@ export function followUpIssue(job: FollowUpJob, decision: MergeDecision | null, 
       "",
       "---",
       "",
-      `Main went red after the factory merged ${job.key}${job.pr_url ? ` (${job.pr_url})` : ""}, and the automatic revert failed.`,
+      `${branchTitle(base)} went red after the factory merged ${job.key}${job.pr_url ? ` (${job.pr_url})` : ""}, and the automatic revert failed.`,
       "",
       ...(watch && watch.failed.length > 0 ? [`- Failed checks on ${base}: ${watch.failed.join(", ")}`] : []),
       ...(job.pr_url ? [`- Merged pull request: ${job.pr_url}`] : []),

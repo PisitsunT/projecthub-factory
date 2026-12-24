@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { ISSUE_LABEL, type LabeledIssue } from "../issue-intake";
 import { forbidInTest } from "../test-mode";
-import { GITHUB_API, githubRequest, installationTokens, type RepoName, type TokenSource } from "./app";
+import { GITHUB_API, GitHubError, githubRequest, installationTokens, type RepoName, type TokenSource } from "./app";
 
-// What the runner reads to catch issues whose webhook never arrived; see runner/issues.ts.
+// What the runner does with a repo's issues: reads the labelled ones whose webhook never arrived
+// (runner/issues.ts) and closes one whose task is done (lib/sources/board.ts).
 
 const PER_PAGE = 100;
 const MAX_PAGES = 5;
@@ -35,6 +36,24 @@ export async function labeledIssues(repo: RepoName, { api = GITHUB_API, tokens =
     if (listed.length < PER_PAGE) return { issues, complete: true };
   }
   return { issues, complete: false };
+}
+
+/** GitHub's answers that asking again won't change: no access, a deleted or transferred issue, issues turned off. */
+const CANNOT_CLOSE = new Set([301, 403, 404, 410, 422]);
+
+/**
+ * Closes an issue as completed; one already closed stays as it is. GitHub closes an issue its pull
+ * request `Fixes` only on a merge into the default branch, so the factory does it for any base.
+ */
+export async function closeIssue(repo: RepoName, number: number, { api = GITHUB_API, tokens = installationTokens }: Options = {}): Promise<"closed" | "refused"> {
+  if (api === GITHUB_API) forbidInTest("the GitHub App");
+  try {
+    await githubRequest(api, await tokens.get(repo), "PATCH", `/repos/${repo}/issues/${number}`, { body: { state: "closed", state_reason: "completed" } });
+    return "closed";
+  } catch (error) {
+    if (error instanceof GitHubError && CANNOT_CLOSE.has(error.status) && !/rate limit/i.test(error.message)) return "refused";
+    throw error;
+  }
 }
 
 /** Creates the factory label where the repo has none, so there is something to put on an issue. */

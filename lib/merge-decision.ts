@@ -156,6 +156,8 @@ export type DecisionInput = {
   runner: RunnerVerification;
   /** Why the PR edits what its checks depend on (lib/trusted-checks.ts). Any makes it a handover whatever the evidence says. */
   trustEdits: readonly string[];
+  /** Why the PR targets the wrong branch (lib/base-branch.ts); null when it doesn't. */
+  wrongBase?: string | null;
   /** Whether the agent had the sandbox's headless browser, so a change to a page can come with screenshots. */
   browser: boolean;
 };
@@ -246,7 +248,7 @@ export const OFF_DECISION: Decision = { outcome: "handover", reasons: [] };
 export function decideMerge(input: DecisionInput): Decision {
   if (input.policy.autonomy === "off") return OFF_DECISION;
   if (!input.pr) throw new Error("decideMerge needs the PR's facts unless autonomy is off");
-  const reasons = [...agentReasons(input), ...hardLimits(input, input.pr), ...screenshotReasons(input, input.pr), ...input.trustEdits, ...evidenceReasons(input, input.pr)];
+  const reasons = [...(input.wrongBase ? [input.wrongBase] : []), ...agentReasons(input), ...hardLimits(input, input.pr), ...screenshotReasons(input, input.pr), ...input.trustEdits, ...evidenceReasons(input, input.pr)];
   if (reasons.length > 0) return { outcome: "handover", reasons };
   const waiting = waitingOn(input, input.pr);
   if (waiting.length > 0) {

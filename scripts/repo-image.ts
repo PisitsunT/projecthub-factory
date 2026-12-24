@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 // Builds a repo's warm image by hand, the way a runner does, without touching the registry:
-//   bun scripts/repo-image.ts owner/name [--recipe path] [--check "bun test"]... [--delete]
-// The recipe comes from --recipe, else from the repo's main. With --check, a second sandbox starts
+//   bun scripts/repo-image.ts owner/name [--recipe path] [--base branch] [--check "bun test"]... [--delete]
+// The recipe comes from --recipe, else from --base or the repo's default branch. With --check, a second sandbox starts
 // from the new image, refreshes the checkout as a job launch does, and runs each check. --delete
 // removes the image afterwards. Uses this Mac's Modal login, base image and GitHub App.
 
@@ -13,15 +13,17 @@ process.loadEnvFile(".env.local");
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { recipe: { type: "string" }, check: { type: "string", multiple: true }, delete: { type: "boolean" } },
+  options: { recipe: { type: "string" }, base: { type: "string" }, check: { type: "string", multiple: true }, delete: { type: "boolean" } },
 });
 const repo = positionals[0];
+const branch = values.base ?? null;
 if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
-  console.error('Usage: bun scripts/repo-image.ts owner/name [--recipe path] [--check "bun test"] [--delete]');
+  console.error('Usage: bun scripts/repo-image.ts owner/name [--recipe path] [--base branch] [--check "bun test"] [--delete]');
   process.exit(2);
 }
 
 const { modal, modalHost, rememberSandbox, terminateSandbox, deleteSnapshot } = await import("../lib/modal-host");
+const { DEFAULT_BASE } = await import("../lib/base-branch");
 const { parseRecipe, BUILD_EXIT, redact } = await import("../lib/recipe");
 const { imageProblem, REPO_DIR } = await import("../lib/sandbox");
 const { config } = await import("../runner/config");
@@ -31,8 +33,8 @@ const { onboardingRuntime, startImageBuild, imageBuildStatus, finishImageBuild }
 const t0 = Date.now();
 const log = (text: string) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`);
 
-const text = values.recipe ? readFileSync(values.recipe, "utf8") : await onboardingRuntime.committedRecipe(repo);
-if (text === null) throw new Error(`${repo} has no recipe on main; pass --recipe`);
+const text = values.recipe ? readFileSync(values.recipe, "utf8") : await onboardingRuntime.committedRecipe(repo, branch);
+if (text === null) throw new Error(`${repo} has no recipe on ${branch ?? "its default branch"}; pass --recipe`);
 const parsed = parseRecipe(text);
 if (!parsed.ok) throw new Error(parsed.error);
 const recipe = parsed.recipe;
@@ -62,7 +64,7 @@ try {
   sandboxes.push(builder);
   log(`build sandbox ${builder} from base image built ${base.builtAt}`);
   const host = modalHost(builder);
-  await startImageBuild(host, { repo, recipe, githubToken: await sandboxRuntime.githubToken(repo as `${string}/${string}`), checks: false });
+  await startImageBuild(host, { repo, base: branch, recipe, githubToken: await sandboxRuntime.githubToken(repo as `${string}/${string}`), checks: false });
   let status = await imageBuildStatus(host);
   while (!status.done) {
     await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -83,7 +85,7 @@ try {
       log(`check sandbox ${warm} from the warm image`);
       await writeGithubToken(wh, await sandboxRuntime.githubToken(repo as `${string}/${string}`));
       await wh.run("git", ["-C", REPO_DIR, "fetch", "--quiet", "origin", "--prune"], { timeoutMs: 120_000 });
-      await wh.run("git", ["-C", REPO_DIR, "checkout", "--quiet", "-B", "main", "origin/main"], { timeoutMs: 60_000 });
+      await wh.run("git", ["-C", REPO_DIR, "checkout", "--quiet", "-B", branch ?? DEFAULT_BASE, `origin/${branch ?? DEFAULT_BASE}`], { timeoutMs: 60_000 });
       for (const command of recipe.setup) {
         const started = Date.now();
         await wh.run("bash", ["-c", command], { cwd: REPO_DIR, timeoutMs: 180_000 });

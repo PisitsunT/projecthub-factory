@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as schema from "@/db/schema";
 import { auditLog, intents, jobs, type IntentKind, type JobRow } from "@/db/schema";
 import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { DEFAULT_BASE } from "@/lib/base-branch";
 import type { RepoName } from "@/lib/github/app";
 import type { Mergeable, PullsClient } from "@/lib/github/pulls";
 import {
@@ -154,7 +155,7 @@ export async function fileFollowUp(deps: InboxDeps, jobId: JobId, requestId: str
   const overrides = job.ticket_overrides;
   // A harness turned off since the original ran falls back to Settings rather than blocking the fix.
   const provider = overrides?.provider && (await deps.newJob.harnesses())?.some((h) => h.id === overrides.provider && h.enabled) ? overrides.provider : undefined;
-  // The fix goes to main of the same repo; a repo disabled since then sends it to the default.
+  // The fix goes to the base branch of the same repo; a repo disabled since then sends it to the default.
   const repo = (await deps.newJob.registry()).some((r) => r.repo === job.repo && r.enabled) ? job.repo : undefined;
   const filed = await createJob(deps.newJob, { ...issue, requestId, provider, execution: overrides?.execution, repo });
   if (!filed.ok) return { ok: false, message: filed.message };
@@ -171,7 +172,7 @@ export async function fileFollowUp(deps: InboxDeps, jobId: JobId, requestId: str
       target: filed.url,
       head_sha: decision?.merged?.sha ?? "",
       result: "ok",
-      detail: `Filed ${filed.identifier} to fix main after the revert of ${job.key} failed.`,
+      detail: `Filed ${filed.identifier} to fix ${decision?.merged?.base ?? DEFAULT_BASE} after the revert of ${job.key} failed.`,
     })
     .onConflictDoNothing();
   return { ok: true, intentId: null, message: `Filed ${filed.identifier}. The factory picks it up as a new job.` };
@@ -258,7 +259,7 @@ export function describeOutcome(kind: (typeof INBOX_INTENTS)[number], raw: strin
     case "approve_merge": {
       const a = result.approval;
       if (!a) break;
-      if ("merged" in a) return { status: "done", message: `Merged as ${a.merged.slice(0, 7)}. The factory now watches main.` };
+      if ("merged" in a) return { status: "done", message: `Merged as ${a.merged.slice(0, 7)}. The factory now watches the base branch.` };
       return { status: "failed", message: "blocked" in a ? `Not merged: ${a.blocked}` : a.refused };
     }
     case "request_changes": {

@@ -1,6 +1,7 @@
 import { dirname } from "node:path";
 import { z } from "zod";
 import { failureReason, type ExecError } from "../lib/exec";
+import { baseBranch, DEFAULT_BASE, withBaseBranch } from "../lib/base-branch";
 import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, localHost, type JobHost } from "../lib/host";
 import { terminateSandbox } from "../lib/modal-host";
@@ -53,11 +54,12 @@ export function parseThreadId(stdout: string) {
   }
 }
 
-export async function startThread(host: JobHost, repo: string, branch: string, title: string, message: string, { provider, model }: HarnessChoice) {
-  return parseThreadId(await t3Start(host, { project: repo, message, worktree: "origin/main", branch, title, provider, model }));
+/** `base` is the branch on origin the thread's worktree is cut from. */
+export async function startThread(host: JobHost, repo: string, branch: string, title: string, message: string, { provider, model }: HarnessChoice, base = DEFAULT_BASE) {
+  return parseThreadId(await t3Start(host, { project: repo, message, worktree: `origin/${base}`, branch, title, provider, model }));
 }
 
-/** T3 prepares the worktree after start returns; wait for it and confirm it sits on fresh origin/main. */
+/** T3 prepares the worktree after start returns; wait for it and confirm it sits on the freshly fetched base branch. */
 async function worktreeHead(threadId: string, host: JobHost) {
   for (let i = 0; i < 30; i++) {
     const { thread } = z
@@ -166,6 +168,8 @@ export type LaunchEntry = {
   /** The harness this job's plan chose; a sandbox may still map it to one it has. */
   harness: HarnessChoice;
   ticket: TicketRecord | null;
+  /** The repo's base branch at this launch; main when left out. */
+  base?: string;
 };
 
 /** Runs once a launch holds the job, before its thread starts. */
@@ -255,7 +259,7 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
         // The claim routed the job already; a Repository label that could not apply is told like any other fallback.
         const routed = routeRepo(asked, registry).problem;
         const ticket = routed ? { ...plan.ticket, notes: [routed, ...(plan.ticket?.notes ?? [])] } : plan.ticket;
-        planned.push({ ...entry, harness: plan.harness, ticket, execution: plan.execution });
+        planned.push({ ...entry, message: withBaseBranch(entry.message, row?.base_branch), harness: plan.harness, ticket, execution: plan.execution, base: baseBranch(row) });
         break;
       }
       case "wait":
@@ -281,25 +285,38 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   ];
 }
 
-/** In this machine's checkout of the job's repo, on a worktree cut from freshly fetched origin/main. */
+/** The commit each repo's base branch is at after a fetch. A repo that can't be fetched, or lacks the branch, fails alone. */
+export async function fetchBases(entries: readonly LaunchEntry[], checkouts: ReadonlyMap<string, string>, host: JobHost = localHost) {
+  const origins = new Map<string, string>();
+  const failed = new Map<string, string>();
+  for (const { repo, base = DEFAULT_BASE } of new Map(entries.map((entry) => [entry.repo, entry])).values()) {
+    const checkout = checkouts.get(repo)!;
+    try {
+      await sh(host, "git", ["fetch", "origin", "--prune"], checkout);
+      origins.set(repo, await sh(host, "git", ["rev-parse", "--verify", `origin/${base}^{commit}`], checkout));
+    } catch (error) {
+      failed.set(repo, `could not read origin/${base} of ${repo}: ${failureReason(error)}`);
+    }
+  }
+  return { origins, failed };
+}
+
+/** In this machine's checkout of the job's repo, on a worktree cut from its freshly fetched base branch. */
 async function launchLocal(
-  pending: readonly LaunchEntry[],
+  asked: readonly LaunchEntry[],
   checkouts: ReadonlyMap<string, string>,
   slot: LaunchSlot,
   claimed: Claimed,
   onWorktree: (check: Record<string, unknown>) => void,
 ) {
+  const { origins, failed } = await fetchBases(asked, checkouts);
+  const pending = asked.filter((entry) => origins.has(entry.repo));
+  const unfetched = asked.flatMap((entry) => (failed.has(entry.repo) ? [{ key: entry.key, error: failed.get(entry.repo)!, retry: "next pass" }] : []));
   const byKey = new Map(pending.map((entry) => [entry.key, entry]));
-  const origins = new Map<string, string>();
-  for (const repo of new Set(pending.map((entry) => entry.repo))) {
-    const checkout = checkouts.get(repo)!;
-    await sh(localHost, "git", ["fetch", "origin", "--prune"], checkout);
-    origins.set(repo, await sh(localHost, "git", ["rev-parse", "origin/main"], checkout));
-  }
   const launched = await launchEntries(pending, {
     async claim(key, marker) {
       const entry = byKey.get(key)!;
-      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket }))) return false;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base }))) return false;
       await claimed(entry);
       return true;
     },
@@ -307,8 +324,8 @@ async function launchLocal(
     start: async (entry) => {
       const host = hosts.forJob(entry);
       const checkout = checkouts.get(entry.repo)!;
-      const message = await withPlaybook(await withLocalImages(entry.source, entry.key, entry.message), "local", host, checkout);
-      return startThread(host, checkout, entry.branch, entry.threadTitle, message, entry.harness);
+      const message = await withPlaybook(await withLocalImages(entry.source, entry.key, entry.message), "local", host, checkout, entry.base);
+      return startThread(host, checkout, entry.branch, entry.threadTitle, message, entry.harness, entry.base);
     },
     bind: bindThread,
     release: releaseLaunch,
@@ -320,10 +337,10 @@ async function launchLocal(
     const entry = pending.find((e) => e.key === result.key)!;
     const origin = origins.get(entry.repo)!;
     void worktreeHead(result.threadId, hosts.forJob(entry))
-      .then((tree) => onWorktree({ key: result.key, worktree: tree?.path, freshFromOrigin: tree ? tree.head === origin : undefined, originMain: origin.slice(0, 7) }))
+      .then((tree) => onWorktree({ key: result.key, worktree: tree?.path, freshFromOrigin: tree ? tree.head === origin : undefined, base: entry.base, originBase: origin.slice(0, 7) }))
       .catch((error: unknown) => onWorktree({ key: result.key, error: String(error) }));
   }
-  return launched;
+  return [...launched, ...unfetched];
 }
 
 /** Thrown for a setup step that failed before T3 was asked for a thread, so no thread can exist. */
@@ -359,7 +376,7 @@ export function sandboxStart(row: RepoSettingsRow | undefined, base: { imageId: 
   }
 }
 
-/** The recipe a job's worktree lacks because it is not on main yet; null when main has it or there is none. */
+/** The recipe a job's worktree lacks because it is not on the base branch yet; null when that has it or there is none. */
 export function unmergedRecipe(row: RepoSettingsRow | undefined): Recipe | null {
   const detail = parseDetail(row?.onboarding_detail);
   if (!detail.recipe) return null;
@@ -378,7 +395,7 @@ export function unmergedRecipe(row: RepoSettingsRow | undefined): Recipe | null 
 
 /**
  * A repo with a recipe tells the thread where its setup lives, since the thread's worktree starts
- * bare. One only on the onboarding PR is spelled out, since the worktree, cut from main, has none.
+ * bare. One only on the onboarding PR is spelled out, since the worktree, cut from the base branch, has none.
  */
 export function withRecipeNote(message: string, row: RepoSettingsRow | undefined) {
   const detail = parseDetail(row?.onboarding_detail);
@@ -389,7 +406,7 @@ export function withRecipeNote(message: string, row: RepoSettingsRow | undefined
   return [
     message,
     "",
-    `This repository's setup recipe is not on main yet${detail.recipePr ? ` (it waits in ${detail.recipePr})` : ""}, so your worktree has no ${RECIPE_PATH}. Run these setup commands in your worktree before anything else:`,
+    `This repository's setup recipe is not on ${baseBranch(row)} yet${detail.recipePr ? ` (it waits in ${detail.recipePr})` : ""}, so your worktree has no ${RECIPE_PATH}. Run these setup commands in your worktree before anything else:`,
     ...unmerged.setup.map((command) => `    ${command}`),
     ...(checks.length > 0 ? ["", "Verify with these checks; factory-verify runs the same ones:", ...checks.map(([name, command]) => `    ${name}: ${command}`)] : []),
   ].join("\n");
@@ -423,7 +440,7 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
       }
       if (start.outdated) runtime.log("sandbox:warm-image-outdated", { key, repo: entry.repo, reason: start.outdated });
       const { choice, fallback } = sandboxHarness(entry.harness, runtime.driverOf(entry.harness.provider), Boolean(claudeToken), limits.codexModel);
-      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket }))) return false;
+      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base }))) return false;
       const codexSlot = needsCodexSlot(choice.provider) ? await leaseCodexSlot(key, marker, usableSlots(limits)) : null;
       if (codexSlot === undefined) {
         await releaseLaunch(key, marker);
@@ -464,6 +481,7 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
         host = created.host;
         const setup = {
           repo: entry.repo,
+          base: registry.find((r) => r.repo === entry.repo)?.base_branch ?? null,
           choice: lease.choice,
           hasClaude: Boolean(claudeToken),
           codex,
@@ -493,8 +511,8 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
         throw new SandboxSetupError(`sandbox setup failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
       }
       // Images stay on this machine for now; the thread gets the issue text with their links.
-      const message = await withPlaybook(withRecipeNote(entry.message, registry.find((r) => r.repo === entry.repo)), "modal", host, REPO_DIR);
-      return startThread(host, REPO_DIR, entry.branch, entry.threadTitle, message, ran);
+      const message = await withPlaybook(withRecipeNote(entry.message, registry.find((r) => r.repo === entry.repo)), "modal", host, REPO_DIR, entry.base);
+      return startThread(host, REPO_DIR, entry.branch, entry.threadTitle, message, ran, entry.base);
     },
     bind: bindThread,
     release: async (key, marker) => {

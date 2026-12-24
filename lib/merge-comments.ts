@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { MergeAssessment } from "./assessment";
+import { branchTitle, DEFAULT_BASE } from "./base-branch";
 import { PRODUCER_LABELS, shortSha } from "./evidence";
 import type { MergeDecision } from "./merge-decision";
 
@@ -26,13 +27,17 @@ function assessmentBlock(assessment: MergeAssessment | null) {
   ];
 }
 
-function watchLine({ watch }: MergeDecision) {
+const baseOf = ({ merged }: MergeDecision) => merged?.base ?? DEFAULT_BASE;
+
+function watchLine(decision: MergeDecision) {
+  const { watch } = decision;
   if (!watch) return "";
+  const base = baseOf(decision);
   switch (watch.state) {
     case "reverted":
-      return `Reverted in ${watch.revertPr} after main went red: ${failedList(watch.failed)}.`;
+      return `Reverted in ${watch.revertPr} after ${base} went red: ${failedList(watch.failed)}.`;
     case "revert_failed":
-      return `Main went red after the merge (${failedList(watch.failed)}) and the revert failed: ${watch.reason}`;
+      return `${branchTitle(base)} went red after the merge (${failedList(watch.failed)}) and the revert failed: ${watch.reason}`;
     case "watching":
     case "green":
     case "expired":
@@ -80,9 +85,9 @@ export function prCommentBody(decision: MergeDecision, assessment: MergeAssessme
 export function sourceCommentBody(decision: MergeDecision, prUrl: string): string | null {
   if (decision.merged) {
     const watch = decision.watch;
-    if (watch?.state === "reverted") return `Reverted: main went red after merge — ${failedList(watch.failed)}. Revert: ${watch.revertPr}`;
+    if (watch?.state === "reverted") return `Reverted: ${baseOf(decision)} went red after merge — ${failedList(watch.failed)}. Revert: ${watch.revertPr}`;
     if (watch?.state === "revert_failed") {
-      return `Main went red after the factory merged ${prUrl} — ${failedList(watch.failed)}. The revert failed, so revert it by hand: ${watch.reason}`;
+      return `${branchTitle(baseOf(decision))} went red after the factory merged ${prUrl} — ${failedList(watch.failed)}. The revert failed, so revert it by hand: ${watch.reason}`;
     }
     return `Merged by the factory: ${prUrl}`;
   }

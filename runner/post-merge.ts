@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client";
 import { jobs } from "../db/schema";
+import { branchTitle } from "../lib/base-branch";
 import { installationTokens, type RepoName } from "../lib/github/app";
 import { github, parsePullUrl } from "../lib/github/pulls";
 import { localHost, type JobHost } from "../lib/host";
@@ -86,7 +87,7 @@ export async function revertMerge(prUrl: string, merged: FactoryMerge, failed: r
         head: branch,
         base: merged.base,
         body: [
-          `Main went red after the factory merged #${number} (${merged.sha.slice(0, 7)}).`,
+          `${branchTitle(merged.base)} went red after the factory merged #${number} (${merged.sha.slice(0, 7)}).`,
           `Failed checks:\n\n${failed.map((f) => `- ${f}`).join("\n") || "- a check failed"}`,
           "Reverted by the factory.",
         ].join("\n\n"),
@@ -123,17 +124,17 @@ async function watchOne(job: Job, decision: MergeDecision & { merged: FactoryMer
   const { checks, failed } = await github.commitChecks(job.repo as RepoName, merged.sha);
   switch (checks) {
     case "success":
-      return endWatch(job, decision, { ...watch, state: "green" }, "Main stayed green after the factory's merge", now);
+      return endWatch(job, decision, { ...watch, state: "green" }, `${branchTitle(merged.base)} stayed green after the factory's merge`, now);
     case "pending":
     case "none":
       if (now < Date.parse(watch.until)) return null;
-      return endWatch(job, decision, { ...watch, state: "expired" }, `Main's checks didn't finish within ${config.factory.postMergeWatchMinutes} minutes of the merge; stopped watching`, now);
+      return endWatch(job, decision, { ...watch, state: "expired" }, `${branchTitle(merged.base)}'s checks didn't finish within ${config.factory.postMergeWatchMinutes} minutes of the merge; stopped watching`, now);
     case "failure": {
       const reverted = await revertMerge(job.pr_url!, merged, failed);
       const names = failed.join(", ") || "a check failed";
       return reverted.ok
-        ? endWatch(job, decision, { ...watch, state: "reverted", failed, revertPr: reverted.url }, `Reverted after main went red · ${names} · ${reverted.url}`, now)
-        : endWatch(job, decision, { ...watch, state: "revert_failed", failed, revertPr: reverted.url, reason: reverted.reason }, `Revert failed after main went red · ${names} · ${reverted.reason}`, now);
+        ? endWatch(job, decision, { ...watch, state: "reverted", failed, revertPr: reverted.url }, `Reverted after ${merged.base} went red · ${names} · ${reverted.url}`, now)
+        : endWatch(job, decision, { ...watch, state: "revert_failed", failed, revertPr: reverted.url, reason: reverted.reason }, `Revert failed after ${merged.base} went red · ${names} · ${reverted.reason}`, now);
     }
     default: {
       const never: never = checks;

@@ -331,7 +331,7 @@ try {
   assert.deepEqual(await approveMerge(handId, { actor: OWNER, headSha: "h1", via: "inbox" }), { merged: "merge-1" }, "a replay finds the merge recorded");
   assert.equal(putsTo(1).length, 1, "and never merges twice");
   await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify({ approval: approved }) }).where(eq(intents.id, approveIntent!.id));
-  assert.deepEqual(await inbox.intentOutcome(deps(), approveIntent!.id), { status: "done", message: "Merged as merge-1. The factory now watches main." });
+  assert.deepEqual(await inbox.intentOutcome(deps(), approveIntent!.id), { status: "done", message: "Merged as merge-1. The factory now watches the base branch." });
 
   const NOCI = await job("NOCI", {}, { number: 41, checks: "none" });
   assert.deepEqual(await approveMerge((await row(NOCI)).id, { actor: OWNER, headSha: "h41", via: "run_detail" }), { merged: "merge-41" }, "a repo without CI merges on the owner's approval");

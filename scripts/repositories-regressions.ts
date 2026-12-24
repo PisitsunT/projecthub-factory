@@ -31,6 +31,7 @@ const row = (repo: string, over: Partial<RepoRow> = {}): RepoRow => ({
   enabled: true,
   provider: null,
   execution: null,
+  base_branch: null,
   autonomy: "off",
   protected_paths: null,
   max_changed_lines: null,
@@ -125,9 +126,10 @@ const deps = (user: typeof owner | null = owner) => ({
   user: async () => user,
   registry: async () => registry,
   harnesses: async () => harnesses,
+  branchExists: async () => assert.fail("a repo that names no base branch asks GitHub nothing"),
   save: async (choice: unknown) => void saved.push(choice),
 });
-const input = { repo: B, displayName: "Shop app", enabled: true, provider: "codex", execution: "modal", autonomy: "trial", requireBugbot: true };
+const input = { repo: B, displayName: "Shop app", enabled: true, provider: "codex", execution: "modal", autonomy: "trial", requireBugbot: true, baseBranch: "" };
 for (const user of [null, { email: "x@example.com", emailVerified: true }, { email: OWNER, emailVerified: false }]) {
   assert.equal((await repos.saveRepository(deps(user), input)).ok, false, `${user?.email ?? "signed out"} cannot save`);
   assert.deepEqual(await repos.makeDefaultRepo({ ...deps(user), save: async () => void saved.push("default") }, { repo: B }), {
@@ -250,7 +252,7 @@ try {
   await createJob({ ...fileDeps, file: async (d: (typeof dupFiled)[number]) => (dupFiled.push(d), { key: "FAC-2", url: "u" }), registry: async () => legacy2 }, { title: "Title", description: "", requestId, repo: `${OWNER_NS}-other/web` });
   assert.deepEqual(dupFiled[0]!.labels, [{ group: "Repository", name: `${OWNER_NS}-other/web` }], "New Job files the label that names only that repo");
 
-  await repos.writeRepository(db, { repo: B, displayName: "shop", enabled: true, provider: null, execution: "modal", autonomy: "trial", requireBugbot: false }, OWNER, new Date());
+  await repos.writeRepository(db, { repo: B, displayName: "shop", enabled: true, provider: null, execution: "modal", autonomy: "trial", requireBugbot: false, baseBranch: null }, OWNER, new Date());
   const [shopRow] = await db.select().from(repoSettings).where(eq(repoSettings.repo, B));
   assert.deepEqual([shopRow!.display_name, shopRow!.execution, shopRow!.autonomy, shopRow!.require_bugbot], [null, "modal", "trial", false], "a display name equal to the repo name stores as the default");
 

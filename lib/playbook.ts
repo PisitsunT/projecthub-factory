@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { DEFAULT_BASE } from "./base-branch";
 import type { Execution } from "./execution";
 import type { JobHost } from "./host";
 import { slashed } from "./platform";
@@ -28,10 +29,10 @@ export function factoryPlaybook(execution: Execution) {
 export const jobExecution = (job: { execution: Execution | null; sandbox_id: string | null; sandbox_snapshot: string | null }): Execution =>
   job.execution ?? (job.sandbox_id || job.sandbox_snapshot ? "modal" : "local");
 
-/** Whether the repo's main has its own copy; any failure to tell counts as none. */
-export async function repoHasPlaybook(host: JobHost, checkout: string) {
+/** Whether the repo's base branch has its own copy; any failure to tell counts as none. */
+export async function repoHasPlaybook(host: JobHost, checkout: string, base = DEFAULT_BASE) {
   try {
-    await host.run("git", ["-C", checkout, "cat-file", "-e", `origin/main:${REPO_PLAYBOOK}`], { timeoutMs: 30_000 });
+    await host.run("git", ["-C", checkout, "cat-file", "-e", `origin/${base}:${REPO_PLAYBOOK}`], { timeoutMs: 30_000 });
     return true;
   } catch {
     return false;
@@ -55,6 +56,6 @@ export function playbookSection(execution: Execution, repoCopy: boolean) {
 }
 
 /** A launch message with its playbook section, for a thread on this host in this checkout of the repo. */
-export async function withPlaybook(message: string, execution: Execution, host: JobHost, checkout: string) {
-  return `${message}\n\n${playbookSection(execution, await repoHasPlaybook(host, checkout))}`;
+export async function withPlaybook(message: string, execution: Execution, host: JobHost, checkout: string, base?: string) {
+  return `${message}\n\n${playbookSection(execution, await repoHasPlaybook(host, checkout, base))}`;
 }

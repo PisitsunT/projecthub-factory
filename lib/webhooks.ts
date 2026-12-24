@@ -94,11 +94,17 @@ function reviewIntent(body: unknown): IntentDraft | null {
   return { kind: "request_changes", key: detail.id, prUrl: pull_request.html_url, detail: JSON.stringify(detail) };
 }
 
-/** A push to a default branch, with the paths it changed, so a runner can tell whether a warm image went stale. */
-export function githubPushIntent(event: string, body: unknown): IntentDraft | null {
+/** The repo a push went to, whose base branch decides what the push means; null for any other delivery. */
+export const pushedRepo = (event: string, body: unknown) => (event === "push" ? (githubPushSchema.parse(body).repository.full_name ?? null) : null);
+
+/** Whether the push went to the branch the factory follows: the base branch the repo names, else GitHub's default branch. */
+const toBase = (push: z.infer<typeof githubPushSchema>, base: string | null) => push.ref === `refs/heads/${base ?? push.repository.default_branch}`;
+
+/** A push to a repo's base branch, with the paths it changed, so a runner can tell whether a warm image went stale. */
+export function githubPushIntent(event: string, body: unknown, base: string | null = null): IntentDraft | null {
   if (event !== "push") return null;
   const push = githubPushSchema.parse(body);
-  if (push.ref !== `refs/heads/${push.repository.default_branch}` || !push.repository.full_name) return null;
+  if (!toBase(push, base) || !push.repository.full_name) return null;
   const commits = push.commits ?? [];
   const files = [...new Set(commits.flatMap((c) => [...(c.added ?? []), ...(c.removed ?? []), ...(c.modified ?? [])]))];
   const partial = commits.length >= PUSH_COMMITS_LISTED || Math.max(push.size ?? 0, push.distinct_size ?? 0) > commits.length || push.forced === true;
@@ -111,8 +117,8 @@ export function githubPushIntent(event: string, body: unknown): IntentDraft | nu
   return { kind: "repo_push", key: `repo-push:${push.repository.full_name}:${push.after ?? push.ref}`, detail: JSON.stringify(detail) };
 }
 
-/** What a GitHub delivery means: a merged PR, a person's review to forward, or a push to the default branch that may cause conflicts. */
-export function githubIntent(event: string, body: unknown): IntentDraft | null {
+/** What a GitHub delivery means: a merged PR, a person's review to forward, or a push to the base branch that may cause conflicts. */
+export function githubIntent(event: string, body: unknown, base: string | null = null): IntentDraft | null {
   if (event === "pull_request") {
     const pr = githubPrSchema.parse(body);
     return pr.action === "closed" && pr.pull_request.merged
@@ -122,9 +128,7 @@ export function githubIntent(event: string, body: unknown): IntentDraft | null {
   if (event === "pull_request_review") return reviewIntent(body);
   if (event === "push") {
     const push = githubPushSchema.parse(body);
-    return push.ref === `refs/heads/${push.repository.default_branch}`
-      ? { kind: "recheck_conflicts", detail: push.ref }
-      : null;
+    return toBase(push, base) ? { kind: "recheck_conflicts", detail: push.ref } : null;
   }
   return null;
 }

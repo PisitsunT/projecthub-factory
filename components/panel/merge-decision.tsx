@@ -14,20 +14,20 @@ const READY = "Ready for your review";
 
 export type DecisionLine = { text: string; tone: string; link?: { href: string; label: string } };
 
-function mergedLine(watch: MergeWatch | undefined): DecisionLine {
+function mergedLine({ base }: FactoryMerge, watch: MergeWatch | undefined): DecisionLine {
   const merged = { text: "Merged by the factory", tone: "text-success" };
   if (!watch) return merged;
   const revert = watch.revertPr ? { href: watch.revertPr, label: "Revert PR" } : undefined;
   switch (watch.state) {
     case "watching":
-      return { text: "Watching main after merge", tone: "text-muted-foreground" };
+      return { text: `Watching ${base} after merge`, tone: "text-muted-foreground" };
     case "green":
     case "expired":
       return merged;
     case "reverted":
-      return { text: "Reverted after main went red", tone: "text-destructive", link: revert };
+      return { text: `Reverted after ${base} went red`, tone: "text-destructive", link: revert };
     case "revert_failed":
-      return { text: `Revert failed after main went red · ${watch.reason}`, tone: "text-destructive", link: revert };
+      return { text: `Revert failed after ${base} went red · ${watch.reason}`, tone: "text-destructive", link: revert };
     default: {
       const never: never = watch.state;
       throw new Error(`unknown watch state ${String(never)}`);
@@ -37,7 +37,7 @@ function mergedLine(watch: MergeWatch | undefined): DecisionLine {
 
 /** The one line a card in pr, or merged by the factory, shows under its title. */
 export function decisionLine(decision: MergeDecision | null): DecisionLine {
-  if (decision?.merged) return mergedLine(decision.watch);
+  if (decision?.merged) return mergedLine(decision.merged, decision.watch);
   if (!decision || decision.autonomy === "off") return { text: READY, tone: "text-foreground" };
   switch (decision.outcome) {
     case "merge":
@@ -123,7 +123,7 @@ function Watch({ merged, watch }: { merged: FactoryMerge; watch: MergeWatch | un
   );
 }
 
-/** The runner's decision for a job in pr, or its watch on main once the factory merged it, and the agent's assessment behind it. */
+/** The runner's decision for a job in pr, or its watch on the base branch once the factory merged it, and the agent's assessment behind it. */
 export function MergeDecisionSection({ job }: { job: JobRow }) {
   const decision = shownDecision(job);
   const assessment = parseAssessment(job.merge_assessment);

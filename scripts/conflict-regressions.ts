@@ -34,15 +34,18 @@ try {
 
   const prUrl = `https://github.com/ski043/factory-demo/pull/${Date.now()}`;
   await db.update(jobs).set({ stage: "pr", pr_url: prUrl, conflict_head: null, t3_thread_id: "thread-1" }).where(eq(jobs.id, jid));
-  let ours: PullRequest = { state: "open", mergeable: "unknown", headSha: "head-3", title: "t" };
+  let ours: PullRequest = { state: "open", mergeable: "unknown", headSha: "head-3", baseRef: "develop", title: "t" };
   github.pullRequest = async (url) => {
     if (url === bad.url) throw new Error(`${url} is not a GitHub pull request URL`);
-    if (url === loose.pr_url) return { state: "merged", mergeable: "unknown", headSha: "loose", title: "t" };
-    return url === prUrl ? ours : { state: "open", mergeable: "mergeable", headSha: "other", title: "t" };
+    if (url === loose.pr_url) return { state: "merged", mergeable: "unknown", headSha: "loose", baseRef: "main", title: "t" };
+    return url === prUrl ? ours : { state: "open", mergeable: "mergeable", headSha: "other", baseRef: "main", title: "t" };
   };
   const sent: string[] = [];
   threads.state = async () => "running";
-  threads.send = async (threadId) => void sent.push(threadId);
+  threads.send = async (threadId, message) => {
+    assert.match(message, /now conflicts with develop\.[^]+git merge origin\/develop/, "the thread is told to merge the branch its pull request targets");
+    sent.push(threadId);
+  };
   assert.equal(await pullRequestsSettled(), false, "an unknown mergeable keeps a recheck waiting");
   ours = { ...ours, mergeable: "conflicting" };
   assert.equal(await pullRequestsSettled(), true, "a computed mergeable settles it");

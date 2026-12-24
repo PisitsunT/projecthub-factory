@@ -1,15 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { asc, eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
-import { jobs, repoSettings, type RepoSettingsRow } from "@/db/schema";
+import { intents, jobs, repoSettings, type RepoSettingsRow } from "@/db/schema";
 import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { baseBranch, baseBranchSchema } from "@/lib/base-branch";
 import { executionSchema, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { autonomySchema } from "@/lib/merge-decision";
 import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import type { EffectiveHarness, SettingsOutcome } from "@/lib/settings";
 import { OVERRIDE_GROUPS, type SourceOverrides } from "@/lib/ticket-overrides";
+import type { RepoPushDetail } from "@/lib/webhooks";
 
 // The repositories the factory works in. An issue picks one with a child of the Repository label
 // group, named by the repo's display name; without one it goes to the default repo. Per repo, a
@@ -161,6 +164,8 @@ export const repositoryInputSchema = z.object({
   execution: executionSchema.nullable(),
   autonomy: autonomySchema,
   requireBugbot: z.boolean({ error: "Say whether pull requests wait for Bugbot." }),
+  /** The branch jobs start from and pull requests target; empty means main. */
+  baseBranch: baseBranchSchema,
 });
 export type RepositoryInput = z.input<typeof repositoryInputSchema>;
 export type RepositoryChoice = z.output<typeof repositoryInputSchema>;
@@ -168,22 +173,33 @@ export type RepositoryChoice = z.output<typeof repositoryInputSchema>;
 export const defaultRepoInputSchema = z.object({ repo: z.string().regex(REPO_NAME, "Name the repo as owner/name.") });
 export type DefaultRepoInput = z.input<typeof defaultRepoInputSchema>;
 
+/**
+ * A new base branch may hold another recipe and other dependencies, so for an onboarded repo it
+ * counts as a push that changed everything: a runner reads the recipe there and rebuilds the image.
+ */
 export async function writeRepository(database: Db, choice: RepositoryChoice, by: string, at: Date) {
-  const updated = await database
-    .update(repoSettings)
-    .set({
-      display_name: same(choice.displayName, repoName(choice.repo)) ? null : choice.displayName,
-      enabled: choice.enabled,
-      provider: choice.provider,
-      execution: choice.execution,
-      autonomy: choice.autonomy,
-      require_bugbot: choice.requireBugbot,
-      updated_at: at,
-      updated_by: by,
-    })
-    .where(eq(repoSettings.repo, choice.repo))
-    .returning({ repo: repoSettings.repo });
-  if (updated.length === 0) throw new Error(`${choice.repo} is not in the registry`);
+  await database.transaction(async (tx) => {
+    const [row] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, choice.repo)).for("update");
+    if (!row) throw new Error(`${choice.repo} is not in the registry`);
+    await tx
+      .update(repoSettings)
+      .set({
+        display_name: same(choice.displayName, repoName(choice.repo)) ? null : choice.displayName,
+        enabled: choice.enabled,
+        provider: choice.provider,
+        execution: choice.execution,
+        base_branch: choice.baseBranch,
+        autonomy: choice.autonomy,
+        require_bugbot: choice.requireBugbot,
+        updated_at: at,
+        updated_by: by,
+      })
+      .where(eq(repoSettings.repo, choice.repo));
+    if (row.onboarding_state && baseBranch(row) !== baseBranch({ base_branch: choice.baseBranch })) {
+      const detail: RepoPushDetail = { repo: choice.repo, files: [], truncated: true };
+      await tx.insert(intents).values({ id: `panel:repo_push:${choice.repo}:${randomUUID()}`, kind: "repo_push", detail: JSON.stringify(detail), created_at: at });
+    }
+  });
 }
 
 export type RepositoryDeps = {
@@ -191,6 +207,8 @@ export type RepositoryDeps = {
   registry: () => Promise<Registry>;
   /** What the machines report; null when none has reported its harnesses yet. */
   harnesses: () => Promise<Harness[] | null>;
+  /** Whether the repo has the branch on GitHub. */
+  branchExists: (repo: string, branch: string) => Promise<boolean>;
   save: (choice: RepositoryChoice, by: string) => Promise<void>;
 };
 
@@ -219,6 +237,14 @@ export async function saveRepository(deps: RepositoryDeps, input: unknown): Prom
   if (choice.provider && choice.provider !== row.provider) {
     const harnesses = await deps.harnesses();
     if (harnesses && !harnesses.some((h) => h.id === choice.provider && h.enabled)) return invalid(`No machine reports an enabled harness ${choice.provider}.`);
+  }
+  // Checked only when it changes, like the harness, so GitHub being down blocks no other edit.
+  if (choice.baseBranch && choice.baseBranch !== row.base_branch) {
+    try {
+      if (!(await deps.branchExists(choice.repo, choice.baseBranch))) return invalid(`${choice.repo} has no branch ${choice.baseBranch} on GitHub. Push it first.`);
+    } catch (error) {
+      return { ok: false, status: 502, message: `Could not check the base branch on GitHub: ${error instanceof Error ? error.message : String(error)}` };
+    }
   }
   try {
     await deps.save(choice, user.email);

@@ -123,7 +123,7 @@ try {
   assert.equal(fake.created, createdBefore, "no sandbox was started for any of that");
 
   // Wake: a conflict send-back starts a sandbox from the snapshot with a fresh slot, token and T3, then sends.
-  github.pullRequest = async (url) => ({ state: "open", mergeable: url === h.pr_url ? "conflicting" : "mergeable", headSha: "head-1", title: "t" });
+  github.pullRequest = async (url) => ({ state: "open", mergeable: url === h.pr_url ? "conflicting" : "mergeable", headSha: "head-1", baseRef: "main", title: "t" });
   const checked = await checkPullRequests({ only: await ours() });
   assert.deepEqual(checked.conflicts, [], "the implementing event cannot post in a regression");
   assert.match(checked.errors.find((e) => e.key === H)?.error ?? "", /deployed ingest function/, JSON.stringify(checked));
