@@ -52,6 +52,13 @@ function gitShellDir() {
 /** `bash` or `sh` on this machine. On Windows the bash on PATH is usually WSL's, which sees another file system. */
 export const shell = (name: "bash" | "sh") => (isWindows ? join(gitShellDir(), `${name}.exe`) : name);
 
+/**
+ * Makes npm, pnpm and Yarn 1 run package scripts with sh on Windows, as they do elsewhere. Their
+ * default there is cmd.exe, which takes `;` as plain text, so `jest; exit 1` could pass. pnpm 11 and
+ * later read only their own name. Bun and later Yarns bring a shell of their own.
+ */
+export const scriptShellEnv = (): Record<string, string> => (isWindows ? { npm_config_script_shell: shell("sh"), pnpm_config_script_shell: shell("sh") } : {});
+
 /** A command as this machine runs it: T3 by its CLI's name and the two shells are looked up, anything else is itself. */
 export function localProgram(command: string): Program {
   if (command === t3Name()) return t3Program(command);
