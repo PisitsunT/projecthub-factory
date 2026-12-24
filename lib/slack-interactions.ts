@@ -106,7 +106,7 @@ function modalCopy(action: ModalAction, job: JobRow): ModalCopy {
       return {
         title,
         label: "What the fix should do",
-        hint: "Filed as a new issue with the failed checks, the merged PR and why the revert failed; the factory picks it up as a new job.",
+        hint: "Filed as a new Board task with the failed checks, the merged PR and why the revert failed; the factory picks it up as a new job.",
         submit: "File a follow-up",
         optional: false,
         max: MAX_FOLLOW_UP_CHARS,
@@ -118,7 +118,7 @@ function modalCopy(action: ModalAction, job: JobRow): ModalCopy {
         hint:
           job.stage === "failed"
             ? "Closes the pull request if it is still open and takes the job out of the inbox."
-            : "Closes the pull request without merging, stops the agent and marks the job failed. Adding the factory label again retries it as a new attempt.",
+            : "Closes the pull request without merging, stops the agent and marks the job failed. Retry starts a new attempt.",
         submit: "Close the job",
         optional: true,
         max: 2000,

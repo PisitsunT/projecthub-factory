@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, Suspense, use, useMemo, useOptimistic, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
-import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RepoSettingsRow, RunRow } from "@/db/schema";
+import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RepoSettingsRow, RunRow, TaskRow } from "@/db/schema";
 import { Board } from "./board";
 import { panelCards } from "./cards";
 import { splitArchived } from "@/lib/archive";
@@ -13,6 +13,7 @@ import { sandboxState } from "@/lib/execution";
 import { attemptBranch } from "@/lib/factory";
 import { inboxItems } from "@/lib/inbox";
 import { reportedHarnesses } from "@/lib/machine";
+import { taskKey, taskRepo, unclaimedTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { groupBy, spendOf } from "./format";
 import { Inbox } from "./inbox";
@@ -152,7 +153,9 @@ export function LivePanel({
   repo: currentRepo,
   archived,
   registry,
+  owners,
   jobs,
+  tasks,
   runs,
   agents,
   machines,
@@ -169,13 +172,17 @@ export function LivePanel({
   registry: readonly PanelRepo[];
   /** The inbox item open on the right, by job key. */
   inboxKey: string | undefined;
+  /** Whom a task can be assigned to, by email. */
+  owners: readonly string[];
   jobs: Feed<JobRow>;
+  tasks: Feed<TaskRow>;
   runs: Feed<RunRow>;
   agents: Feed<AgentRow>;
   machines: Feed<MachineRow>;
   detail: OpenRun | undefined;
 }) {
   const { rows: jobRows } = useFeed(jobs, "/api/live/jobs");
+  const { rows: taskRows } = useFeed(tasks, "/api/live/tasks");
   const { rows: runRows, status } = useFeed(runs, "/api/live/runs");
   const { rows: agentRows } = useFeed(agents, "/api/live/agents");
   const { rows: machineRows } = useFeed(machines, "/api/live/machines");
@@ -223,6 +230,11 @@ export function LivePanel({
   const shownJobs = useMemo(() => (repo ? liveJobs.filter((j) => j.repo === repo) : liveJobs), [liveJobs, repo]);
   const shownCards = useMemo(() => (repo ? cards.filter((c) => c.repo === repo) : cards), [cards, repo]);
   const shownInbox = useMemo(() => (repo ? inboxItems(shownJobs).length : inboxCount), [repo, shownJobs, inboxCount]);
+  const assignees = useMemo(() => new Map(taskRows.flatMap((t) => (t.assignee ? [[taskKey(t.number), t.assignee] as const] : []))), [taskRows]);
+  const shownTasks = useMemo(() => {
+    const waiting = unclaimedTasks(taskRows, new Set(jobRows.filter((j) => j.stage !== "failed").map((j) => j.key)));
+    return repo ? waiting.filter((t) => taskRepo(t, registry) === repo) : waiting;
+  }, [taskRows, jobRows, repo, registry]);
   const inboxOpen = useMemo(
     () => view === "inbox" && inboxKey !== undefined && inboxItems(shownJobs).some((i) => i.job.key === inboxKey),
     [view, inboxKey, shownJobs],
@@ -243,9 +255,9 @@ export function LivePanel({
         return showArchive ? (
           <JobList cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} archived />
         ) : jobView === "board" ? (
-          <Board cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
+          <Board cards={shownCards} tasks={shownTasks} assignees={assignees} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
         ) : (
-          <JobList cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
+          <JobList cards={shownCards} tasks={shownTasks} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
         );
       case "activity":
         return <OtherActivity runs={unstaged} agentsBySession={agentsBySession} selected={detail?.sessionId} />;
@@ -283,7 +295,7 @@ export function LivePanel({
                   {inboxCount} {inboxCount === 1 ? "needs" : "need"} you
                 </Button>
               )}
-              <NewJobButton harnesses={enabledHarnesses} repos={registry} />
+              <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, owners }} />
             </>
           ) : view === "inbox" ? (
             repoSelect

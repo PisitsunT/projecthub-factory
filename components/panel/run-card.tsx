@@ -9,12 +9,12 @@ import type { MergeDecision } from "@/lib/merge-decision";
 import { activityHref } from "@/lib/run-links";
 import { stopLine, type StopView } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import { showsDecision, whereLine, type BoardCard } from "./cards";
+import { cardHref, showsDecision, whereLine, type BoardCard } from "./cards";
 import { EvidenceLine } from "./evidence";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
-import { jobsHref } from "./job-view";
 import { decisionLine } from "./merge-decision";
 import { ModelChip } from "./model-chip";
+import { Assignee } from "./task-card";
 import { Time } from "./time";
 
 const cardClass = (selected: boolean) =>
@@ -122,6 +122,7 @@ export function StageCard({
   selected,
   machineName,
   repoLabel,
+  assignee,
   t3Href,
 }: {
   card: BoardCard;
@@ -130,17 +131,20 @@ export function StageCard({
   machineName: string | null;
   /** Shown only while more than one repo has jobs. */
   repoLabel?: string;
+  /** The owner responsible for a Board task, by email. */
+  assignee?: string;
   /** The job's thread in its machine's T3, for a stop that couldn't be confirmed. */
   t3Href?: string;
 }) {
   const { latest } = card;
+  const href = cardHref(card, "board");
   const where = card.runsOn && whereLine(card.runsOn, machineName);
   const sandbox = card.runsOn?.kind === "modal" ? card.runsOn.sandbox : null;
   return (
     <div data-card={card.id} className={cn(cardClass(selected), "gap-1.5")}>
-      {latest && (
+      {href && (
         <Link
-          href={jobsHref("board", latest.session_id)}
+          href={href}
           scroll={false}
           aria-label={`Open ${card.jobKey ?? card.title}`}
           className="absolute inset-0 rounded-lg"
@@ -160,6 +164,7 @@ export function StageCard({
         {latest?.status === "active" && <Spinner className="size-2.5 shrink-0" aria-label="Working" />}
         <span className="shrink-0 font-mono">{card.jobKey ?? card.id.slice(0, 8)}</span>
         {repoLabel && <span className="min-w-0 truncate">{repoLabel}</span>}
+        {assignee && <Assignee email={assignee} />}
         <span className="ms-auto flex shrink-0 items-center gap-2">
           {card.attempt > 1 && <span>attempt {card.attempt}</span>}
           {!card.harness || card.harness.tracking === "full" ? (

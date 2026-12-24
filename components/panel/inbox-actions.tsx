@@ -222,7 +222,7 @@ function CloseButton({ job, kind, disabled, loading, onClose }: { job: JobRow; k
           <AlertDialogTitle>Close {job.key}?</AlertDialogTitle>
           <AlertDialogDescription>
             {failing
-              ? "Closes the pull request without merging, stops the agent and marks the job failed. Adding the factory label again retries it as a new attempt."
+              ? "Closes the pull request without merging, stops the agent and marks the job failed. Retry starts a new attempt."
               : "Closes the pull request if it is still open and takes the job out of the inbox."}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -303,7 +303,7 @@ export function InboxActions({
       {has("answer") && (
         <Compose
           label="Your answer"
-          description="Posted on the issue as your reply; the agent resumes with it."
+          description="Posted on the task or issue as your reply; the agent resumes with it."
           placeholder="Answer the question"
           submit="Send answer"
           icon={<SendIcon data-icon="inline-start" />}
@@ -327,7 +327,7 @@ export function InboxActions({
       {has("retry") && (
         <Compose
           label="Retry"
-          description="Starts a new attempt on a new branch, as adding the factory label again would. A note goes to the agent and onto the issue."
+          description="Starts a new attempt on a new branch. A note goes to the agent and onto the task or issue."
           placeholder="A note for the next attempt (optional)"
           maxLength={MAX_RETRY_NOTE_CHARS}
           optional
@@ -341,7 +341,7 @@ export function InboxActions({
       {has("follow_up") && (
         <Compose
           label="File a follow-up"
-          description="Filed as a new issue with the failed checks, the merged PR and why the revert failed; the factory picks it up as a new job."
+          description="Filed as a new Board task with the failed checks, the merged PR and why the revert failed; the factory picks it up as a new job."
           placeholder="What the fix should do"
           initial={followUpHint(job, decision)}
           maxLength={MAX_FOLLOW_UP_CHARS}

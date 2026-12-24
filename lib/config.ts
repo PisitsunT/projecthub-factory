@@ -113,7 +113,8 @@ export const factorySchema = z
 export type FactoryLimits = z.infer<typeof factorySchema>;
 
 const configSchema = z.object({
-  linearApiKey: z.string().min(1),
+  /** Takes work from Linear too; without it the Board is the only source. */
+  linearApiKey: z.string().min(1).optional(),
   ingestUrl: z.url(),
   secret: z.string().min(1),
   factory: factorySchema,

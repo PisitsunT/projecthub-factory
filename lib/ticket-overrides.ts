@@ -17,6 +17,12 @@ const RUNS_ON_ALIASES: Record<Execution, readonly string[]> = { local: [], modal
 export type SourceOverrides = { [F in keyof typeof OVERRIDE_GROUPS]: string[] };
 export const NO_OVERRIDES: SourceOverrides = { harness: [], runsOn: [], repository: [] };
 
+/** The fields a set of override labels fills, by their label group. */
+export function overridesOf(labels: readonly { group: string; name: string }[] = []): SourceOverrides {
+  const inGroup = (group: string) => labels.filter((l) => l.group === group).map((l) => l.name);
+  return { harness: inGroup(OVERRIDE_GROUPS.harness), runsOn: inGroup(OVERRIDE_GROUPS.runsOn), repository: inGroup(OVERRIDE_GROUPS.repository) };
+}
+
 export type TicketOverrides = { provider?: string; execution?: Execution; problems: string[] };
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

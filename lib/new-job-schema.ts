@@ -15,8 +15,17 @@ export const newJobSchema = z.object({
   execution: executionSchema.optional(),
   /** The repo's full name; unset means the default repo. Either way the issue gets its Repository label. */
   repo: z.string().trim().min(1).optional(),
+  /** The owner responsible, by email. */
+  assignee: z.string().trim().min(1).optional(),
+  /** The one machine that may run it; unset lets any runner take it. */
+  machineId: z.string().trim().min(1).optional(),
+  /** Written down only; Start on the Board hands it to the runners. */
+  backlog: z.boolean().optional(),
 });
 export type NewJob = z.infer<typeof newJobSchema>;
+
+export const taskEditSchema = newJobSchema.omit({ requestId: true, backlog: true });
+export type TaskEdit = z.infer<typeof taskEditSchema>;
 
 export type NewJobOutcome =
   | { ok: true; identifier: string; url: string }

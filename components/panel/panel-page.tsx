@@ -4,6 +4,7 @@ import { JOB_VIEW_COOKIE, parseJobView } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
 import { db } from "@/db/client";
+import { ownerEmails } from "@/lib/auth/owner";
 import {
   agentsOverviewQuery,
   jobAuditQuery,
@@ -18,6 +19,7 @@ import {
   sessionAgentsQuery,
   sessionEventsQuery,
   sessionStagesQuery,
+  tasksQuery,
 } from "@/lib/live-queries";
 import { REPO_FILTER_COOKIE, repoFilter } from "@/lib/repo-filter";
 import { parseSessionId, runFeedPath } from "@/lib/run-links";
@@ -45,8 +47,9 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
   const sessionId = parseSessionId(typeof run === "string" ? run : undefined);
   // Not awaited: the page streams while the run's own feeds load, and the side panel waits for them on its own.
   const detail = sessionId ? { sessionId, data: loadDetail(sessionId) } : undefined;
-  const [jobs, runs, agents, machines, jar] = await Promise.all([
+  const [jobs, tasks, runs, agents, machines, jar] = await Promise.all([
     load(jobsQuery()),
+    load(tasksQuery()),
     load(runsQuery()),
     load(agentsOverviewQuery()),
     load(machinesQuery()),
@@ -62,7 +65,9 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
       repo={repoFilter(repo, jar.get(REPO_FILTER_COOKIE)?.value)}
       archived={view === "jobs" && archived === "1"}
       registry={registry.map((r) => ({ repo: r.repo, display_name: r.display_name, enabled: r.enabled, is_default: r.is_default }))}
+      owners={ownerEmails()}
       jobs={jobs}
+      tasks={tasks}
       runs={runs}
       agents={agents}
       machines={machines}

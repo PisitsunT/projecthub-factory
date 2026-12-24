@@ -1,14 +1,16 @@
 import type { JobRow } from "../../db/schema";
+import { loadConfig } from "../config";
+import { board } from "./board";
 import { linear } from "./linear";
 import { isRegisteredSource, jobId, SOURCE_SHAPES, type SourceShape } from "./shapes";
-import type { Job, JobSource, SourceAdapter } from "./types";
+import type { Job, JobSource, LabelGroupSpec, SourceAdapter } from "./types";
 
 export { jobId } from "./shapes";
 
 // The runner, the panel and the ingest function reach a source only through its adapter, by the
 // job's `source`. Adding a source is an adapter and a shape here; nothing outside lib/sources changes.
 
-export const SOURCES: { [S in JobSource]: SourceAdapter<S> } = { linear };
+export const SOURCES: { [S in JobSource]: SourceAdapter<S> } = { board, linear };
 
 export const sourceFor = <S extends JobSource>(source: S): SourceAdapter<S> => {
   const adapter = SOURCES[source];
@@ -18,12 +20,25 @@ export const sourceFor = <S extends JobSource>(source: S): SourceAdapter<S> => {
 
 export const isJobSource = (name: string): name is JobSource => Object.hasOwn(SOURCES, name);
 
-/** Every registered source, for the work a runner does across them: claiming, stop checks, label sync. */
-export const allSources = (): SourceAdapter<JobSource>[] => Object.values(SOURCES);
+/**
+ * The sources this runner takes work from, for what it does across them: claiming, stop checks,
+ * label sync. Linear is one of them only when the runner's config has a linearApiKey; jobs it
+ * filed before still parse. It reads the runner's config, so only a runner may call it.
+ */
+export const allSources = (): SourceAdapter<JobSource>[] => {
+  const on = Object.values(SOURCES) as SourceAdapter<JobSource>[];
+  return loadConfig().linearApiKey ? on : on.filter((s) => s.source !== "linear");
+};
 
-/** Where the panel files new jobs and uploads their images, and whose override labels it adds. */
-const PANEL_SOURCE: JobSource = "linear";
+/** Where the panel files new jobs and uploads their images. */
+const PANEL_SOURCE: JobSource = "board";
 export const panelSource = () => sourceFor(PANEL_SOURCE);
+
+/** Adds the label groups each source that keeps labels is missing, from the panel. */
+export async function syncPanelLabels(groups: readonly LabelGroupSpec[]) {
+  const synced = await Promise.all((Object.values(SOURCES) as SourceAdapter<JobSource>[]).flatMap((s) => (s.panelSyncLabelGroups ? [s.panelSyncLabelGroups(groups)] : [])));
+  return { created: synced.flatMap((s) => s.created), problems: synced.flatMap((s) => s.problems) };
+}
 
 /**
  * Adds a source beside the shipped ones. Only regressions call it, with a fake source that proves

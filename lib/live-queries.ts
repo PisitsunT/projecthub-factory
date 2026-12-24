@@ -1,9 +1,11 @@
 import { createRealtime } from "@neon/realtime/server";
 import { drizzleAdapter } from "@neon/realtime-drizzle";
 import { and, asc, desc, eq, getTableColumns, ne } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db/client";
-import { agents, auditLog, events, jobEvidence, jobs, machines, runs } from "@/db/schema";
+import { agents, auditLog, events, jobEvidence, jobs, machines, runs, taskComments, tasks } from "@/db/schema";
 import { isJobKey } from "@/lib/factory";
+import { taskNumber } from "@/lib/tasks";
 import type { JobId } from "@/lib/sources/shapes";
 import { assertOwner } from "@/lib/auth/server";
 import { liveUpdates } from "@/lib/live-mode";
@@ -67,6 +69,39 @@ export const jobsQuery = () =>
     .from(jobs)
     .orderBy(desc(jobs.claimed_at))
     .limit(JOB_LIMIT);
+
+export const TASK_LIMIT = 200;
+
+/** The Board's open tasks, so finished work never pushes the backlog out. */
+export const tasksQuery = () =>
+  db
+    .select(getTableColumns(tasks))
+    .from(tasks)
+    .where(and(ne(tasks.status, "done"), ne(tasks.status, "canceled")))
+    .orderBy(desc(tasks.number))
+    .limit(TASK_LIMIT);
+
+export const taskQuery = (id: string) => db.select(getTableColumns(tasks)).from(tasks).where(eq(tasks.id, id));
+
+export const COMMENT_LIMIT = 200;
+
+export const taskCommentsQuery = (id: string) =>
+  db
+    .select(getTableColumns(taskComments))
+    .from(taskComments)
+    .where(eq(taskComments.task_id, id))
+    .orderBy(desc(taskComments.created_at), desc(taskComments.id))
+    .limit(COMMENT_LIMIT);
+
+export async function taskIdForKey(key: string) {
+  await assertOwner();
+  const number = taskNumber(key);
+  if (number === undefined) return undefined;
+  const [row] = await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.number, number));
+  return row?.id;
+}
+
+export const parseTaskId = (value: string) => z.uuid().safeParse(value).data;
 
 export const machinesQuery = () =>
   db.select(getTableColumns(machines)).from(machines).orderBy(asc(machines.name), asc(machines.id));

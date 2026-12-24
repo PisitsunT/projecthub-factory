@@ -20,6 +20,8 @@ export type JobDraft<S extends JobSource = JobSource> = {
   title: string;
   url: string;
   description: string | null;
+  /** The only machine that may claim and launch it; unset lets any. */
+  machineId?: string | null;
   writeback: WritebackOf<S>;
   /** Merged over the stored state on a reclaim, so state the adapter accumulated survives. */
   sourceState: SourceStateDraftOf<S>;
@@ -85,7 +87,7 @@ export interface SourceAdapter<S extends JobSource> {
   /** Posts the owner's answer to a waiting job as a person would; the runner then reads it as a reply. */
   reply?(job: Job<S>, requestId: string, body: string): Promise<void>;
   /** Files a new job in the source as a person would; the source's own intake then claims it. */
-  file?(draft: FileDraft): Promise<FiledJob>;
+  file?(draft: FileDraft, by?: string): Promise<FiledJob>;
   /** Creates the label groups and children the source is missing; it never renames or deletes one. */
   syncLabelGroups?(groups: readonly LabelGroupSpec[]): Promise<{ team: string; created: string[]; problems: string[] }>;
   /** syncLabelGroups for the panel, which reads the source's credentials from its env instead of the runner's config. */
@@ -104,6 +106,10 @@ export type FileDraft = {
   labels?: { group: string; name: string }[];
   /** Plain labels by name, outside any group, such as `review`; created on the team when missing. */
   tags?: string[];
+  /** Board only: who is responsible for it, the one machine that may run it, and whether it waits in the backlog. */
+  assignee?: string;
+  machineId?: string;
+  backlog?: boolean;
 };
 export type ImageFile = { filename: string; contentType: string; bytes: Uint8Array<ArrayBuffer> };
 export type FiledJob = { key: string; url: string };

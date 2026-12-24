@@ -25,7 +25,8 @@ import { ONBOARDING_STATES, type OnboardingDetail } from "../lib/onboarding";
 import type { NotifyKind, SlackMessageState } from "../lib/slack";
 import type { JobId, JobSource } from "../lib/sources/shapes";
 import type { StopRecord } from "../lib/stop";
-import type { TicketRecord } from "../lib/ticket-overrides";
+import { TASK_STATUSES, type TaskStatus } from "../lib/tasks";
+import type { SourceOverrides, TicketRecord } from "../lib/ticket-overrides";
 
 // Keys equal column names: the Neon Realtime Drizzle adapter requires it.
 // Token counters are float8 because int8 and numeric reach live subscribers as strings.
@@ -161,6 +162,8 @@ export const jobs = pgTable(
     conflict_head: text("conflict_head"),
     t3_thread_id: text("t3_thread_id"),
     machine_id: text("machine_id"),
+    /** The only machine that may launch the job; null lets any. machine_id says which one holds it. */
+    target_machine_id: text("target_machine_id"),
     /** The T3 provider instance and model this attempt's thread was launched with; null before a launch. */
     provider: text("provider"),
     model: text("model"),
@@ -198,6 +201,50 @@ export const jobs = pgTable(
     uniqueIndex("jobs_codex_slot_idx").on(t.codex_slot).where(sql`${t.codex_slot} is not null`),
     check("jobs_id_check", sql`${t.id} = ${t.source}::text || ':' || ${t.external_id}`),
   ],
+);
+
+/** Work written on the Board; see lib/tasks.ts for its statuses. The board source turns a ready one into a job. */
+export const tasks = pgTable(
+  "tasks",
+  {
+    /** The request id the form chose, so a double submit files one task. */
+    id: text("id").primaryKey(),
+    number: integer("number").generatedAlwaysAsIdentity().notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    status: text("status").$type<TaskStatus>().notNull(),
+    /** The harness, place and repository asked for, by the names lib/ticket-overrides.ts matches. */
+    overrides: jsonb("overrides").$type<SourceOverrides>().notNull(),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
+    /** The owner responsible for it, by email; it changes nothing about how the task runs. */
+    assignee: text("assignee"),
+    /** The only machine that may run it; null lets any runner take it. */
+    machine_id: text("machine_id"),
+    created_by: text("created_by").notNull(),
+    created_at: ts("created_at").notNull().defaultNow(),
+    updated_at: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("tasks_status_idx").on(t.status, t.number),
+    check("tasks_status_check", sql`${t.status} in (${sql.raw(TASK_STATUSES.map((s) => `'${s}'`).join(", "))})`),
+  ],
+);
+
+/** What the factory and the owner said on a task: questions, answers and notes. */
+export const taskComments = pgTable(
+  "task_comments",
+  {
+    id: text("id").primaryKey(),
+    task_id: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    author: text("author").notNull(),
+    body: text("body").notNull(),
+    /** On an owner's answer, the stage event that asked; null on what the factory wrote. */
+    answers: text("answers"),
+    created_at: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("task_comments_task_idx").on(t.task_id, t.created_at)],
 );
 
 /**
@@ -260,6 +307,15 @@ export const jobScreenshots = pgTable(
   },
   (t) => [primaryKey({ columns: [t.stage_event_id, t.file] }), index("job_screenshots_job_idx").on(t.job_key)],
 );
+
+/** An image added to a task's description, which embeds it by id (lib/tasks.ts). */
+export const taskImages = pgTable("task_images", {
+  id: text("id").primaryKey(),
+  filename: text("filename").notNull(),
+  content_type: text("content_type").notNull(),
+  bytes: bytea("bytes").notNull(),
+  created_at: ts("created_at").notNull().defaultNow(),
+});
 
 /** Every webhook delivery, keyed by its id, so a redelivery is recognised and changes nothing. */
 export const webhookDeliveries = pgTable("webhook_deliveries", {
@@ -466,6 +522,8 @@ export type EventRow = typeof events.$inferSelect;
 export type RunRow = typeof runs.$inferSelect;
 export type AgentRow = typeof agents.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;
+export type TaskRow = typeof tasks.$inferSelect;
+export type TaskCommentRow = typeof taskComments.$inferSelect;
 export type IntentRow = typeof intents.$inferSelect;
 export type IntentKind = IntentRow["kind"];
 export type MachineRow = typeof machines.$inferSelect;

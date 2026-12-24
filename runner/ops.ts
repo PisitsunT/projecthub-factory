@@ -47,6 +47,9 @@ hosts.sandbox = modalHost;
 
 const mine = async () => eq(jobs.machine_id, (await thisMachine()).id);
 
+/** The job is pinned to no machine, or to this one. */
+const launchableOn = (machineId: string) => or(isNull(jobs.target_machine_id), eq(jobs.target_machine_id, machineId));
+
 /** Stages where a thread is working; waiting, pr, merged and failed free the slot. */
 export const IN_FLIGHT: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
 const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"));
@@ -495,7 +498,7 @@ export async function registerCheckouts() {
  * what it could launch and the rest waits for one with room. The row insert is the claim; the
  * advisory lock serializes claimers. Each job goes to the repo its Repository label names, else to
  * the default repo (see lib/repositories.ts); with an empty registry, to this machine's first checkout.
- * A retry routes again from the labels the issue has now.
+ * A retry routes again from the labels the issue has now. A job pinned to a machine is claimed by that machine alone.
  */
 export async function claim({
   sources = allSources(),
@@ -525,7 +528,8 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
   const targets = [...new Set([...checkouts, ...known.filter((r) => r.enabled).map((r) => r.repo)])];
   if (targets.length === 0) throw new Error("no repository is registered and factory.repos is empty, so there is no repository to claim work for");
   const targetOf = (source: SourceAdapter<JobSource>, draft: JobDraft) => routeRepo(source.overrides(draft.sourceState), known).repo ?? checkouts[0] ?? targets[0]!;
-  const me = await mine();
+  const { id: machineId } = await thisMachine();
+  const me = eq(jobs.machine_id, machineId);
   return db.transaction(async (tx) => {
     // The lock's name predates other sources; runners on older code take the same one.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
@@ -535,13 +539,14 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
       .where(
         or(
           and(me, or(inArray(jobs.stage, IN_FLIGHT), stoppingSql)),
-          and(isNull(jobs.machine_id), eq(jobs.stage, "queued"), inArray(jobs.repo, targets)),
+          and(isNull(jobs.machine_id), eq(jobs.stage, "queued"), inArray(jobs.repo, targets), launchableOn(machineId)),
         ),
       );
     let inFlight = count;
     const claimed: string[] = [];
     for (const { source, draft } of ready) {
       if (inFlight >= config.factory.maxInFlight) break;
+      if (draft.machineId && draft.machineId !== machineId) continue;
       const now = new Date();
       const target = targetOf(source, draft);
       const inserted = await tx
@@ -555,6 +560,7 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
           url: draft.url,
           description: draft.description,
           repo: target,
+          target_machine_id: draft.machineId ?? null,
           writeback: draft.writeback,
           source_state: draft.sourceState,
           // Unused, but NOT NULL without a default until migration 0034 has run.
@@ -597,6 +603,7 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
             url: draft.url,
             description: draft.description,
             repo: target,
+            target_machine_id: draft.machineId ?? null,
             writeback: draft.writeback,
             source_state: sql`${jobs.source_state} || excluded.source_state`,
             claimed_at: now,
@@ -838,7 +845,7 @@ export async function launchSettings() {
 
 /**
  * Marks a queued job as being launched by this machine, as one compare-and-set: false when another
- * launch or machine holds the job, the machine has no checkout of its repo, or the machine is full.
+ * launch or machine holds the job, it is pinned to another machine, the machine has no checkout of its repo, or the machine is full.
  * The capacity count is read in the same statement, which holds because one machine runs one
  * runner and its launches run one at a time. The harness, where it runs and the ticket's overrides
  * are recorded with the marker, so a launch that launch recovery binds later still says what it ran on.
@@ -866,6 +873,7 @@ export async function claimLaunch(
         isNull(jobs.t3_thread_id),
         isNull(jobs.session_id),
         isNull(jobs.machine_id),
+        launchableOn(machine.id),
         inArray(jobs.repo, [...machine.repos]),
         sql`(select count(*) from jobs held where held.machine_id = ${machine.id} and (held.stage in (${working}) or ${heldStoppingSql})) < ${machine.maxInFlight}`,
       ),
