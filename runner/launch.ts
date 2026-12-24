@@ -233,7 +233,7 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   const recovered = await recoverPending(checkouts);
   const machine = await thisMachine();
   if ((await machineInFlight(machine.id)) >= config.factory.maxInFlight) return recovered;
-  const queued = (await toLaunch()).filter((entry) => repos.includes(entry.repo));
+  const queued = (await toLaunch()).filter(({ repo, job }) => repos.includes(repo) && (job.target_machine_id === null || job.target_machine_id === machine.id));
   if (queued.length === 0) return recovered;
   const slot = { id: machine.id, repos, maxInFlight: config.factory.maxInFlight };
   const settings = await launchSettings();

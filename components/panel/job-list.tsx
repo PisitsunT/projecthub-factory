@@ -11,23 +11,24 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
-import type { AgentRow, MachineRow } from "@/db/schema";
+import type { AgentRow, MachineRow, TaskRow } from "@/db/schema";
 import { isFinished } from "@/lib/archive";
 import { STAGES, type Stage } from "@/lib/events";
 import { stopLine } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import { harnessLine, showsDecision, whereLine, type BoardCard } from "./cards";
+import { cardHref, harnessLine, showsDecision, whereLine, type BoardCard } from "./cards";
 import { EvidenceLine } from "./evidence";
 import { formatUsd, spendOf } from "./format";
 import { jobsHref } from "./job-view";
 import { decisionLine } from "./merge-decision";
 import { useRowKeys } from "./row-keys";
 import { STAGE_META } from "./stages";
+import { TaskRows } from "./task-card";
 import { ShortTime } from "./time";
 
 const spring = { type: "spring", stiffness: 500, damping: 40 } as const;
 
-const openHref = (card: BoardCard, archived: boolean) => (card.latest ? jobsHref("list", card.latest.session_id, archived) : null);
+const openHref = (card: BoardCard, archived: boolean) => cardHref(card, "list", archived);
 
 /** A finished, claimed job whose stop, if any, is confirmed; archiveRefusal has the server's rule. */
 const pickable = (card: BoardCard) => card.jobId !== null && isFinished(card.stage) && (!card.stop || card.stop.view.kind === "confirmed");
@@ -108,8 +109,11 @@ export function JobList({
   machines,
   repoLabels,
   archived = false,
+  tasks = [],
 }: {
   cards: readonly BoardCard[];
+  /** The Board's tasks no runner is working on, listed first. */
+  tasks?: readonly TaskRow[];
   agentsBySession: Map<string, AgentRow[]>;
   selected: string | undefined;
   machines: ReadonlyMap<string, MachineRow>;
@@ -157,7 +161,7 @@ export function JobList({
     });
   };
 
-  if (cards.length === 0) {
+  if (cards.length === 0 && tasks.length === 0) {
     return (
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         <Empty className="border">
@@ -170,7 +174,7 @@ export function JobList({
             ) : (
               <>
                 <EmptyTitle>No jobs yet</EmptyTitle>
-                <EmptyDescription>Jobs appear here as soon as the factory claims a ticket or a run reports its first stage.</EmptyDescription>
+                <EmptyDescription>Add one with New job, or start a run that reports its stages.</EmptyDescription>
               </>
             )}
           </EmptyHeader>
@@ -182,6 +186,7 @@ export function JobList({
   return (
     <div ref={listRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
       <div className="flex-1">
+        <TaskRows tasks={tasks} />
         {STAGES.map((stage) => {
           const rows = cards.filter((c) => c.stage === stage);
           if (rows.length === 0) return null;

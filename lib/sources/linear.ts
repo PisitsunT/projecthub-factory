@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -14,6 +11,7 @@ import { commentId, LinearError, linearClient, type LinearClient, type LinearOpt
 import { forbidInTest } from "../test-mode";
 import { OVERRIDE_GROUPS, type SourceOverrides } from "../ticket-overrides";
 import { hmacHex, sameHex, type IntentDraft, type Verdict } from "../webhooks";
+import { ATTACHMENTS_DIR, saveImages } from "./images";
 import { jobId, type SourceStateDraftOf } from "./shapes";
 import type { Job as AnyJob, FileDraft, FiledJob, ImageFile, LabelGroupSpec, Reply, ResumePlan, SourceAdapter, SourceWebhook } from "./types";
 import { SourceGoneError } from "./types";
@@ -169,10 +167,15 @@ export type LinearDeps = {
   limits: FactoryLimits;
 };
 
+const runnerKey = (config = loadConfig()) => {
+  if (!config.linearApiKey) throw new Error("the runner's config has no linearApiKey, so Linear is off");
+  return config.linearApiKey;
+};
+
 async function runtimeDeps(): Promise<LinearDeps> {
   const config = loadConfig();
   const { db } = await import("../../db/client");
-  return { client: linearClient(config.linearApiKey), db, limits: config.factory };
+  return { client: linearClient(runnerKey(config)), db, limits: config.factory };
 }
 
 type Team = Awaited<ReturnType<LinearClient["team"]>>;
@@ -498,7 +501,8 @@ export function linearLabelSyncer(apiKey: string, teamKey: string, options?: Lin
 
 const syncLabelsFromEnv = (groups: readonly LabelGroupSpec[]) => {
   const key = process.env.LINEAR_API_KEY;
-  if (!key) throw new Error("LINEAR_API_KEY is not set, so the panel cannot add Linear labels");
+  // Linear is off on this panel, so there is nothing to label.
+  if (!key) return Promise.resolve({ team: "", created: [], problems: [] });
   return linearLabelSyncer(key, process.env.FACTORY_TEAM_KEY ?? "FAC")(groups);
 };
 
@@ -522,64 +526,18 @@ const replyFromEnv = (job: Job, requestId: string, body: string) => {
 
 // Images pasted into Linear live on its upload host behind the API key, which the agent does not have.
 const UPLOAD_IMAGE = /!\[([^\]]*)\]\((https:\/\/uploads\.linear\.app\/[^\s)]+)\)/g;
-const IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
-const MAX_IMAGES = 10;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-export const ATTACHMENTS_DIR = join(/* turbopackIgnore: true */ homedir(), ".cache/projecthub-factory/attachments");
-
-/**
- * Downloads the Linear uploads that text embeds as images into `dir` and points the text at the
- * files, with a list the agent is told to open first. A file already downloaded is reused, so a
- * relaunch costs nothing. An image that cannot be fetched keeps its link and a note; it never
- * blocks the launch.
- */
-export async function localizeLinearImages(text: string, { apiKey, dir, fetch: fetchImpl = fetch }: { apiKey: string; dir: string; fetch?: typeof fetch }) {
-  const urls = [...new Set([...text.matchAll(UPLOAD_IMAGE)].map((m) => m[2]!))].slice(0, MAX_IMAGES);
-  if (urls.length === 0) return text;
-  // Only the runner downloads images; the panel bundles this file but never writes here.
-  await mkdir(/* turbopackIgnore: true */ dir, { recursive: true });
-  const existing = await readdir(/* turbopackIgnore: true */ dir);
-  const saved = new Map<string, string>();
-  const failed = new Map<string, string>();
-  for (const url of urls) {
-    const name = createHash("sha256").update(url).digest("hex").slice(0, 16);
-    const have = existing.find((f) => f.startsWith(`${name}.`));
-    if (have) {
-      saved.set(url, join(/* turbopackIgnore: true */ dir, have));
-      continue;
-    }
-    try {
+/** Saves the Linear uploads that text embeds as images; see saveImages. */
+export const localizeLinearImages = (text: string, { apiKey, dir, fetch: fetchImpl = fetch }: { apiKey: string; dir: string; fetch?: typeof fetch }) =>
+  saveImages(text, {
+    pattern: UPLOAD_IMAGE,
+    dir,
+    async load(url) {
       const res = await fetchImpl(url, { headers: { authorization: apiKey }, signal: AbortSignal.timeout(20_000) });
-      const ext = IMAGE_TYPES[(res.headers.get("content-type") ?? "").split(";")[0]!.trim()];
       if (!res.ok) throw new Error(`Linear answered ${res.status}`);
-      if (!ext) throw new Error("not a PNG, JPEG, WebP or GIF image");
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("larger than 10 MB");
-      const path = join(/* turbopackIgnore: true */ dir, `${name}.${ext}`);
-      await writeFile(path, bytes);
-      saved.set(url, path);
-    } catch (error) {
-      failed.set(url, error instanceof Error ? error.message : String(error));
-    }
-  }
-  const rewritten = text.replace(UPLOAD_IMAGE, (whole, alt: string, url: string) => {
-    const path = saved.get(url);
-    if (path) return `[image: ${path}]`;
-    const reason = failed.get(url);
-    return reason ? `${whole} (the factory could not download this image: ${reason})` : whole;
+      return { contentType: (res.headers.get("content-type") ?? "").split(";")[0]!.trim(), bytes: new Uint8Array(await res.arrayBuffer()) };
+    },
   });
-  if (saved.size === 0) return rewritten;
-  return [
-    rewritten,
-    "",
-    "## Images",
-    "",
-    `This text refers to ${saved.size === 1 ? "an image" : `${saved.size} images`}, saved on this machine. Open each one with the Read tool before you start; they are part of the spec.`,
-    "",
-    ...[...new Set(saved.values())].map((path) => `- ${path}`),
-  ].join("\n");
-}
 
 const uploadFetch: typeof fetch = (input, init) => {
   forbidInTest("the Linear upload host");
@@ -587,7 +545,7 @@ const uploadFetch: typeof fetch = (input, init) => {
 };
 
 const localizeImages = (job: { key: string }, text: string) =>
-  localizeLinearImages(text, { apiKey: loadConfig().linearApiKey, dir: join(/* turbopackIgnore: true */ ATTACHMENTS_DIR, job.key), fetch: uploadFetch });
+  localizeLinearImages(text, { apiKey: runnerKey(), dir: join(/* turbopackIgnore: true */ ATTACHMENTS_DIR, job.key), fetch: uploadFetch });
 
 const uploadFromEnv = (image: ImageFile) => {
   const key = process.env.LINEAR_API_KEY;

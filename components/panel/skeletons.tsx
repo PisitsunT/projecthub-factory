@@ -48,11 +48,11 @@ export function BoardSkeleton() {
     <>
       <StatsSkeleton />
       <div className="flex min-h-0 flex-1 divide-x overflow-hidden">
-        {STAGES.filter((stage) => stage !== "failed").map((stage, i) => (
-          <section key={stage} className="flex h-full w-80 shrink-0 flex-col last:border-e">
+        {[{ label: "Backlog", dot: "bg-faint" }, ...STAGES.filter((stage) => stage !== "failed").map((stage) => STAGE_META[stage])].map(({ label, dot }, i) => (
+          <section key={label} className="flex h-full w-80 shrink-0 flex-col last:border-e">
             <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
-              <span className={cn("size-2 rounded-full", STAGE_META[stage].dot)} />
-              {STAGE_META[stage].label}
+              <span className={cn("size-2 rounded-full", dot)} />
+              {label}
             </div>
             <div className="flex flex-col gap-1.5 p-2">
               {Array.from({ length: i % 3 === 0 ? 2 : 1 }, (_, j) => (

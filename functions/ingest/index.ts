@@ -53,9 +53,11 @@ async function record(source: string, deliveryId: string, event: string, payload
 
 async function sourceWebhook(source: JobSource, request: Request) {
   const { webhook } = sourceFor(source);
-  if (!webhook) return Response.json({ error: "not found" }, { status: 404 });
+  const secret = webhook && process.env[webhook.secretEnv];
+  // A source that is off has no secret, and nothing may be verified against an empty one.
+  if (!webhook || !secret) return Response.json({ error: "not found" }, { status: 404 });
   const raw = await request.text();
-  const verdict = webhook.verify(raw, request.headers, process.env[webhook.secretEnv]!);
+  const verdict = webhook.verify(raw, request.headers, secret);
   if (!verdict.ok) return Response.json({ error: verdict.reason }, { status: 401 });
   const deliveryId = request.headers.get(webhook.deliveryHeader);
   if (!deliveryId) return Response.json({ error: `missing ${webhook.deliveryHeader}` }, { status: 400 });

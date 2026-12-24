@@ -11,7 +11,8 @@ export default defineConfig({
       source: "functions/ingest/index.ts",
       env: {
         FACTORY_INGEST_SECRET: process.env.FACTORY_INGEST_SECRET!,
-        LINEAR_WEBHOOK_SECRET: process.env.LINEAR_WEBHOOK_SECRET!,
+        // Without it the ingest function has no Linear webhook.
+        ...(process.env.LINEAR_WEBHOOK_SECRET && { LINEAR_WEBHOOK_SECRET: process.env.LINEAR_WEBHOOK_SECRET }),
         GITHUB_APP_WEBHOOK_SECRET: process.env.GITHUB_APP_WEBHOOK_SECRET || readAppFile().webhook_secret,
         // Match factory.teamKey and factory.label in the config when they differ from these.
         FACTORY_TEAM_KEY: process.env.FACTORY_TEAM_KEY ?? "FAC",

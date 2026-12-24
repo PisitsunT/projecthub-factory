@@ -7,7 +7,7 @@ import { isOwner, type SessionUser } from "@/lib/auth/owner";
 import { executionSchema, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { autonomySchema } from "@/lib/merge-decision";
-import { displayName, REPO_NAME, repoName } from "@/lib/repo-name";
+import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import type { EffectiveHarness, SettingsOutcome } from "@/lib/settings";
 import { OVERRIDE_GROUPS, type SourceOverrides } from "@/lib/ticket-overrides";
 
@@ -23,15 +23,6 @@ export type Registry = readonly RepoSettingsRow[];
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export const defaultRepo = (registry: Registry) => registry.find((r) => r.is_default) ?? null;
-
-/** The repos a Repository label names: by display name, else by name part, else by full name. More than one is ambiguous. */
-function labelMatches(registry: Registry, name: string) {
-  for (const key of [displayName, (r: RepoSettingsRow) => repoName(r.repo), (r: RepoSettingsRow) => r.repo]) {
-    const matches = registry.filter((r) => same(key(r), name));
-    if (matches.length > 0) return matches;
-  }
-  return [];
-}
 
 /** The one repo a Repository label names; a name more than one repo answers to names none. */
 export function repoForLabel(registry: Registry, name: string) {

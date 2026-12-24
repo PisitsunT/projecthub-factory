@@ -11,6 +11,7 @@ import { mergeDecisionSchema, type MergeDecision } from "@/lib/merge-decision";
 import { sourceLink, type JobId } from "@/lib/sources/shapes";
 import { parseStop, stopView, type StopView } from "@/lib/stop";
 import { groupBy } from "./format";
+import { jobsHref, type JobView } from "./job-view";
 
 /** One board card: a claimed job, or a staged run whose job the factory never claimed. */
 export type BoardCard = {
@@ -93,6 +94,12 @@ export function harnessLine(harness: CardHarness) {
       throw new Error(`unknown tracking ${String(never)}`);
     }
   }
+}
+
+/** What a card opens: its latest run, else its Board task, which has Stop before there is a run; null for neither. */
+export function cardHref(card: Pick<BoardCard, "latest" | "sourceLink">, view: JobView, archived = false) {
+  if (card.latest) return jobsHref(view, card.latest.session_id, archived);
+  return card.sourceLink?.href.startsWith("/") ? card.sourceLink.href : null;
 }
 
 /** A tracked job in pr waits on a merge decision; a merged one shows the factory's watch on main. */

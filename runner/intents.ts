@@ -81,11 +81,18 @@ export async function expirePairings() {
 
 export type Delivery = "lease" | "receipt" | "skip";
 
-export function deliveryFor(kind: IntentKind, owner: string | null, me: string, hasSlack = false): Delivery {
+/** The machine an intent waits for: a claim names it in detail, since the job may not exist yet; a retry goes by its job. */
+export function pinnedTo(intent: { kind: IntentKind; detail: string | null }, target: string | null) {
+  if (intent.kind === "claim") return intent.detail;
+  return intent.kind === "retry_job" ? target : null;
+}
+
+/** `pinned` is the only machine that may run the job; its claim and retry wait for that machine, also while it is off. */
+export function deliveryFor(kind: IntentKind, owner: string | null, me: string, hasSlack = false, pinned: string | null = null): Delivery {
   const route = INTENT_ROUTES[kind];
   switch (route) {
     case "any":
-      return "lease";
+      return pinned === null || pinned === me ? "lease" : "skip";
     case "owner":
       return owner === null || owner === me ? "lease" : "skip";
     case "broadcast":

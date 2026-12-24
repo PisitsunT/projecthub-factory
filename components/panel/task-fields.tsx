@@ -1,0 +1,290 @@
+"use client";
+
+import { ImagePlusIcon, XIcon } from "lucide-react";
+import { useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Controller, type UseFormReturn } from "react-hook-form";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import type { MachineRow, RepoSettingsRow } from "@/db/schema";
+import { EXECUTIONS, executionSchema } from "@/lib/execution";
+import type { Harness } from "@/lib/harness";
+import { displayName } from "@/lib/repo-name";
+import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
+import { cn } from "@/lib/utils";
+import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, type ImageUploadOutcome, type NewJob } from "@/lib/new-job-schema";
+
+/** What a task's form offers to pick from. */
+export type TaskChoices = {
+  harnesses: readonly Harness[];
+  repos: readonly Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">[];
+  machines: readonly Pick<MachineRow, "id" | "name">[];
+  /** The owners' emails, who alone can open the panel. */
+  owners: readonly string[];
+};
+
+type TaskForm = UseFormReturn<NewJob>;
+
+type JobImage = { id: string; name: string; preview: string } & (
+  | { status: "uploading" }
+  | { status: "done"; markdown: string }
+  | { status: "failed"; message: string }
+);
+
+const imagesIn = (files: Iterable<File>) => [...files].filter((f) => f.type.startsWith("image/"));
+
+async function uploadImage(file: File): Promise<ImageUploadOutcome> {
+  if (!(JOB_IMAGE_TYPES as readonly string[]).includes(file.type)) return { ok: false, status: 400, message: "Only PNG, JPEG, WebP and GIF images." };
+  if (file.size > MAX_JOB_IMAGE_BYTES) return { ok: false, status: 413, message: "Larger than 4 MB." };
+  const body = new FormData();
+  body.set("image", file);
+  const res = await fetch("/api/jobs/images", { method: "POST", body }).catch(() => null);
+  if (!res) return { ok: false, status: 502, message: "The upload did not reach the panel." };
+  return (await res.json().catch(() => ({ ok: false, status: 502, message: `The panel answered ${res.status}.` }))) as ImageUploadOutcome;
+}
+
+/** The images added to a form's description. Each is stored as it is added, and its markdown joins the description. */
+export function useTaskImages(form: TaskForm) {
+  const [images, setImages] = useState<JobImage[]>([]);
+  const add = (files: File[]) => {
+    const draft = form.getValues("requestId");
+    for (const file of files) {
+      const id = crypto.randomUUID();
+      setImages((current) => [...current, { id, name: file.name, preview: URL.createObjectURL(file), status: "uploading" }]);
+      void uploadImage(file).then((outcome) => {
+        // The dialog was closed or reopened while this uploaded; the image belongs to a draft that is gone.
+        if (form.getValues("requestId") !== draft) return;
+        if (outcome.ok) {
+          const description = form.getValues("description").trimEnd();
+          form.setValue("description", description ? `${description}\n\n${outcome.markdown}` : outcome.markdown, { shouldValidate: true });
+        }
+        setImages((current) =>
+          current.map((image) =>
+            image.id !== id ? image : outcome.ok ? { ...image, status: "done", markdown: outcome.markdown } : { ...image, status: "failed", message: outcome.message },
+          ),
+        );
+      });
+    }
+  };
+  const remove = (image: JobImage) => {
+    if (image.status === "done") {
+      const description = form.getValues("description").replace(image.markdown, "").replace(/\n{3,}/g, "\n\n").trim();
+      form.setValue("description", description, { shouldValidate: true });
+    }
+    URL.revokeObjectURL(image.preview);
+    setImages((current) => current.filter((i) => i.id !== image.id));
+  };
+  const clear = () =>
+    setImages((current) => {
+      for (const image of current) URL.revokeObjectURL(image.preview);
+      return [];
+    });
+  return { images, uploading: images.some((i) => i.status === "uploading"), add, remove, clear };
+}
+
+/** The item that leaves a field out of the draft, so the default its label names applies. */
+const UNSET = "unset";
+type Item = { value: string; label: string; detail?: string };
+
+function Choice({
+  id,
+  label,
+  items,
+  value,
+  onChange,
+  placeholder,
+  description,
+}: {
+  id: string;
+  label: string;
+  items: readonly Item[];
+  value: string | null;
+  onChange: (value: string | undefined) => void;
+  placeholder?: string;
+  description?: ReactNode;
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Select items={items} value={value} onValueChange={(v) => onChange(v === null || v === UNSET ? undefined : v)}>
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectPopup>
+          {items.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+              {item.detail && <span className="font-mono text-xs text-muted-foreground">{item.detail}</span>}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      {description && <FieldDescription>{description}</FieldDescription>}
+    </Field>
+  );
+}
+
+const runsOnItems: readonly Item[] = [{ value: UNSET, label: "Settings default" }, ...EXECUTIONS.map((e) => ({ value: e, label: RUNS_ON_LABELS[e] }))];
+
+/** The fields New job and Edit share. `unassigned` names what leaving the assignee out means. */
+export function TaskFields({
+  form,
+  images: { images, add, remove },
+  choices: { harnesses, repos, machines, owners },
+  unassigned,
+}: {
+  form: TaskForm;
+  images: ReturnType<typeof useTaskImages>;
+  choices: TaskChoices;
+  unassigned: string;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const repoItems = repos.filter((r) => r.enabled).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
+  const defaultRepo = repos.find((r) => r.is_default)?.repo ?? null;
+  const harnessItems = [{ value: UNSET, label: "Settings default" }, ...harnesses.map((h) => ({ value: h.id, label: h.name }))];
+  const machineItems = [{ value: UNSET, label: "Any machine" }, ...machines.map((m) => ({ value: m.id, label: m.name }))];
+  const ownerItems = [{ value: UNSET, label: unassigned }, ...owners.map((email) => ({ value: email, label: email }))];
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = imagesIn(event.clipboardData.files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    add(files);
+  };
+  const onDrop = (event: DragEvent<HTMLElement>) => {
+    setDragging(false);
+    const files = imagesIn(event.dataTransfer.files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    add(files);
+  };
+
+  return (
+    <>
+      <Controller
+        name="title"
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field invalid={fieldState.invalid}>
+            <FieldLabel htmlFor="new-job-title">Title</FieldLabel>
+            <Input {...field} id="new-job-title" aria-invalid={fieldState.invalid} placeholder="Show the item count on the weight sort button" autoFocus />
+            {fieldState.error && <FieldError match>{fieldState.error.message}</FieldError>}
+          </Field>
+        )}
+      />
+      <Controller
+        name="description"
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field invalid={fieldState.invalid}>
+            <FieldLabel htmlFor="new-job-description">Description</FieldLabel>
+            <Textarea
+              {...field}
+              id="new-job-description"
+              aria-invalid={fieldState.invalid}
+              rows={6}
+              placeholder="What should change, and how will you know it works?"
+              className={cn(dragging && "border-primary ring-1 ring-primary")}
+              onPaste={onPaste}
+              onDragOver={(event) => {
+                if (!event.dataTransfer.types.includes("Files")) return;
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+            />
+            <FieldDescription>The agent reads this as the spec. Markdown works; paste or drop screenshots in.</FieldDescription>
+            {fieldState.error && <FieldError match>{fieldState.error.message}</FieldError>}
+          </Field>
+        )}
+      />
+      {repoItems.length > 0 && (
+        <Controller
+          name="repo"
+          control={form.control}
+          render={({ field }) => (
+            <Choice id="new-job-repo" label="Repository" items={repoItems} value={field.value ?? defaultRepo} onChange={field.onChange} placeholder="Pick a repository" />
+          )}
+        />
+      )}
+      <div className="grid grid-cols-2 gap-4">
+        <Controller
+          name="provider"
+          control={form.control}
+          render={({ field }) => <Choice id="new-job-harness" label="Harness" items={harnessItems} value={field.value ?? UNSET} onChange={field.onChange} />}
+        />
+        <Controller
+          name="execution"
+          control={form.control}
+          render={({ field }) => (
+            <Choice id="new-job-runs-on" label="Runs on" items={runsOnItems} value={field.value ?? UNSET} onChange={(v) => field.onChange(v && executionSchema.parse(v))} />
+          )}
+        />
+        <Controller
+          name="assignee"
+          control={form.control}
+          render={({ field }) => <Choice id="new-job-assignee" label="Assignee" items={ownerItems} value={field.value ?? UNSET} onChange={field.onChange} />}
+        />
+        <Controller
+          name="machineId"
+          control={form.control}
+          render={({ field }) => (
+            <Choice
+              id="new-job-machine"
+              label="Machine"
+              items={machineItems}
+              value={field.value ?? UNSET}
+              onChange={field.onChange}
+              description={field.value ? "Waits for this machine, also while it is off." : undefined}
+            />
+          )}
+        />
+      </div>
+      <div className="flex flex-wrap items-start gap-2">
+        {images.map((image) => (
+          <div key={image.id} className="flex flex-col gap-1">
+            <div className={cn("relative size-16 overflow-hidden rounded-md border", image.status === "failed" && "border-destructive")}>
+              {/* A local preview of a file the owner just picked; next/image has nothing to optimize here. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={image.preview} alt={image.name} className={cn("size-full object-cover", image.status === "uploading" && "opacity-50")} />
+              {image.status === "uploading" && <Spinner className="absolute inset-0 m-auto" />}
+              {image.status !== "uploading" && (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="secondary"
+                  className="absolute top-0.5 right-0.5"
+                  aria-label={`Remove ${image.name}`}
+                  onClick={() => remove(image)}
+                >
+                  <XIcon />
+                </Button>
+              )}
+            </div>
+            {image.status === "failed" && <span className="max-w-16 text-xs text-destructive">{image.message}</span>}
+          </div>
+        ))}
+        <Button type="button" variant="outline" size="sm" onClick={() => picker.current?.click()}>
+          <ImagePlusIcon data-icon="inline-start" />
+          Add image
+        </Button>
+        <input
+          ref={picker}
+          type="file"
+          accept={JOB_IMAGE_TYPES.join(",")}
+          multiple
+          hidden
+          onChange={(event) => {
+            add(imagesIn(event.target.files ?? []));
+            event.target.value = "";
+          }}
+        />
+      </div>
+    </>
+  );
+}

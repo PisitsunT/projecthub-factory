@@ -1,8 +1,8 @@
 # projecthub-factory
 
-A software factory that turns Linear issues into pull requests while you watch.
+A software factory that turns tasks into pull requests while you watch.
 
-You label an issue in Linear, file one from the panel, or send one from Slack. A runner on your Mac picks it up within seconds and starts a [T3 Code](https://github.com/pingdotgg/t3code) thread for it on its own branch, `factory/<issue>`, either on the Mac itself or in its own [Modal](https://modal.com) sandbox in the cloud. The thread runs a harness (Claude Code, Codex, or another agent T3 offers, such as Cursor) with PStack, and works the issue on its own: triage, investigation, implementation, verification, and a pull request. Every stage, subagent, model and dollar spent streams live to a web panel, and Slack tells you when something needs you. When the agent needs a decision, it asks on the Linear issue and continues once you reply.
+You write a task on the panel's Board, send one from Slack, or, with Linear connected, label an issue there. A runner on your Mac or Windows PC picks it up within seconds and starts a [T3 Code](https://github.com/pingdotgg/t3code) thread for it on its own branch, `factory/<issue>`, either on the Mac itself or in its own [Modal](https://modal.com) sandbox in the cloud. The thread runs a harness (Claude Code, Codex, or another agent T3 offers, such as Cursor) with PStack, and works the issue on its own: triage, investigation, implementation, verification, and a pull request. Every stage, subagent, model and dollar spent streams live to a web panel, and Slack tells you when something needs you. When the agent needs a decision, it asks in the panel's Inbox (and on the Linear issue the job came from) and continues once you reply.
 
 When the PR is ready, the agent reports whether it is confident it built what the issue asked for. In repos you switch to **Merge when confident**, the factory merges every PR the agent is confident about and that clears the hard limits (green checks, no conflicts, no open Bugbot findings, checks verified at the PR head), and reverts a merge that turns main red. Everything else is handed to you to review and merge from the panel, Slack or GitHub ([Merge decisions](docs/operations.md#merge-decisions)).
 
@@ -21,11 +21,10 @@ The pieces:
 
 Accounts:
 
-- **Linear**, with a team for factory work and a personal API key.
 - **GitHub**, for the target repo and a GitHub App the setup creates for you.
 - **Neon**, for Postgres, Auth, Realtime and the ingest Function.
 - **Vercel**, for the panel.
-- Optional: **Modal**, to run jobs in cloud sandboxes ([Running jobs in Modal sandboxes](#running-jobs-in-modal-sandboxes)), and **Slack**, for notifications and acting from Slack ([Connecting Slack](#connecting-slack)).
+- Optional: **Linear**, to take labeled issues too, **Modal**, to run jobs in cloud sandboxes ([Running jobs in Modal sandboxes](#running-jobs-in-modal-sandboxes)), and **Slack**, for notifications and acting from Slack ([Connecting Slack](#connecting-slack)).
 
 On the Mac or Windows PC that runs the factory (this README says Mac; [On Windows](#on-windows) lists what differs):
 
@@ -55,9 +54,9 @@ Fork the repo first if you want Vercel to deploy your copy. This checkout is the
 - `scripts/setup-github-app.ts`: change the manifest's `name` (`projecthub-factory-pisitsunt`) and `url`. GitHub App names are unique across GitHub, so you need your own, such as `projecthub-factory-<you>`.
 - `lib/migrate-guard.ts`: `PRODUCTION_ENDPOINTS` names the production database endpoint, so a preview build can never migrate production. You fill it in at step 4.
 
-### 3. Prepare Linear
+### 3. Prepare Linear (optional)
 
-In the Linear team you want the factory to work in:
+Skip this step, and step 7, to work from the Board alone. You can turn Linear on later. In the Linear team you want the factory to work in:
 
 - Note the team key, the prefix of its issue ids. The defaults assume `FAC`.
 - Make sure the team has the workflow states **Todo**, **In Progress**, **In Review** and **Done**. The factory moves issues between them by name.
@@ -65,6 +64,8 @@ In the Linear team you want the factory to work in:
 - Create a personal API key under Settings → Security & access.
 
 If your team key or label differs, set them in every place listed under [Settings](#settings).
+
+Linear is on where its keys are: add `LINEAR_WEBHOOK_SECRET=$(openssl rand -hex 32)`, `LINEAR_API_KEY`, `FACTORY_TEAM_KEY` and `FACTORY_LABEL` to `.env.local` in step 4, and `linearApiKey` and `factory: {teamKey, label}` to the runner's config in step 5.
 
 ### 4. Create the Neon backend
 
@@ -81,15 +82,14 @@ Create `.env.local` with the secrets you choose yourself:
 ```sh
 cat > .env.local <<EOF
 FACTORY_INGEST_SECRET=$(openssl rand -hex 32)
-LINEAR_WEBHOOK_SECRET=$(openssl rand -hex 32)
 NEON_AUTH_COOKIE_SECRET=$(openssl rand -base64 32)
 FACTORY_OWNER_EMAILS=you@example.com
-LINEAR_API_KEY=<your Linear API key>
-FACTORY_TEAM_KEY=FAC
-FACTORY_LABEL=factory
+FACTORY_PANEL_URL=https://<your panel domain>
 EOF
 chmod 600 .env.local
 ```
+
+`FACTORY_OWNER_EMAILS` takes several addresses separated by commas; each can open the panel and be assigned tasks. `FACTORY_PANEL_URL` is the domain step 8 gives you; links to tasks, in pull requests and Slack, start with it.
 
 Deploy `neon.ts` to `main`, which turns on Neon Auth and deploys the ingest Function. The GitHub App doesn't exist yet, so pass a placeholder for its webhook secret. Step 6 replaces it.
 
@@ -116,8 +116,8 @@ The runner and the reporter read `~/.config/projecthub-factory/config.json`:
 ```sh
 mkdir -p ~/.config/projecthub-factory
 set -a; source .env.local; set +a
-jq -n --arg key "$LINEAR_API_KEY" --arg url "$NEON_FUNCTION_INGEST_BASE_URL/ingest" --arg secret "$FACTORY_INGEST_SECRET" \
-  '{linearApiKey: $key, ingestUrl: $url, secret: $secret, factory: {teamKey: "FAC", label: "factory"}}' \
+jq -n --arg url "$NEON_FUNCTION_INGEST_BASE_URL/ingest" --arg secret "$FACTORY_INGEST_SECRET" \
+  '{ingestUrl: $url, secret: $secret}' \
   > ~/.config/projecthub-factory/config.json
 chmod 600 ~/.config/projecthub-factory/config.json
 ```
@@ -141,7 +141,7 @@ neon functions deploy ingest --branch main --src functions/ingest/index.ts \
   --env GITHUB_APP_WEBHOOK_SECRET="$(jq -r .webhook_secret ~/.config/projecthub-factory/github-app.json)"
 ```
 
-### 7. Create the Linear webhook
+### 7. Create the Linear webhook (only with Linear)
 
 ```sh
 bun scripts/install-webhooks.ts
@@ -157,10 +157,9 @@ Import the repo into Vercel as a Next.js project. `vercel.json` already sets the
   - `DATABASE_URL`, `DATABASE_URL_UNPOOLED`
   - `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET`
   - `NEON_REALTIME_URL`, `NEXT_PUBLIC_NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`
-  - `FACTORY_OWNER_EMAILS`
-  - `LINEAR_API_KEY`, used by the New job form
+  - `FACTORY_OWNER_EMAILS` and `FACTORY_PANEL_URL`
   - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches
-  - `FACTORY_TEAM_KEY` and `FACTORY_LABEL`, if they differ from `FAC` and `factory`
+  - With Linear: `LINEAR_API_KEY`, so answers from the panel reach the issue, and `FACTORY_TEAM_KEY` and `FACTORY_LABEL` if they differ from `FAC` and `factory`
   - Optional: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, so you can paste a repo's secrets in the panel instead of running a command on the Mac
   - Optional: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_OWNER_USER_ID` ([Connecting Slack](#connecting-slack))
 - Set the Ignored Build Step to `[ -z "$DATABASE_URL" ]`, so previews without a database are skipped. To get previews with their own Neon branch, connect Neon's Vercel integration. Each preview then migrates its own branch, and the migration guard stops any preview that points at production.
@@ -219,7 +218,7 @@ Then restart the runner so it loads the new repo: `bun scripts/install-runner.ts
 
 The factory can work in several repos. **Repositories** in the panel lists each one with its open jobs, its last job, where its jobs can run (Modal, a runner's local checkout, or neither yet) and how far the factory may merge there. Open a repo to change its display name, make it the default, disable it, give it a default harness and place, or set merging and **Require Bugbot review**.
 
-An issue picks its repo with a child of the **Repository** label group in Linear, named by the repo's display name (`factory-demo` for `ski043/factory-demo` unless you rename it). An issue without one goes to the default repo. A label that names an unknown or disabled repo also goes to the default, and the issue gets one comment saying so. **New job** has a Repository select and always files the issue with its Repository label.
+**New job** has a Repository select. A Linear issue picks its repo with a child of the **Repository** label group in Linear, named by the repo's display name (`factory-demo` for `ski043/factory-demo` unless you rename it). An issue without one goes to the default repo. A label that names an unknown or disabled repo also goes to the default, and the task or issue gets one comment saying so.
 
 Per repo, a default harness and place apply when the ticket has no Harness or Runs on label: the ticket's label beats the repo default, which beats Settings. A local run needs the runner's checkout of the repo; without one the job runs in a Modal sandbox when Modal is ready, and otherwise stays queued.
 
@@ -237,13 +236,15 @@ The Jobs page and the Inbox have a repository filter in the header. It is kept i
 
 **Start a job.** Either:
 
-- In Linear, add the `factory` label to an issue in Todo.
-- In the panel, click **New job**, then write a title, a description, and optionally paste or drop images. The panel files the issue in Linear for you.
+- In the panel, click **New job**, then write a title, a description, and optionally paste or drop images. **Start now** hands the task to the runners; **Add to backlog** keeps it in the Board's first column until someone presses **Start**.
+- With Linear connected, add the `factory` label to an issue in Todo.
 - In Slack, type `/factory <what to build>`, or pick **Send to factory** from a message's ⋯ menu. Both open the same form ([Connecting Slack](#connecting-slack)).
 
-To run one issue on another harness or place than Settings, add a child of the **Harness** or **Runs on** label group, and to send it to another repo than the default, a child of **Repository**; `bun scripts/sync-linear-labels.ts` creates the groups ([Per-ticket overrides](docs/operations.md#per-ticket-overrides), [Repositories](#repositories)).
+A task can name an **Assignee**, the owner responsible for it, which changes nothing about how it runs, and a **Machine**. A task with a machine waits for that machine, also while it is off; any other goes to the first runner with room. Click a task's key or card to open its page: the text, the comments, and Start, Edit, Move to backlog, and Cancel or Stop.
 
-Within seconds the issue moves to In Progress, a comment says the factory took it, and a card appears on the board. Write the issue the way you would for a colleague who can't ask questions: what's wrong or what you want, and how you'll know it's done. Images on the issue are downloaded and given to the thread.
+To run one task on another harness or place than Settings, pick it in the form. For a Linear issue, add a child of the **Harness** or **Runs on** label group, and to send it to another repo than the default, a child of **Repository**; `bun scripts/sync-linear-labels.ts` creates the groups ([Per-ticket overrides](docs/operations.md#per-ticket-overrides), [Repositories](#repositories)).
+
+Within seconds the task or issue moves to In Progress, a comment says the factory took it, and a card appears in Queued. Write it the way you would for a colleague who can't ask questions: what's wrong or what you want, and how you'll know it's done. Its images are downloaded and given to a thread that runs on the machine itself; a Modal sandbox doesn't get them.
 
 **Watch it.** Cards move through Queued, Triage, Investigating, Implementing, Verifying and PR. Open a card to see the stage history, the agents and subagents, the models, and the spend; the expand button next to its close button (or `?full=1` in the link) opens it in full view, and Esc goes back. **Other activity** lists Claude Code sessions that report no factory stage, such as work you start by hand in a target repo. **Machines** shows each runner's Mac, its load, and its T3 projects.
 
@@ -251,13 +252,13 @@ Within seconds the issue moves to In Progress, a comment says the factory took i
 
 **What needs you.** The panel's **Inbox** collects everything waiting on you: questions, PRs handed over for review, failures, failed reverts and stops that couldn't be confirmed, each with its actions. With Slack connected, each one also arrives as a message with the same buttons, which is edited once the item is resolved.
 
-**Answer questions.** When the issue is ambiguous or something blocks the run, the card moves to Waiting, and the question is posted as a comment on the Linear issue, usually with options to pick from. Reply on the issue, in the Inbox, or with **Answer** in Slack. The thread continues with your answer.
+**Answer questions.** When the issue is ambiguous or something blocks the run, the card moves to Waiting, and the question is posted as a comment on the task or issue, usually with options to pick from. Reply in the Inbox, with **Answer** in Slack, or on the Linear issue. The thread continues with your answer.
 
 **Review and merge.** At the PR stage, the issue moves to In Review with a link to the pull request, and the agent reports whether it is confident in what it built. In a repo set to **Merge when confident**, a confident PR that clears the hard limits is merged by the factory. Otherwise it lands in the Inbox: review it as you would any PR, then merge from the panel (**Merge**, or **Approve and merge** in the Inbox), with **Approve and merge** in Slack, or on GitHub, or send it back with **Request changes**. Every merge the factory makes, including your approvals, is done by the runner. Either way, the issue moves to Done and the worktree or sandbox is cleaned up. If main moves on and the PR conflicts, the factory tells the thread to merge main and fix it.
 
-**Stop a job.** Remove the `factory` label, or cancel the issue. The runner stops the thread.
+**Stop a job.** Press **Stop** on the task's page. For a Linear issue, remove the `factory` label or cancel the issue. The runner stops the thread.
 
-**When it fails.** A job fails when the agent gives up, or when it stays stuck after one nudge. The reason is posted on the issue, the issue goes back to Todo, and the label changes to `factory-failed`. To retry, press **Retry** on the job's item in the panel's Needs you inbox or in its Slack message, with an optional note for the next attempt, or add `factory` to the issue again. The retry runs on a new branch (`factory/FAC-7-a2`). A failed job's worktree is kept for three days, so you can look at what it did. Spend is measured per attempt and shown on the card; no amount stops a run.
+**When it fails.** A job fails when the agent gives up, or when it stays stuck after one nudge. The reason is posted on the task or issue. A task becomes Failed; an issue goes back to Todo with the label `factory-failed` instead of `factory`. Nothing retries on its own: press **Retry** on the job's item in the panel's Inbox or in its Slack message, with an optional note for the next attempt, or add `factory` to the issue again. The retry runs on a new branch (`factory/TASK-7-a2`). A failed job's worktree is kept for three days, so you can look at what it did. Spend is measured per attempt and shown on the card; no amount stops a run.
 
 ## Settings
 
@@ -313,7 +314,8 @@ It waits for Vercel's production deploy (which runs the migrations), stops the r
 ## Troubleshooting
 
 - **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
-- **An issue isn't picked up.** Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
+- **A task keeps waiting for a runner.** Check **Machines**: the machine it names, or any machine, must be online with fewer jobs than `maxInFlight`.
+- **A Linear issue isn't picked up.** Check that the runner's config has `linearApiKey`. Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
 - **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the owner account steps](docs/operations.md#panel-access-and-deploys).
 - **The board has no live updates.** Check the three Realtime variables in Vercel. Previews never subscribe to live updates; only production does.

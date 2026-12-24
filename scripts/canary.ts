@@ -26,9 +26,7 @@ process.chdir(checkout);
 process.loadEnvFile(".env.local");
 const { db } = await import("../db/client");
 const { jobEvidence, jobs, jobScreenshots } = await import("../db/schema");
-const { loadConfig } = await import("../lib/config");
-const { parseJob, sourceFor } = await import("../lib/sources");
-const { linearFiler } = await import("../lib/sources/linear");
+const { panelSource, parseJob, sourceFor } = await import("../lib/sources");
 const { readRegistry, repoLabel, REPOSITORY_GROUP } = await import("../lib/repositories");
 const { RUNS_ON_GROUP, RUNS_ON_LABELS } = await import("../lib/ticket-overrides");
 const { REVIEW_LABEL } = await import("../lib/merge-decision");
@@ -52,12 +50,11 @@ Then, in this order:
 3. Run \`factory-verify\` at your final commit.
 4. Open the pull request and report \`pr\` with the screenshot attached to your assessment.`;
 
-const config = loadConfig();
 const registry = await readRegistry(db);
 const target = registry.find((r) => r.repo === repo);
 if (!target?.enabled) await finish(false, `${repo} is not an enabled repository`);
 
-const filed = await linearFiler(config.linearApiKey, config.factory.teamKey, config.factory.label)({
+const filed = await panelSource().file!({
   requestId: randomUUID(),
   title: `Canary ${new Date().toISOString().slice(0, 16).replace("T", " ")}: unit converter demo page`,
   description,
@@ -115,7 +112,7 @@ for (const deadline = Date.now() + timeoutMs; ; await new Promise((r) => setTime
   // The review label is all that keeps the PR from merging on an auto repo, so it is read back once the job exists, long before any decision.
   if (job && !labelChecked) {
     const labels = (await sourceFor(job.source).labels(parseJob(job))).map((l) => l.toLowerCase());
-    if (!labels.includes(REVIEW_LABEL)) await finish(false, `${filed.key} has no ${REVIEW_LABEL} label (${labels.join(", ")}); add it in Linear or stop the job before its PR`);
+    if (!labels.includes(REVIEW_LABEL)) await finish(false, `${filed.key} has no ${REVIEW_LABEL} label (${labels.join(", ")}); stop the job on its Board page before its PR`);
     labelChecked = true;
   }
   if (job?.stage === "merged") await finish(false, `${filed.key} merged, which the review label should have prevented; revert ${job.pr_url}`);

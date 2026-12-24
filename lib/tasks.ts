@@ -1,0 +1,57 @@
+import type { RepoSettingsRow, TaskRow } from "../db/schema";
+import { labelMatches } from "./repo-name";
+
+// A task is work written on the Board (lib/sources/board.ts). It is only the request: once a runner
+// claims it, a jobs row holds the run. Pure, so the panel, the actions and the source share the rules.
+//
+//   backlog      written down; no runner touches it
+//   ready        someone asked for an attempt; only New job, Start and Retry put a task here
+//   in_progress  a runner announced the claim
+//   in_review    its pull request is open
+//   done         the pull request merged
+//   failed       the attempt failed; Retry makes it ready again
+//   canceled     taken off the Board, or its run was stopped
+
+export const TASK_STATUSES = ["backlog", "ready", "in_progress", "in_review", "done", "failed", "canceled"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_LABELS: Record<TaskStatus, string> = {
+  backlog: "Backlog",
+  ready: "Waiting for a runner",
+  in_progress: "In progress",
+  in_review: "In review",
+  done: "Done",
+  failed: "Failed",
+  canceled: "Canceled",
+};
+
+/** Not a Linear team's key and not GH, so a task's key is never another source's. */
+const PREFIX = "TASK";
+export const taskKey = (number: number) => `${PREFIX}-${number}`;
+
+export function taskNumber(key: string): number | undefined {
+  const digits = /^TASK-([1-9]\d{0,8})$/.exec(key)?.[1];
+  return digits ? Number(digits) : undefined;
+}
+
+export const taskPath = (key: string) => `/tasks/${key}`;
+
+/** No runner has started an attempt that is still going, so the task may still be changed. */
+export const EDITABLE: readonly TaskStatus[] = ["backlog", "ready", "failed", "canceled"];
+
+const IMAGE_PATH = "/api/tasks/images/";
+export const taskImagePath = (id: string) => `${IMAGE_PATH}${id}`;
+/** An image stored with a task, as its markdown embeds it: the alt text, the path and the image's id. */
+export const taskImages = () => /!\[([^\]]*)\]\((\/api\/tasks\/images\/([0-9a-f-]{36}))\)/g;
+
+/** The Board's first column: tasks waiting to start. `working` holds the keys of the jobs that haven't failed; those show as their job's card. */
+export const unclaimedTasks = <T extends Pick<TaskRow, "number" | "status">>(tasks: readonly T[], working: ReadonlySet<string>) =>
+  tasks.filter((t) => (t.status === "backlog" || t.status === "ready") && !working.has(taskKey(t.number)));
+
+/** The registered repo a task asks for, else the default one, as the claim routes it (routeRepo in ./repositories). */
+export function taskRepo(task: Pick<TaskRow, "overrides">, registry: readonly Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">[]) {
+  const asked = task.overrides.repository;
+  const matches = asked.length === 1 ? labelMatches(registry, asked[0]!) : [];
+  if (matches.length === 1 && matches[0]!.enabled) return matches[0]!.repo;
+  return registry.find((r) => r.is_default)?.repo;
+}

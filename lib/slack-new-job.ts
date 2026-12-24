@@ -130,7 +130,7 @@ export function renderNewJobModal(prefill: Prefill, options: ModalOptions, meta:
     blocks: [
       {
         type: "section",
-        text: { type: "mrkdwn", text: "Files an issue with the factory label. Questions and answers then happen on that issue." },
+        text: { type: "mrkdwn", text: "Starts a new task on the Board. Questions the agent asks come to the inbox." },
       },
       {
         type: "input",
@@ -251,8 +251,8 @@ export function newJobInput(viewId: string, values: z.infer<typeof stateSchema>)
   };
 }
 
-/** Which input a schema issue belongs under. */
-const BLOCK_OF: Record<keyof NewJob, string> = {
+/** Which input a schema issue belongs under; the modal doesn't ask for the rest. */
+const BLOCK_OF: Partial<Record<keyof NewJob, string>> = {
   title: NEW_JOB_BLOCKS.title,
   description: NEW_JOB_BLOCKS.description,
   requestId: NEW_JOB_BLOCKS.title,

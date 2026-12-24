@@ -17,7 +17,17 @@ const linear = {
   }),
 };
 
-const SHIPPED = { linear } satisfies Record<string, SourceShape>;
+const board = {
+  label: "Board",
+  writeback: z.object({ kind: z.literal("board"), taskId: z.string().min(1) }),
+  sourceState: z.object({
+    /** Whether this attempt's claim was written on the task; each claim resets it. */
+    announced: z.boolean(),
+    overrides: z.object({ harness: z.array(z.string()), runsOn: z.array(z.string()), repository: z.array(z.string()) }),
+  }),
+};
+
+const SHIPPED = { board, linear } satisfies Record<string, SourceShape>;
 
 /** The sources the factory ships. Regressions register a fake one beside them (registerSource in ./index). */
 export type JobSource = keyof typeof SHIPPED;
@@ -41,4 +51,8 @@ export function parseJobId(value: string): { id: JobId; source: JobSource; exter
   return { id: value as JobId, source, externalId: value.slice(colon + 1) };
 }
 
-export const sourceLink = (job: { source: JobSource; url: string }) => ({ label: SOURCE_SHAPES[job.source].label, href: job.url });
+/** A Board task's page is the panel's own, so its link stays on whatever domain the panel is open at. */
+export const sourceLink = (job: { source: JobSource; url: string }) => ({
+  label: SOURCE_SHAPES[job.source].label,
+  href: job.source === "board" ? new URL(job.url).pathname : job.url,
+});

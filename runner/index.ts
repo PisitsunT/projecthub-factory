@@ -16,7 +16,7 @@ const { db } = await import("../db/client");
 const { intents, jobs } = await import("../db/schema");
 const ops = await import("./ops");
 const { createBeat, inventoryCollectors, systemCollectors, thisMachine } = await import("./heartbeat");
-const { closeBroadcast, deliveryFor, expirePairings, INTENT_ATTEMPTS, leaseIntent, loggable, receiptIntent, recordReceipt } = await import("./intents");
+const { closeBroadcast, deliveryFor, expirePairings, INTENT_ATTEMPTS, leaseIntent, loggable, pinnedTo, receiptIntent, recordReceipt } = await import("./intents");
 const { launchQueued } = await import("./launch");
 const { openT3, tickSandboxes } = await import("./lifecycle");
 const { recheckScheduler } = await import("./recheck");
@@ -130,14 +130,14 @@ const recheck = recheckScheduler({
 });
 
 const inProgress = new Set<string>();
-type OpenIntent = { intent: IntentRow; owner: string | null };
+type OpenIntent = { intent: IntentRow; owner: string | null; target: string | null };
 
 function takeIntents(rows: readonly OpenIntent[]) {
-  for (const { intent, owner } of rows) {
+  for (const { intent, owner, target } of rows) {
     if (intent.handled_at || inProgress.has(intent.id)) continue;
     // Every later snapshot repeats the open intents; a failed one waits for its retry time.
     if (intent.retry_at && intent.retry_at.getTime() > Date.now()) continue;
-    const delivery = deliveryFor(intent.kind, owner, machine.id, slackFromEnv() !== null);
+    const delivery = deliveryFor(intent.kind, owner, machine.id, slackFromEnv() !== null, pinnedTo(intent, target));
     if (delivery === "skip") continue;
     // The lease decides; this only spares a queue step while a lease is live.
     if (delivery === "lease" && intent.lease_until && intent.lease_until.getTime() > Date.now()) continue;
@@ -186,7 +186,7 @@ async function runBroadcast(intent: IntentRow) {
 
 async function openIntents(): Promise<OpenIntent[]> {
   return db
-    .select({ intent: intents, owner: jobs.machine_id })
+    .select({ intent: intents, owner: jobs.machine_id, target: jobs.target_machine_id })
     .from(intents)
     .leftJoin(jobs, eq(jobs.id, intents.job_id))
     .where(isNull(intents.handled_at))

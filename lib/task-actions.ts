@@ -1,0 +1,121 @@
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { randomUUID } from "node:crypto";
+import type * as schema from "@/db/schema";
+import { intents, jobs, tasks, type TaskRow } from "@/db/schema";
+import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { jobLabels, jobPeople, type NewJobDeps } from "@/lib/new-job";
+import { taskEditSchema } from "@/lib/new-job-schema";
+import { jobId } from "@/lib/sources/shapes";
+import { checkMachine, claimIntent } from "@/lib/task-claims";
+import { EDITABLE, taskKey, type TaskStatus } from "@/lib/tasks";
+import { overridesOf } from "@/lib/ticket-overrides";
+
+// What the owner does to a Board task besides filing it: start, move back, change, cancel or stop.
+// Each checks the owner and moves the task only from a status that allows it, so a click on a stale
+// page changes nothing. A task with a job is also stopped through the runner, by the same stop
+// intent a source's webhook records.
+
+export type TaskDeps = {
+  db: NodePgDatabase<typeof schema>;
+  user: () => Promise<SessionUser | null | undefined>;
+  newJob: Pick<NewJobDeps, "harnesses" | "registry">;
+};
+
+export type TaskOutcome = { ok: true; message: string } | { ok: false; message: string };
+
+const refuse = (message: string) => ({ ok: false, message }) as const;
+const OWNER_ONLY = "Only the factory owner can change tasks.";
+const STALE = "The task changed since this page loaded. Reload and try again.";
+
+type Tx = Parameters<Parameters<TaskDeps["db"]["transaction"]>[0]>[0];
+
+async function move(tx: Tx, id: string, from: readonly TaskStatus[], to: TaskStatus): Promise<TaskRow | undefined> {
+  const [moved] = await tx
+    .update(tasks)
+    .set({ status: to, updated_at: sql`now()` })
+    .where(and(eq(tasks.id, id), inArray(tasks.status, [...from])))
+    .returning();
+  return moved;
+}
+
+/** Claim intents nobody took yet, such as those of a pinned machine that is off, are done once the task is no longer theirs. */
+const closeClaims = (tx: Tx, id: string) =>
+  tx
+    .update(intents)
+    .set({ handled_at: new Date(), result: "the task changed" })
+    .where(and(eq(intents.kind, "claim"), eq(intents.job_id, jobId("board", id)), isNull(intents.handled_at)));
+
+/** The backlog task a runner should work now. A failed one starts again with Retry in the inbox. */
+export async function startTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
+  if (!isOwner(await deps.user())) return refuse(OWNER_ONLY);
+  return deps.db.transaction(async (tx) => {
+    const task = await move(tx, id, ["backlog"], "ready");
+    if (!task) return refuse(STALE);
+    await tx.insert(intents).values(claimIntent(task));
+    return { ok: true, message: `${taskKey(task.number)} is waiting for a runner.` };
+  });
+}
+
+/** Takes back a task no runner started, or one that failed or was canceled, so Start can run it again. One claimed at the same moment is stopped by the runner's next look at the Board. */
+export async function backlogTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
+  if (!isOwner(await deps.user())) return refuse(OWNER_ONLY);
+  return deps.db.transaction(async (tx) => {
+    const task = await move(tx, id, ["ready", "failed", "canceled"], "backlog");
+    if (!task) return refuse(STALE);
+    await closeClaims(tx, id);
+    return { ok: true, message: `${taskKey(task.number)} is back in the backlog.` };
+  });
+}
+
+/** Cancels the task; a job that is still going is stopped, and its pull request stays open. */
+export async function cancelTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
+  const user = await deps.user();
+  if (!isOwner(user)) return refuse(OWNER_ONLY);
+  return deps.db.transaction(async (tx) => {
+    const task = await move(tx, id, ["backlog", "ready", "in_progress", "in_review", "failed"], "canceled");
+    if (!task) return refuse(STALE);
+    await closeClaims(tx, id);
+    const [job] = await tx.select({ id: jobs.id, stage: jobs.stage }).from(jobs).where(eq(jobs.id, jobId("board", id)));
+    const key = taskKey(task.number);
+    if (!job || job.stage === "failed" || job.stage === "merged") return { ok: true, message: `${key} is canceled.` };
+    await tx.insert(intents).values({ id: `panel:stop:${id}:${randomUUID()}`, kind: "stop", job_id: job.id, detail: `stopped on the Board by ${user!.email}`, created_at: new Date() });
+    return { ok: true, message: `${key} is canceled and its run is stopping.` };
+  });
+}
+
+/** Changes what the next attempt works from. A task with a run still going can't change under it. */
+export async function editTask(deps: TaskDeps, id: string, input: unknown): Promise<TaskOutcome> {
+  if (!isOwner(await deps.user())) return refuse(OWNER_ONLY);
+  const parsed = taskEditSchema.safeParse(input);
+  if (!parsed.success) return refuse(parsed.error.issues[0]?.message ?? "The task is not valid.");
+  const labels = await jobLabels(deps.newJob, parsed.data);
+  if (!labels.ok) return refuse(labels.message);
+  const people = jobPeople(parsed.data);
+  if (!people.ok) return refuse(people.message);
+  const target = parsed.data.machineId ?? null;
+  try {
+    await checkMachine(deps.db, target);
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error));
+  }
+  return deps.db.transaction(async (tx) => {
+    // The claim's lock, so a runner either claims the task as it was or as it is now.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
+    const [running] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, jobId("board", id)), ne(jobs.stage, "failed")));
+    if (running) return refuse("A runner is working on this task. Stop it first.");
+    const [task] = await tx
+      .update(tasks)
+      .set({ title: parsed.data.title, description: parsed.data.description, overrides: overridesOf(labels.labels), assignee: parsed.data.assignee ?? null, machine_id: target, updated_at: sql`now()` })
+      .where(and(eq(tasks.id, id), inArray(tasks.status, [...EDITABLE])))
+      .returning();
+    if (!task) return refuse(STALE);
+    // A retry goes to the machine the job names.
+    await tx.update(jobs).set({ target_machine_id: target }).where(and(eq(jobs.id, jobId("board", id)), or(isNull(jobs.machine_id), eq(jobs.stage, "failed"))));
+    if (task.status === "ready") {
+      await closeClaims(tx, id);
+      await tx.insert(intents).values(claimIntent(task));
+    }
+    return { ok: true, message: `Saved ${taskKey(task.number)}.` };
+  });
+}

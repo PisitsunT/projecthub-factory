@@ -1,10 +1,11 @@
-import type { AgentRow, MachineRow, RunRow } from "@/db/schema";
+import type { AgentRow, MachineRow, RunRow, TaskRow } from "@/db/schema";
 import { cn } from "@/lib/utils";
 import { STAGES } from "@/lib/events";
 import { t3ThreadLink } from "@/lib/machine";
 import { t3EnvironmentId, type BoardCard } from "./cards";
 import { StageCard } from "./run-card";
 import { STAGE_META } from "./stages";
+import { TaskCard } from "./task-card";
 
 /** A local thread whose stop couldn't be confirmed opens in its machine's T3; a sandbox's has no direct link. */
 function stopT3Href(card: BoardCard, machines: ReadonlyMap<string, MachineRow>) {
@@ -14,12 +15,18 @@ function stopT3Href(card: BoardCard, machines: ReadonlyMap<string, MachineRow>) 
 
 export function Board({
   cards,
+  tasks,
+  assignees,
   agentsBySession,
   selected,
   machines,
   repoLabels,
 }: {
   cards: readonly BoardCard[];
+  /** The Board's tasks no runner is working on, for the first column. */
+  tasks: readonly TaskRow[];
+  /** Who each task's job is assigned to, by job key. */
+  assignees: ReadonlyMap<string, string>;
   agentsBySession: Map<string, AgentRow[]>;
   selected: string | undefined;
   machines: ReadonlyMap<string, MachineRow>;
@@ -34,6 +41,19 @@ export function Board({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 divide-x overflow-x-auto overflow-y-hidden">
+      <section aria-label="Backlog" className="flex h-full w-80 shrink-0 flex-col">
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
+          <span className="size-2 rounded-full bg-faint" />
+          Backlog
+          <span className="text-xs text-muted-foreground tabular-nums">{tasks.length}</span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain p-2">
+          {tasks.length === 0 && <p className="px-1 text-xs text-faint">None</p>}
+          {tasks.map((task) => (
+            <TaskCard key={task.id} task={task} machines={machines} />
+          ))}
+        </div>
+      </section>
       {columns.map((stage) => {
         const items = cards.filter((c) => c.stage === stage);
         return (
@@ -58,6 +78,7 @@ export function Board({
                   agents={agentsOf(card.runs)}
                   selected={card.runs.some((r) => r.session_id === selected)}
                   repoLabel={card.repo ? repoLabels?.get(card.repo) : undefined}
+                  assignee={card.jobKey ? assignees.get(card.jobKey) : undefined}
                   t3Href={stopT3Href(card, machines)}
                 />
               ))}

@@ -5,11 +5,16 @@ import { CONFIG_PATH, loadConfig } from "../lib/config";
 process.loadEnvFile(".env.local");
 const base = process.env.NEON_FUNCTION_INGEST_BASE_URL!.replace(/\/$/, "");
 const config = loadConfig();
+const apiKey = config.linearApiKey;
+if (!apiKey) {
+  console.log(`${CONFIG_PATH} has no linearApiKey, so Linear is off and needs no webhook.`);
+  process.exit(0);
+}
 
 async function linear<T>(query: string, variables: object, schema: z.ZodType<T>) {
   const res = await fetch("https://api.linear.app/graphql", {
     method: "POST",
-    headers: { authorization: config.linearApiKey, "content-type": "application/json" },
+    headers: { authorization: apiKey!, "content-type": "application/json" },
     body: JSON.stringify({ query, variables }),
   });
   const json = (await res.json()) as { data?: unknown; errors?: unknown };
