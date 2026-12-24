@@ -53,7 +53,7 @@ async function prFacts(prUrl: string, repo: RepoName, headSha: string, baseRef: 
     github.checkState(repo, headSha, { baseRef, seenAt, graceMs: config.factory.noCiGraceMinutes * 60_000 }),
     github.bugbotFindings(prUrl),
   ]);
-  return { headSha, mergeable, files, checks: state.checks, bugbot: { review: state.bugbot, findings } };
+  return { headSha, mergeable, files, checks: state.checks, ciWaitUntil: state.ciWaitUntil, bugbot: { review: state.bugbot, findings } };
 }
 
 type Evaluated =

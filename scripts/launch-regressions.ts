@@ -342,6 +342,15 @@ try {
   assert.equal(maybeStarted(missing), false, "a binary that never ran is a clear failure");
   const timedOut = await runWithInput("sleep", ["5"], "x", 200).catch((error: unknown) => error);
   assert.equal(maybeStarted(timedOut), true, "a timeout is maybe started");
+  const refused = await runWithInput("sh", ["-c", "cat >/dev/null; echo 'No T3 Code project matches x.' >&2; exit 1"], "x", 5_000).catch((error: unknown) => error);
+  const [unlaunched] = await launchEntries([entry("R")], {
+    claim: async () => true,
+    start: async () => { throw refused; },
+    bind: async () => undefined,
+    release: async () => undefined,
+    now: Date.now,
+  });
+  assert.match(String(unlaunched!.error), /^No T3 Code project matches x\. \(Command failed: /, "a refused start says why, not only which command");
   assert.equal(parseThreadId('{"threadId":"mcp:1"}'), "mcp:1");
   assert.throws(() => parseThreadId("not json"), MaybeStartedError, "unparsable output rejects as maybe-started");
   const unparsed = await launchEntries([entry("D")], {

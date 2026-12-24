@@ -208,7 +208,7 @@ This writes three things into the repo. They hold no path of your machine, so th
 
 The hooks and the server run two small files in `~/.config/projecthub-factory/bin`, which `install-target` and `install-runner` write on each machine and which load that machine's live checkout. A repo wired by an earlier version names one machine's checkout; run `install-target` on it again and commit the result.
 
-It merges with any settings the repo already has, adds `.claude/**` to the ESLint ignores when it can, and adds the repo to `factory.repos` in your config. Running it again changes nothing.
+It merges with any settings the repo already has, adds `.claude/**` to the ESLint ignores when it can, adds the repo to `factory.repos` in your config, and adds it to T3's projects, without which T3 starts no thread in it. Running it again changes nothing.
 
 Commit those files and push them to `main`. Every thread starts from a fresh worktree of `origin/main`, so a thread can only see the hooks once they're on `main`.
 
@@ -268,7 +268,7 @@ The optional `factory` object in `~/.config/projecthub-factory/config.json` over
 
 - `teamKey` (`FAC`) and `label` (`factory`): the Linear team and label to work on.
 - `maxInFlight` (4): how many jobs this Mac runs at once.
-- `provider` (`claudeAgent`) and `model` (`claude-opus-5-5`): what new threads run on.
+- `provider` (`claudeAgent`) and `model` (`claude-opus-5-6`): what new threads run on.
 - `stuckAfterMinutes` (30) and `failAfterNudgeMinutes` (30): when a quiet job gets nudged, and when it fails after the nudge.
 - `cleanupGraceDays` (3): how long a failed job's worktree is kept.
 

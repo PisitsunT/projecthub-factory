@@ -3,6 +3,14 @@ import { execFile } from "node:child_process";
 /** A failed run, shaped like promisified execFile's error; a run whose stdin broke also carries `stdinError`. */
 export type ExecError = Error & { killed?: boolean; code?: string | number; stdout?: string; stderr?: string; stdinError?: Error };
 
+/** Why a run failed, on one line: what the command wrote to stderr, then the error's own first line, which only names the command. */
+export function failureReason(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const first = error.message.split("\n")[0]!;
+  const said = (error as ExecError).stderr?.replace(/\s+/g, " ").trim().slice(-300);
+  return said ? `${said} (${first})` : first;
+}
+
 /** `env` is added to this process's environment; secrets go there, never into argv, which error messages quote. */
 export type ExecOptions = { input?: string; cwd?: string; timeoutMs?: number; maxBuffer?: number; env?: Record<string, string> };
 
