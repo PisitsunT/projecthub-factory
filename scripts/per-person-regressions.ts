@@ -5,8 +5,9 @@ import { eq, inArray, like, or, sql } from "drizzle-orm";
 import type { RepoSettingsRow } from "../db/schema";
 import type { SessionUser } from "../lib/auth/owner";
 
-// Two members side by side: each sees and changes only the work they filed or have, nobody sees
-// another's machine, their jobs run on their own, and what they set applies to their jobs alone.
+// Two members side by side: each sees and changes only the work they filed or have and the tasks from
+// GitHub issues, nobody sees another's machine, their jobs run on their own, and what they set
+// applies to their jobs alone.
 
 const OWNER = "owner@example.com";
 process.env.FACTORY_OWNER_EMAILS = OWNER;
@@ -138,11 +139,12 @@ try {
     await db.insert(agents).values({ tool_use_id: `per-person-agent-${name}-${stamp}`, session_id: `per-person-${name}-${stamp}`, started_at: new Date() });
     return { key, id: jobId("linear", `per-person-${name}-${stamp}`), run: `per-person-${name}-${stamp}` };
   };
-  const J = { ann: await mk("ann", ANN), ben: await mk("ben", BEN), nobody: await mk("nobody", null), filed: await mk("filed", BEN, { created_by: ANN }) };
+  const J = { ann: await mk("ann", ANN), ben: await mk("ben", BEN), nobody: await mk("nobody", null), filed: await mk("filed", BEN, { created_by: ANN }), github: await mk("github", null, { created_by: "github:reporter" }) };
   // The run and its agent take created_by from the job like a real one's.
   assert.equal((await runOf(J.filed.run)).created_by, ANN);
-  const T = { ann: await file(ann, { backlog: true }), ben: await file(ben, { backlog: true }), nobody: await file(owner, { backlog: true }), filed: await file(ann, { backlog: true, assignee: BEN }) };
+  const T = { ann: await file(ann, { backlog: true }), ben: await file(ben, { backlog: true }), nobody: await file(owner, { backlog: true }), filed: await file(ann, { backlog: true, assignee: BEN }), github: await file(owner, { backlog: true }) };
   await db.update(tasks).set({ assignee: null }).where(eq(tasks.id, T.nobody.id));
+  await db.update(tasks).set({ assignee: null, created_by: "github:reporter" }).where(eq(tasks.id, T.github.id));
   assert.deepEqual([(await taskOf(T.filed.id)).assignee, (await taskOf(T.filed.id)).created_by], [BEN, ANN], "a member can file a task for someone else");
   for (const [id, person, shared] of [[M.ann, ANN, false], [M.ben, BEN, false], [M.shared, null, true], [M.free, null, false]] as const) {
     await db.insert(machines).values({ id, name: id, last_seen_at: new Date(), heartbeat: {}, person, shared });
@@ -150,8 +152,8 @@ try {
 
   const { assertMachineScope, assertScope } = await import("../lib/auth/server");
   const names = Object.keys(J) as (keyof typeof J)[];
-  // Filed by Ann and assigned to Ben, it is in both of their lists.
-  const sees: Record<string, (typeof names)[number][]> = { [ANN]: ["ann", "filed"], [BEN]: ["ben", "filed"], [VIEWER]: [], [OWNER]: names };
+  // Filed by Ann and assigned to Ben, it is in both of their lists. One from a GitHub issue is in everyone's.
+  const sees: Record<string, (typeof names)[number][]> = { [ANN]: ["ann", "filed", "github"], [BEN]: ["ben", "filed", "github"], [VIEWER]: ["github"], [OWNER]: names };
   // Nobody, the owner included, sees another person's machine; only the owner sees the new one.
   const seesMachines: Record<string, (keyof typeof M)[]> = { [ANN]: ["ann", "shared"], [BEN]: ["ben", "shared"], [VIEWER]: ["shared"], [OWNER]: ["shared", "free"] };
   const pick = (rows: { v: string | null }[], of: Record<string, string>) => names.filter((n) => rows.some((r) => r.v === of[n]));
@@ -272,20 +274,40 @@ try {
     assert.ok(filer.ok && filer.intentId, JSON.stringify(filer));
     assert.equal((await inbox.intentOutcome(deps(ben) as never, filer.intentId)).status, "pending");
 
-    // Anyone who works gives a task to anyone who works. Its filer goes on seeing it, others only while they have it.
+    // Whoever filed a task gives it to anyone who works, takes it back or leaves it to nobody. Who only has it can't.
     const b = deps(ben) as never;
     const o = deps(owner) as never;
     assert.equal((await createJob(newJob(ann) as never, { ...draft, requestId: randomUUID(), assignee: VIEWER })).ok, false, "not to a viewer");
     assert.ok((await editTask(b, T.filed.id, draft)).ok);
-    assert.equal((await taskOf(T.filed.id)).assignee, BEN, "leaving it to nobody would hide it from Ben, so it stays Ben's");
+    assert.equal((await taskOf(T.filed.id)).assignee, BEN, "what Ben saves leaves it Ben's");
+    for (const other of [ANN, OWNER]) assert.match((await editTask(b, T.filed.id, { ...draft, assignee: other })).message, /Only whoever filed/, `nor does Ben give it to ${other}`);
+    assert.ok((await editTask(b, T.filed.id, { ...draft, assignee: BEN })).ok);
+    assert.ok((await editTask(d, T.filed.id, { ...draft, assignee: ANN })).ok);
+    assert.equal((await taskOf(T.filed.id)).assignee, ANN, "its filer takes it back");
     assert.ok((await editTask(d, T.filed.id, draft)).ok);
     assert.equal((await taskOf(T.filed.id)).assignee, null, "its filer may leave it to nobody");
     assert.equal((await editTask(b, T.filed.id, draft)).ok, false, "and it is gone from Ben");
     assert.ok((await editTask(d, T.filed.id, { ...draft, assignee: BEN })).ok, "but not from Ann");
     const given = await file(owner, { backlog: true, assignee: ANN });
-    assert.ok((await editTask(d, given.id, { ...draft, assignee: BEN })).ok, "someone who has a task hands it on");
+    assert.equal((await editTask(d, given.id, { ...draft, assignee: BEN })).ok, false, "someone who has a task doesn't hand it on");
+    assert.equal((await taskOf(given.id)).assignee, ANN);
+    assert.ok((await editTask(o, given.id, { ...draft, assignee: BEN })).ok);
     assert.equal((await startTask(d, given.id)).ok, false, "and no longer sees one they didn't file");
-    assert.ok((await editTask(o, given.id, { ...draft, assignee: ANN })).ok, "an owner moves any task");
+    assert.ok((await editTask(o, T.filed.id, { ...draft, assignee: ANN })).ok, "a factory owner moves any task");
+    assert.ok((await editTask(o, T.filed.id, { ...draft, assignee: BEN })).ok);
+
+    // One from a GitHub issue is everyone's: any member assigns it, takes it back and starts it.
+    const hub = async () => (await taskOf(T.github.id)).assignee;
+    for (const [what, as, assignee] of [["gives it to Ben", d, BEN], ["takes it from him", d, ANN], ["takes it from her", b, BEN], ["leaves it to nobody", d, undefined]] as const) {
+      assert.ok((await editTask(as, T.github.id, { ...draft, assignee })).ok, what);
+      assert.equal(await hub(), assignee ?? null, what);
+    }
+    const v = deps(viewer) as never;
+    for (const refused of [await startTask(v, T.github.id), await editTask(v, T.github.id, draft), await cancelTask(v, T.github.id)]) assert.equal(refused.ok, false, "a viewer only looks");
+    assert.ok((await startTask(b, T.github.id)).ok);
+    assert.equal(await hub(), BEN, "whoever starts it has it");
+    assert.ok((await backlogTask(d, T.github.id)).ok, "and anyone takes it back to the backlog");
+    assert.ok((await inbox.approveMerge(d, J.github.id as never, randomUUID(), "h")).ok, "and approves its merge");
     assert.ok((await editTask(d, T.ann.id, { ...draft, assignee: ANN })).ok);
     assert.ok((await startTask(deps(owner) as never, T.nobody.id)).ok);
     assert.equal((await taskOf(T.nobody.id)).assignee, OWNER, "a task nobody has goes to whoever starts it");
@@ -304,7 +326,8 @@ try {
       [M.ann, LONE, null, false],
       [M.ann, ANN, M.free, false],
       [M.ann, ANN, M.ann, true],
-      [M.ann, BEN, M.ann, false],
+      [M.ann, BEN, M.ann, true],
+      [M.ben, BEN, M.ann, false],
       [M.shared, ANN, null, false],
       [M.shared, LONE, null, true],
       [M.shared, null, null, true],
@@ -336,11 +359,10 @@ try {
     assert.equal(await machineFor(db, ANN), M.ann);
     assert.equal(await machineFor(db, LONE), M.shared);
     assert.equal(await machineFor(db, null), null);
-    await checkMachine(db, M.ann, ANN);
-    await checkMachine(db, M.free, ANN);
-    await checkMachine(db, M.shared, ANN);
-    await assert.rejects(checkMachine(db, M.ben, ANN), /can run this task/);
-    await assert.rejects(checkMachine(db, "per-nope", ANN), /can run this task/);
+    for (const id of [M.ann, M.free, M.shared]) assert.equal(await checkMachine(db, id, [ANN]), id);
+    assert.equal(await checkMachine(db, M.ben), M.ben);
+    assert.equal(await checkMachine(db, M.ben, [ANN, null]), null, "someone else's isn't kept");
+    await assert.rejects(checkMachine(db, "per-nope"), /can run this task/);
 
     // The claim and the launch keep to it.
     assert.ok((await startTask(deps(ann) as never, T.ann.id)).ok);
@@ -430,6 +452,110 @@ try {
     // A heartbeat never touches whose it is.
     await db.insert(machines).values({ id: M.ann, name: "renamed", last_seen_at: new Date(), heartbeat: {} }).onConflictDoUpdate({ target: machines.id, set: { name: "renamed" } });
     assert.equal(await personOf(M.ann), ANN);
+  }
+
+  // --- more than one machine each, and picking which runs a task
+  {
+    const SECOND = `per-ann-second-${stamp}`;
+    await db.insert(machines).values({ id: SECOND, name: SECOND, last_seen_at: new Date(), heartbeat: {} });
+    assert.ok((await claimMachine({ db, user: async () => ann }, SECOND)).ok, "a second machine is hers beside the first");
+    signInAs(ANN);
+    const seen = await live.machinesQuery(await assertMachineScope());
+    assert.deepEqual([M.ann, SECOND, M.shared].map((id) => seen.some((m) => m.id === id)), [true, true, true]);
+    const may = async (machine: string, target: string | null) =>
+      (await db.execute<{ ok: boolean }>(sql`select ${mayRun(machine, sql`${ANN}::text`, sql`${target}::text`)} as ok`)).rows[0]!.ok;
+    assert.deepEqual([await may(M.ann, null), await may(SECOND, null), await may(M.shared, null)], [true, true, false], "either of hers takes a task that names none");
+    assert.deepEqual([await may(M.ann, SECOND), await may(SECOND, SECOND), await may(M.shared, M.shared)], [false, true, true], "one that names a machine goes there alone");
+
+    const wakes = async (id: string) => (await db.select().from(intents).where(eq(intents.job_id, jobId("board", id))).orderBy(sql`${intents.created_at} desc`).limit(1))[0]?.detail;
+    const d = deps(ann) as never;
+    const t = await file(ann, { backlog: true, machineId: M.ann });
+    for (const pick of [M.ann, SECOND, M.shared]) {
+      assert.ok((await startTask(d, t.id, pick)).ok, pick);
+      assert.deepEqual([(await taskOf(t.id)).machine_id, await wakes(t.id)], [pick, pick], "Start pins it and wakes that machine");
+      assert.ok((await backlogTask(d, t.id)).ok);
+    }
+    assert.ok((await startTask(d, t.id)).ok);
+    assert.equal((await taskOf(t.id)).machine_id, M.shared, "Start alone keeps the machine it names");
+    assert.ok((await backlogTask(d, t.id)).ok);
+    for (const bad of [M.ben, M.free, "per-nope", "", 7]) {
+      const refused = await startTask(d, t.id, bad);
+      assert.equal(refused.ok, false, `picking ${bad}`);
+      assert.deepEqual([(await taskOf(t.id)).machine_id, (await taskOf(t.id)).status], [M.shared, "backlog"], "and nothing changed");
+    }
+    assert.ok((await startTask(d, t.id, null)).ok);
+    assert.equal((await taskOf(t.id)).machine_id, null, "any of hers");
+
+    const draft = { title: "A task", description: "Do it", kind: "chore", doneWhen: "" };
+    const create = (user: SessionUser, extra: object) => {
+      const requestId = randomUUID();
+      made.push(requestId);
+      return createJob(newJob(user) as never, { ...draft, backlog: true, requestId, ...extra });
+    };
+    for (const [user, extra, ok] of [
+      [ann, { machineId: SECOND }, true],
+      [ann, { machineId: M.shared }, true],
+      [ann, { machineId: M.ben }, false],
+      [ann, { machineId: M.free }, false],
+      [ann, { machineId: M.shared, assignee: BEN }, true],
+      [ann, { machineId: SECOND, assignee: BEN }, true],
+      [ann, { machineId: M.ben, assignee: BEN }, false],
+      [owner, { machineId: M.ben, assignee: BEN }, false],
+      [owner, { machineId: M.free }, false],
+    ] as const) assert.equal((await create(user, extra)).ok, ok, `${user.email} files ${JSON.stringify(extra)}`);
+
+    // A machine a task already names isn't a new pick, though the viewer may not see it.
+    const bens = await file(owner, { backlog: true, assignee: BEN });
+    await db.update(tasks).set({ machine_id: M.ben }).where(eq(tasks.id, bens.id));
+    const o = deps(owner) as never;
+    assert.ok((await editTask(o, bens.id, { ...draft, assignee: BEN, machineId: M.ben })).ok);
+    assert.equal((await editTask(o, t.id, { ...draft, assignee: BEN, machineId: M.ben })).ok, false);
+    assert.ok((await startTask(o, bens.id)).ok);
+    assert.equal((await taskOf(bens.id)).machine_id, M.ben, "Start by someone else keeps the assignee's own");
+    for (const assignee of [ANN, undefined]) {
+      await db.update(tasks).set({ assignee: BEN, machine_id: M.ben }).where(eq(tasks.id, bens.id));
+      const taken = await editTask(o, bens.id, { ...draft, assignee, machineId: M.ben });
+      assert.ok(taken.ok, taken.message);
+      assert.match(taken.message, /someone else's/);
+      assert.deepEqual([(await taskOf(bens.id)).assignee, (await taskOf(bens.id)).machine_id], [assignee ?? null, null], "taken from Ben, it leaves his machine");
+    }
+
+    // Ann gives Ben a task on her own machine. It runs there when she starts it; when Ben does, on his.
+    const lent = await file(ann, { backlog: true, assignee: BEN, machineId: SECOND });
+    const b = deps(ben) as never;
+    assert.ok((await startTask(d, lent.id)).ok);
+    assert.equal(await wakes(lent.id), SECOND);
+    assert.ok((await backlogTask(b, lent.id)).ok);
+    assert.ok((await editTask(b, lent.id, { ...draft, machineId: SECOND })).ok);
+    assert.equal((await taskOf(lent.id)).machine_id, SECOND, "what Ben saves leaves her choice");
+    assert.match((await startTask(b, lent.id)).message, /someone else's/);
+    assert.deepEqual([(await taskOf(lent.id)).machine_id, await wakes(lent.id)], [null, M.ben]);
+    const mayBens = async (machine: string, target: string | null) =>
+      (await db.execute<{ ok: boolean }>(sql`select ${mayRun(machine, sql`${BEN}::text`, sql`${target}::text`)} as ok`)).rows[0]!.ok;
+    assert.deepEqual([await mayBens(SECOND, SECOND), await mayBens(M.ben, SECOND), await mayBens(SECOND, null)], [true, false, false], "only what is pinned to it");
+    for (const [pick, ok] of [[M.ann, false], [SECOND, false], [M.ben, true], [M.shared, true]] as const) {
+      await backlogTask(b, lent.id);
+      assert.equal((await startTask(b, lent.id, pick)).ok, ok, `Ben picks ${pick}`);
+    }
+    await backlogTask(b, lent.id);
+    assert.equal((await startTask(d, lent.id, M.ben)).ok, false, "nor can Ann pick his");
+    assert.ok((await startTask(d, lent.id, SECOND)).ok, "but hers, for a task that is Ben's");
+    assert.equal((await taskOf(lent.id)).assignee, BEN);
+    assert.ok((await releaseMachine({ db, user: async () => ann }, SECOND)).ok);
+    assert.equal((await taskOf(lent.id)).machine_id, null, "releasing it takes the task off it");
+
+    const { machineChoices } = await import("../lib/machine-choices");
+    const row = (id: string, person: string | null, shared = false) => ({ id, name: id, person, shared, last_seen_at: new Date() });
+    const fleet = [row("a1", ANN), row("a2", ANN), row("team", null, true), row("new", null)];
+    const offers = (rows: typeof fleet, assignee: string | null) => {
+      const { any, options } = machineChoices(rows, ANN, assignee);
+      return [any, ...options.map((c) => `${c.id} ${c.whose ?? "-"}`)];
+    };
+    assert.deepEqual(offers(fleet, null), ["Any of my machines", "a1 Yours", "a2 Yours", "team Shared"]);
+    assert.deepEqual(offers(fleet, ANN), offers(fleet, null));
+    assert.deepEqual(offers(fleet, BEN), ["Any machine they can use", "a1 Yours", "a2 Yours", "team Shared"], "hers for Ben's task too");
+    assert.deepEqual(offers(fleet.slice(2), null), ["Any shared machine", "team Shared"]);
+    assert.deepEqual(offers(fleet.slice(3), null), ["Any machine", "new -"], "with none set up, every one");
   }
 
   // --- their own settings

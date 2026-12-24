@@ -20,8 +20,8 @@ export const OWNER_ACCESS: Access = { role: "owner", canMerge: true };
 
 export const ROLE_LABELS: Record<Role, string> = { owner: "Owner", member: "Member", viewer: "Viewer" };
 export const ROLE_HINTS: Record<MemberRole, string> = {
-  member: "Files tasks, runs the ones they filed or were given, and sees no others.",
-  viewer: "Sees only the tasks they filed or had as a member, and changes nothing.",
+  member: "Files tasks, runs the ones they filed, were given or came from GitHub issues, and sees no others.",
+  viewer: "Sees the tasks from GitHub issues and the ones they filed or had as a member, and changes nothing.",
 };
 
 export function allows(access: Access | null | undefined, capability: Capability): boolean {

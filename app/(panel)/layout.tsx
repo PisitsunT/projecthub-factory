@@ -4,7 +4,7 @@ import { AccessProvider } from "@/components/panel/access";
 import { InboxCount } from "@/components/panel/inbox-count";
 import { COLLAPSED_COOKIE, PanelShell } from "@/components/panel/panel-shell";
 import { RealtimeRoot } from "@/components/panel/realtime-root";
-import { assertAccess, assertScope } from "@/lib/auth/server";
+import { assertAccess, assertScope, assertUser } from "@/lib/auth/server";
 import { jobsQuery, load } from "@/lib/live-queries";
 
 async function LiveInboxCount() {
@@ -13,9 +13,9 @@ async function LiveInboxCount() {
 
 export default async function PanelLayout({ children }: LayoutProps<"/">) {
   const collapsed = (await cookies()).get(COLLAPSED_COOKIE)?.value === "false";
-  const access = await assertAccess();
+  const [access, user] = await Promise.all([assertAccess(), assertUser()]);
   return (
-    <AccessProvider access={access}>
+    <AccessProvider access={access} me={user.email}>
       <RealtimeRoot>
         <PanelShell
           defaultCollapsed={collapsed}

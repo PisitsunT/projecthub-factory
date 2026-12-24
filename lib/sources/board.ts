@@ -7,7 +7,7 @@ import { intents, jobs, taskComments, taskImages as images, tasks } from "../../
 import type { Stage } from "../events";
 import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
-import { checkMachine } from "../machine-owner";
+import { checkMachine, checkPick } from "../machine-owner";
 import { claimIntent } from "../task-claims";
 import { issueRef, taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
@@ -204,7 +204,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
     async file(draft, by): Promise<FiledJob> {
       const db = await database();
       const assignee = (draft.assignee ?? by)?.trim().toLowerCase() ?? null;
-      await checkMachine(db, draft.machineId, assignee);
+      await (by ? checkPick(db, draft.machineId, by.trim().toLowerCase()) : checkMachine(db, draft.machineId));
       return db.transaction(async (tx) => {
         const [added] = await tx
           .insert(tasks)
