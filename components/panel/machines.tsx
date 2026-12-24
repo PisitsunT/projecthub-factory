@@ -1,12 +1,11 @@
 "use client";
 
 import { ChevronDownIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
-import { useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 import { claimMachine, releaseMachine, shareMachine } from "@/app/actions/personal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 import type { MachineRow } from "@/db/schema";
 import {
@@ -21,6 +20,7 @@ import {
 import type { MachineOutcome } from "@/lib/machine-owner";
 import { cn } from "@/lib/utils";
 import { useCan } from "./access";
+import { AddMachine } from "./add-machine";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { Time, useNow } from "./time";
@@ -251,36 +251,6 @@ function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
   );
 }
 
-/** Claims a machine by its ID, since a new one isn't on a member's page until it is theirs. */
-function AddMine() {
-  const [id, setId] = useState("");
-  const [pending, startTransition] = useTransition();
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    startTransition(async () => {
-      const outcome = await claimMachine(id).catch((e: unknown): MachineOutcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
-      toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
-      if (outcome.ok) setId("");
-    });
-  };
-  return (
-    <form onSubmit={submit} className="mb-6 flex flex-col gap-2 rounded-lg border p-4">
-      <label htmlFor="machine-id" className="text-sm font-medium">
-        Add a machine of yours
-      </label>
-      <p className="text-xs text-muted-foreground">
-        Install the runner on it, then enter the machine ID the installer printed. It runs your jobs, and nobody else sees it. You can add as many as you use.
-      </p>
-      <div className="flex gap-2">
-        <Input id="machine-id" value={id} onChange={(event) => setId(event.target.value)} placeholder="Machine ID" autoComplete="off" className="max-w-md font-mono" />
-        <Button type="submit" variant="outline" disabled={pending || id.trim() === ""}>
-          Add
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 function MachineSection({ machine, me, now }: { machine: MachineRow; me: string; now: number | null }) {
   const heartbeat = parseHeartbeat(machine.heartbeat);
   const inventory = parseInventory(machine.inventory);
@@ -316,12 +286,9 @@ function MachineSection({ machine, me, now }: { machine: MachineRow; me: string;
   );
 }
 
-export function Machines({ machines, me }: { machines: Feed<MachineRow>; me: string }) {
+export function Machines({ machines, me, repoUrl }: { machines: Feed<MachineRow>; me: string; repoUrl: string }) {
   const { rows, status } = useFeed(machines, "/api/live/machines");
   const mayWork = useCan("work");
-  const admin = useCan("admin");
-  // An owner sees new machines in the list and claims them there.
-  const asksForId = mayWork && !admin;
   const now = useNow(CLOCK_TICK_MS);
   const onlineMachines =
     now === null ? null : rows.filter((m) => isOnline(m.last_seen_at, now)).length;
@@ -341,17 +308,14 @@ export function Machines({ machines, me }: { machines: Feed<MachineRow>; me: str
 
   return (
     <>
-      <PanelHeader title="Machines" />
+      <PanelHeader title="Machines" actions={mayWork && <AddMachine repoUrl={repoUrl} />} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-6xl p-4 md:p-6">
-          {asksForId && <AddMine />}
           {rows.length === 0 ? (
             <Empty className="border">
               <EmptyHeader>
                 <EmptyTitle>No machines yet</EmptyTitle>
-                <EmptyDescription>
-                  {asksForId ? "Your own machines and the shared ones appear here." : "A machine appears here as soon as its runner sends its first heartbeat."}
-                </EmptyDescription>
+                <EmptyDescription>Your own machines and the shared ones appear here.{mayWork && " Add machine shows how to set one up."}</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (

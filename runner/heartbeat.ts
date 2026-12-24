@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { statfs } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -9,7 +9,7 @@ import { db } from "../db/client";
 import { machines } from "../db/schema";
 import { loadConfig } from "../lib/config";
 import { UNKNOWN, type Heartbeat, type Inventory } from "../lib/machine";
-import { isWindows } from "../lib/platform";
+import { isLinux, isWindows } from "../lib/platform";
 import { sandboxReadiness } from "../lib/sandbox";
 import { connectStatus, readHarnesses, readProjects, readT3Runtime } from "../lib/t3-state";
 import { baseImageBuild } from "./base-image";
@@ -20,12 +20,26 @@ const RUNNER_DIR = join(import.meta.dirname, "..");
 const text = async (cmd: string, args: string[], cwd?: string) =>
   (await run(cmd, args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 })).stdout;
 
-export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "registry" | "hostname" };
+export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "registry" | "machine-id" | "hostname" };
 
-/** Falls back to the host name when the hardware or Windows id can't be read, so the runner starts instead of crash-looping. */
-export async function identify(override?: string): Promise<Machine> {
+/**
+ * A Linux machine's id from the text of /etc/machine-id. systemd asks that the file's own value stay
+ * on the machine, so this is a hash of it, written like the other systems' ids.
+ */
+export function linuxMachineId(text: string) {
+  const id = text.trim();
+  if (!/^[0-9a-f]{32}$/.test(id)) return undefined;
+  return createHash("sha256").update(`projecthub-factory:${id}`).digest("hex").slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
+/** Falls back to the host name when the system's id can't be read, so the runner starts instead of crash-looping. */
+export async function identify(override?: string, machineIdPath = "/etc/machine-id"): Promise<Machine> {
   const name = (await text("scutil", ["--get", "ComputerName"]).then((out) => out.trim(), () => "")) || hostname();
   if (override) return { id: override, name, idFrom: "config" };
+  if (isLinux) {
+    const id = linuxMachineId(await readFile(machineIdPath, "utf8").catch(() => ""));
+    return id ? { id, name, idFrom: "machine-id" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
+  }
   const uuid = await text("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).then(
     (out) => /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1],
     () => undefined,
@@ -90,22 +104,29 @@ export function coresInUse(read = cpuTimes) {
   };
 }
 
-function windowsCollectors(capacity: () => Promise<Heartbeat["capacity"]>): HeartbeatCollectors {
-  return {
-    cpu: coresInUse(),
-    memory: async () => ({ usedBytes: totalmem() - freemem(), totalBytes: totalmem() }),
-    disk: async () => {
-      const { bavail, blocks, bsize } = await statfs(RUNNER_DIR);
-      return { freeBytes: bavail * bsize, totalBytes: blocks * bsize };
-    },
-    capacity,
+/** Linux counts its disk cache as used; "available" is what programs can still get. */
+export function parseMeminfo(text: string) {
+  const bytes = (name: string) => {
+    const kb = new RegExp(`^${name}:\\s+(\\d+) kB$`, "m").exec(text)?.[1];
+    if (!kb) throw new Error(`/proc/meminfo has no ${name} line`);
+    return Number(kb) * 1024;
   };
+  const totalBytes = bytes("MemTotal");
+  return { usedBytes: totalBytes - bytes("MemAvailable"), totalBytes };
+}
+
+/** The disk the runner's checkout is on. */
+async function runnerDisk() {
+  const { bavail, blocks, bsize } = await statfs(RUNNER_DIR);
+  return { freeBytes: bavail * bsize, totalBytes: blocks * bsize };
 }
 
 export function systemCollectors(capacity: () => Promise<Heartbeat["capacity"]>): HeartbeatCollectors {
-  if (isWindows) return windowsCollectors(capacity);
+  if (isWindows) return { cpu: coresInUse(), memory: async () => ({ usedBytes: totalmem() - freemem(), totalBytes: totalmem() }), disk: runnerDisk, capacity };
+  const cpu = async () => ({ load1: loadavg()[0]!, cores: cpus().length });
+  if (isLinux) return { cpu, memory: async () => parseMeminfo(await readFile("/proc/meminfo", "utf8")), disk: runnerDisk, capacity };
   return {
-    cpu: async () => ({ load1: loadavg()[0]!, cores: cpus().length }),
+    cpu,
     memory: async () => parseVmStat(await text("vm_stat", []), totalmem()),
     disk: async () => parseDf(await text("df", ["-k", "/System/Volumes/Data"])),
     capacity,

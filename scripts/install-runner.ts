@@ -2,13 +2,15 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { isWindows, runnerLogPath } from "../lib/platform";
+import { isLinux, isWindows, runnerLogPath } from "../lib/platform";
+import { installRunnerLinux } from "./install-runner-linux";
 import { installRunnerWindows } from "./install-runner-windows";
 import { writeShims } from "./write-file";
 
 // Installs the runner as a launchd LaunchAgent: started at login, restarted when it exits, logging
 // to ~/Library/Logs/projecthub-factory/runner.log. Re-running with nothing changed leaves it alone.
-// On Windows scripts/install-runner-windows.ts does the same with Task Scheduler.
+// On Windows scripts/install-runner-windows.ts does the same with Task Scheduler, and on Linux
+// scripts/install-runner-linux.ts with systemd.
 //   bun scripts/install-runner.ts [--uninstall]
 
 export const LABEL = "com.projecthub-factory.runner";
@@ -39,8 +41,13 @@ async function printMachineId() {
   }
 }
 
-if (isWindows) {
-  await installRunnerWindows(process.argv.slice(2));
+if (isWindows || isLinux) {
+  try {
+    await (isWindows ? installRunnerWindows : installRunnerLinux)(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
   if (!["--uninstall", "--dry-run"].some((flag) => process.argv.includes(flag))) await printMachineId();
   process.exit(0);
 }

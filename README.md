@@ -2,7 +2,7 @@
 
 A software factory that turns tasks into pull requests while you watch.
 
-You write a task on the panel's Board, send one from Slack, or, with Linear connected, label an issue there. A runner on your Mac or Windows PC picks it up within seconds and starts a [T3 Code](https://github.com/pingdotgg/t3code) thread for it on its own branch, `factory/<issue>`, either on the Mac itself or in its own [Modal](https://modal.com) sandbox in the cloud. The thread runs a harness (Claude Code, Codex, or another agent T3 offers, such as Cursor) with PStack, and works the issue on its own: triage, investigation, implementation, verification, and a pull request. Every stage, subagent, model and dollar spent streams live to a web panel, and Slack tells you when something needs you. When the agent needs a decision, it asks in the panel's Inbox (and on the Linear issue the job came from) and continues once you reply.
+You write a task on the panel's Board, send one from Slack, or, with Linear connected, label an issue there. A runner on your Mac, Windows PC or Linux machine picks it up within seconds and starts a [T3 Code](https://github.com/pingdotgg/t3code) thread for it on its own branch, `factory/<issue>`, either on the Mac itself or in its own [Modal](https://modal.com) sandbox in the cloud. The thread runs a harness (Claude Code, Codex, or another agent T3 offers, such as Cursor) with PStack, and works the issue on its own: triage, investigation, implementation, verification, and a pull request. Every stage, subagent, model and dollar spent streams live to a web panel, and Slack tells you when something needs you. When the agent needs a decision, it asks in the panel's Inbox (and on the Linear issue the job came from) and continues once you reply.
 
 When the PR is ready, the agent reports whether it is confident it built what the issue asked for. In repos you switch to **Merge when confident**, the factory merges every PR the agent is confident about and that clears the hard limits (green checks, no conflicts, no open Bugbot findings, checks verified at the PR head), and reverts a merge that turns main red. Everything else is handed to you to review and merge from the panel, Slack or GitHub ([Merge decisions](docs/operations.md#merge-decisions)).
 
@@ -26,9 +26,9 @@ Accounts:
 - **Vercel**, for the panel.
 - Optional: **Linear**, to take labeled issues too, **Modal**, to run jobs in cloud sandboxes ([Running jobs in Modal sandboxes](#running-jobs-in-modal-sandboxes)), and **Slack**, for notifications and acting from Slack ([Connecting Slack](#connecting-slack)).
 
-On the Mac or Windows PC that runs the factory (this README says Mac; [On Windows](#on-windows) lists what differs):
+On the Mac, Windows PC or Linux machine that runs the factory (this README says Mac; [On Windows](#on-windows) and [On Linux](#on-linux) list what differs):
 
-- macOS, where the runner installs as a launchd agent and identifies the Mac by its hardware UUID, or Windows 10 or 11 with [Git for Windows](https://gitforwindows.org).
+- macOS, where the runner installs as a launchd agent and identifies the Mac by its hardware UUID, Windows 10 or 11 with [Git for Windows](https://gitforwindows.org), or Linux with systemd.
 - [Bun](https://bun.sh), git, and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Threads push branches and open PRs with your own git and `gh` credentials.
 - Claude Code with the PStack plugin installed.
 - T3 Code, running, with its `t3` command line tool. The installer looks for it at `~/.t3/bin/t3`, then on your `PATH`, or you can set `T3CODE_CLI_PATH`.
@@ -192,6 +192,36 @@ Run the commands from Git Bash. What differs:
 - The machine is identified by its Windows `MachineGuid`. PCs cloned from one disk image can share it; give each its own `factory.machineId` in the config.
 - `bun scripts/rollout.ts` and Modal sandboxes started from a Windows runner have not been tried.
 
+### On Linux
+
+For a server as much as a desktop. What differs:
+
+- `bun scripts/install-runner.ts` installs the systemd user service `projecthub-factory-runner` instead of a LaunchAgent. It restarts the runner 10 seconds after it exits. `--uninstall` stops and removes it; `--dry-run` prints the unit. Run it signed in as the user the runner works as, over SSH or at the machine, not through `su` or `sudo`.
+- It also turns on lingering, so the runner starts with the machine and keeps running when nobody is signed in. Where that needs an administrator, it prints the `sudo loginctl enable-linger` command to run.
+- The log is `~/.local/state/projecthub-factory/runner.log`.
+- On a machine without a screen, run T3 as a service too: `t3 service install`.
+- The machine is identified by a hash of `/etc/machine-id`. Servers cloned from one image can share it; give each its own `factory.machineId` in the config.
+- Modal sandboxes started from a Linux runner have not been tried.
+
+### More machines
+
+A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to Neon (ports 443 and 5432), GitHub and what the agents use, and nothing connects to it, so no port has to be opened. **Machines** → **Add machine** in the panel lists the commands. Each machine needs:
+
+1. What [What you need](#what-you-need) lists, except the `neon` and `vercel` CLIs, with `gh`, Claude Code and T3 signed in on that machine.
+2. Its own clone of the factory, on `main`, with `bun install`.
+3. From a machine that already runs it: `.env.local`, `~/.config/projecthub-factory/github-app.json`, and `config.json` without `factory.repos`, `factory.machineId` and `factory.t3StatePath`, which belong to one machine. These open the whole factory: copy them over SSH or [with Tailscale](#with-tailscale), and only to machines you trust.
+4. A clone of each repo it works in, added with `bun scripts/install-target.ts <path>`.
+5. `bun scripts/install-runner.ts`, which prints the machine ID to enter in **Add machine**.
+
+When you update the factory, update every machine: pull `main`, run `bun install`, then `install-runner --uninstall` and `install-runner` again.
+
+#### With Tailscale
+
+Neither a VPN nor SSH is required: the machines never talk to each other, and SSH only carries the three files and lets you type on a machine you aren't sitting at. [Tailscale](https://tailscale.com) does both without opening a port, and the runner doesn't need it once it is installed.
+
+- **Files, without SSH:** `tailscale file cp <file> <machine>:` (Taildrop) between Mac, Windows and Linux. Turn on **Send Files** in the Tailscale admin console first. Both machines must be signed in as the same person, and a machine with a Tailscale tag can't send or receive. A Mac or Windows PC receives in Downloads; on Linux run `sudo tailscale file get <folder>`, then `chown` the files, which arrive owned by root. **Add machine** lists the commands.
+- **A shell on a Linux server:** run `sudo tailscale set --ssh` there, then `ssh <user>@<machine>` from yours. Tailscale's default access policy allows this for your own machines; a policy you changed needs an SSH rule. A Windows PC can't be the server.
+
 ## Add your repo
 
 A target repo is any git repo whose `origin` is on GitHub. The GitHub App must be installed on it. Jobs work on `main` unless you name another **Base branch** for the repo under [Repositories](#repositories); commit what `install-target` writes to that branch, since a job only sees what is on it.
@@ -325,7 +355,7 @@ It waits for Vercel's production deploy (which runs the migrations), stops the r
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the owner account steps](docs/operations.md#panel-access-and-deploys).
 - **The board has no live updates.** Check the three Realtime variables in Vercel. Previews never subscribe to live updates; only production does.
 - **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, and that `secret` in your config equals `FACTORY_INGEST_SECRET` in the Function.
-- **You moved the live checkout.** The files in `~/.config/projecthub-factory/bin` and the LaunchAgent or Windows task hold its old path. Run `install-runner` again; it rewrites both.
+- **You moved the live checkout.** The files in `~/.config/projecthub-factory/bin` and the LaunchAgent, Windows task or systemd service hold its old path. Run `install-runner` again; it rewrites both.
 - **Repositories shows a repo as failed with "The image build was still running after 45 minutes, so the factory stopped it."** The runner never saw the warm-image build finish, for example because a rollout restarted it while the build ran. Until a new image lands, that repo's jobs run without a warm image (the runner logs `sandbox:warm-image-outdated`), so they clone and install from scratch. Press **Rebuild image** on the repo's Repositories entry; the image builds in a few minutes and the repo returns to Ready. See Freshness in [Onboarding a repository](docs/operations.md#onboarding-a-repository).
 
 ## Developing
