@@ -1,4 +1,4 @@
-# marshal-factory
+# projecthub-factory
 
 A software factory that turns Linear issues into pull requests while you watch.
 
@@ -27,9 +27,9 @@ Accounts:
 - **Vercel**, for the panel.
 - Optional: **Modal**, to run jobs in cloud sandboxes ([Running jobs in Modal sandboxes](#running-jobs-in-modal-sandboxes)), and **Slack**, for notifications and acting from Slack ([Connecting Slack](#connecting-slack)).
 
-On the Mac that runs the factory:
+On the Mac or Windows PC that runs the factory (this README says Mac; [On Windows](#on-windows) lists what differs):
 
-- macOS. The runner installs as a launchd agent and identifies the Mac by its hardware UUID.
+- macOS, where the runner installs as a launchd agent and identifies the Mac by its hardware UUID, or Windows 10 or 11 with [Git for Windows](https://gitforwindows.org).
 - [Bun](https://bun.sh), git, and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Threads push branches and open PRs with your own git and `gh` credentials.
 - Claude Code with the PStack plugin installed.
 - T3 Code, running, with its `t3` command line tool. The installer looks for it at `~/.t3/bin/t3`, then on your `PATH`, or you can set `T3CODE_CLI_PATH`.
@@ -43,8 +43,8 @@ These steps set up one factory: one Neon project, one panel, and one Mac running
 ### 1. Clone the factory
 
 ```sh
-git clone https://github.com/<you>/marshal-factory.git ~/code/marshal-factory
-cd ~/code/marshal-factory
+git clone https://github.com/<you>/projecthub-factory.git ~/code/projecthub-factory
+cd ~/code/projecthub-factory
 bun install
 ```
 
@@ -52,7 +52,7 @@ Fork the repo first if you want Vercel to deploy your copy. This checkout is the
 
 ### 2. Change the two values tied to the original setup
 
-- `scripts/setup-github-app.ts`: change the manifest's `name` (`marshal-factory-ski043`) and `url`. GitHub App names are unique across GitHub, so you need your own, such as `marshal-factory-<you>`.
+- `scripts/setup-github-app.ts`: change the manifest's `name` (`projecthub-factory-pisitsunt`) and `url`. GitHub App names are unique across GitHub, so you need your own, such as `projecthub-factory-<you>`.
 - `lib/migrate-guard.ts`: `PRODUCTION_ENDPOINTS` names the production database endpoint, so a preview build can never migrate production. You fill it in at step 4.
 
 ### 3. Prepare Linear
@@ -71,7 +71,7 @@ If your team key or label differs, set them in every place listed under [Setting
 Create a project, link this checkout to it, and turn on Realtime for `main`:
 
 ```sh
-neon projects create --name marshal-factory
+neon projects create --name projecthub-factory
 neon init --no-agent-setup      # links this directory to the project; writes .neon
 neon realtime enable --branch main --allowed-origin '*'
 ```
@@ -111,15 +111,15 @@ Finally, put the production endpoint id into `PRODUCTION_ENDPOINTS` in `lib/migr
 
 ### 5. Write the runner's config
 
-The runner and the reporter read `~/.config/marshal-factory/config.json`:
+The runner and the reporter read `~/.config/projecthub-factory/config.json`:
 
 ```sh
-mkdir -p ~/.config/marshal-factory
+mkdir -p ~/.config/projecthub-factory
 set -a; source .env.local; set +a
 jq -n --arg key "$LINEAR_API_KEY" --arg url "$NEON_FUNCTION_INGEST_BASE_URL/ingest" --arg secret "$FACTORY_INGEST_SECRET" \
   '{linearApiKey: $key, ingestUrl: $url, secret: $secret, factory: {teamKey: "FAC", label: "factory"}}' \
-  > ~/.config/marshal-factory/config.json
-chmod 600 ~/.config/marshal-factory/config.json
+  > ~/.config/projecthub-factory/config.json
+chmod 600 ~/.config/projecthub-factory/config.json
 ```
 
 `secret` must equal `FACTORY_INGEST_SECRET`, or ingest rejects the reporter's events. [Settings](#settings) lists the optional limits you can add under `factory`.
@@ -132,13 +132,13 @@ The runner reads and merges PRs as a GitHub App, not as your `gh` login:
 bun scripts/setup-github-app.ts
 ```
 
-A browser page opens and sends the app manifest to GitHub. Click **Create GitHub App**, pick the repos the factory may work in, and click **Install**. The script saves the app's id, private key and webhook secret to `~/.config/marshal-factory/github-app.json` (mode 600). You can add repos to the installation later in GitHub's app settings.
+A browser page opens and sends the app manifest to GitHub. Click **Create GitHub App**, pick the repos the factory may work in, and click **Install**. The script saves the app's id, private key and webhook secret to `~/.config/projecthub-factory/github-app.json` (mode 600). You can add repos to the installation later in GitHub's app settings.
 
 Now give the ingest Function the real webhook secret:
 
 ```sh
 neon functions deploy ingest --branch main --src functions/ingest/index.ts \
-  --env GITHUB_APP_WEBHOOK_SECRET="$(jq -r .webhook_secret ~/.config/marshal-factory/github-app.json)"
+  --env GITHUB_APP_WEBHOOK_SECRET="$(jq -r .webhook_secret ~/.config/projecthub-factory/github-app.json)"
 ```
 
 ### 7. Create the Linear webhook
@@ -159,16 +159,16 @@ Import the repo into Vercel as a Next.js project. `vercel.json` already sets the
   - `NEON_REALTIME_URL`, `NEXT_PUBLIC_NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`
   - `FACTORY_OWNER_EMAILS`
   - `LINEAR_API_KEY`, used by the New job form
-  - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/marshal-factory/github-app.json`, so **Add repository** can list the repos the App reaches
+  - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches
   - `FACTORY_TEAM_KEY` and `FACTORY_LABEL`, if they differ from `FAC` and `factory`
   - Optional: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, so you can paste a repo's secrets in the panel instead of running a command on the Mac
   - Optional: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_OWNER_USER_ID` ([Connecting Slack](#connecting-slack))
 - Set the Ignored Build Step to `[ -z "$DATABASE_URL" ]`, so previews without a database are skipped. To get previews with their own Neon branch, connect Neon's Vercel integration. Each preview then migrates its own branch, and the migration guard stops any preview that points at production.
 
-Deploy, then add the panel's production URL to Neon Auth's trusted domains; the example uses `https://marshal-factory.vercel.app`, so put your own domain in its place. A new branch has none, and without this sign-up fails with "Create account failed: Invalid origin.":
+Deploy, then add the panel's production URL to Neon Auth's trusted domains; the example uses `https://projecthub-factory.vercel.app`, so put your own domain in its place. A new branch has none, and without this sign-up fails with "Create account failed: Invalid origin.":
 
 ```sh
-neon neon-auth domain add https://marshal-factory.vercel.app --branch main
+neon neon-auth domain add https://projecthub-factory.vercel.app --branch main
 ```
 
 Then create your owner account. Sign-up is off by default. The [owner account steps](docs/operations.md#panel-access-and-deploys) turn it on briefly, so you can register with an address from `FACTORY_OWNER_EMAILS` and confirm it with the emailed code.
@@ -177,10 +177,21 @@ Then create your owner account. Sign-up is off by default. The [owner account st
 
 ```sh
 bun scripts/install-runner.ts
-tail -f ~/Library/Logs/marshal-factory/runner.log
+tail -f ~/Library/Logs/projecthub-factory/runner.log
 ```
 
-This installs the LaunchAgent `com.marshal-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and your Mac appears under **Machines** in the panel. The runner still needs a repo to work in, which the next section adds.
+This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and your Mac appears under **Machines** in the panel. The runner still needs a repo to work in, which the next section adds.
+
+### On Windows
+
+Run the commands from Git Bash. What differs:
+
+- `bun scripts/install-runner.ts` registers the Task Scheduler task `projecthub-factory-runner` instead of a LaunchAgent. It starts when you log on, runs without a window in your session, and restarts the runner 10 seconds after it exits. `--uninstall` stops the runner and removes the task; `--dry-run` prints the task without registering it. The task holds the path of the `bun` that ran the installer.
+- The log is `%LOCALAPPDATA%\projecthub-factory\runner.log`. Follow it with `Get-Content -Wait -Tail 20 $env:LOCALAPPDATA\projecthub-factory\runner.log` in PowerShell.
+- The runner starts T3 from what `~/.t3/bin/t3.cmd` names, never through `cmd.exe`, which would run commands hidden in an issue's title. If it says it can't read the launcher, set `T3CODE_CLI_PATH` to a T3 executable.
+- Checks run in Git for Windows' bash, not in WSL.
+- The machine is identified by its Windows `MachineGuid`. PCs cloned from one disk image can share it; give each its own `factory.machineId` in the config.
+- `bun scripts/rollout.ts` and Modal sandboxes started from a Windows runner have not been tried.
 
 ## Add your repo
 
@@ -190,11 +201,13 @@ A target repo is any git repo whose `origin` is on GitHub and whose default bran
 bun scripts/install-target.ts ~/code/my-app
 ```
 
-This writes three things into the repo, all pointing at your live checkout:
+This writes three things into the repo. They hold no path of your machine, so they work for every teammate who has run an install script:
 
 - `.claude/settings.json`: the reporter hooks.
 - `.mcp.json`: the `factory-report` MCP server.
 - `.agents/playbooks/factory.md`: a copy of the factory playbook. Threads follow the factory's own `playbooks/factory.md`, which every launch message names; the copy may only add notes about the repo.
+
+The hooks and the server run two small files in `~/.config/projecthub-factory/bin`, which `install-target` and `install-runner` write on each machine and which load that machine's live checkout. A repo wired by an earlier version names one machine's checkout; run `install-target` on it again and commit the result.
 
 It merges with any settings the repo already has, adds `.claude/**` to the ESLint ignores when it can, and adds the repo to `factory.repos` in your config. Running it again changes nothing.
 
@@ -250,7 +263,7 @@ Within seconds the issue moves to In Progress, a comment says the factory took i
 
 The panel's **Settings** page holds what you change day to day: the default harness and model for new jobs, where jobs run (**Run jobs on**: this Mac or Modal, with what's still missing for Modal), and Slack notifications. Per repo, **Repositories** sets merging (**Off**, **Trial** or **Merge when confident**) and **Require Bugbot review**. A ticket's **Harness**, **Runs on** and **Repository** labels beat the repo's defaults, which beat Settings.
 
-The optional `factory` object in `~/.config/marshal-factory/config.json` overrides these defaults (from `lib/config.ts`):
+The optional `factory` object in `~/.config/projecthub-factory/config.json` overrides these defaults (from `lib/config.ts`):
 
 - `teamKey` (`FAC`) and `label` (`factory`): the Linear team and label to work on.
 - `maxInFlight` (4): how many jobs this Mac runs at once.
@@ -280,7 +293,7 @@ Then set **Run jobs on** to Modal in the panel's Settings, which shows anything 
 
 Optional. With Slack connected, the runner messages you when a job needs you or the factory merges or reverts on its own, and edits the message once it's resolved. The messages carry the Inbox's buttons (**Approve and merge**, **Request changes**, **Answer**, **Close**, **Dismiss**), and `/factory` or the **Send to factory** message shortcut files new jobs. Only your own Slack account can act.
 
-1. Create the app at [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest**, with the manifest in [docs/operations.md](docs/operations.md#slack-notifications), then install it to your workspace. Change the panel URL in it if yours isn't `marshal-factory.vercel.app`.
+1. Create the app at [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest**, with the manifest in [docs/operations.md](docs/operations.md#slack-notifications), then install it to your workspace. Change the panel URL in it if yours isn't `projecthub-factory.vercel.app`.
 2. Add three values to `.env.local` in the live checkout: `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token), `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) and `SLACK_OWNER_USER_ID` (your Slack profile → ⋯ → **Copy member ID**).
 3. Add the same three to the panel's Vercel environment for Production, redeploy, and restart the runner (`bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts`).
 4. In the panel's **Settings** → **Notifications**, pick your DMs or a channel, the events you want and optional quiet hours, then **Send test message**.
@@ -299,13 +312,13 @@ It waits for Vercel's production deploy (which runs the migrations), stops the r
 
 ## Troubleshooting
 
-- **Start with the runner log**: `~/Library/Logs/marshal-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
+- **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
 - **An issue isn't picked up.** Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
-- **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep marshal-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output.
+- **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the owner account steps](docs/operations.md#panel-access-and-deploys).
 - **The board has no live updates.** Check the three Realtime variables in Vercel. Previews never subscribe to live updates; only production does.
 - **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, and that `secret` in your config equals `FACTORY_INGEST_SECRET` in the Function.
-- **You moved the live checkout.** The hooks and the LaunchAgent hold its old path. Run `install-target` for each repo and `install-runner` again.
+- **You moved the live checkout.** The files in `~/.config/projecthub-factory/bin` and the LaunchAgent or Windows task hold its old path. Run `install-runner` again; it rewrites both.
 - **Repositories shows a repo as failed with "The image build was still running after 45 minutes, so the factory stopped it."** The runner never saw the warm-image build finish, for example because a rollout restarted it while the build ran. Until a new image lands, that repo's jobs run without a warm image (the runner logs `sandbox:warm-image-outdated`), so they clone and install from scratch. Press **Rebuild image** on the repo's Repositories entry; the image builds in a few minutes and the repo returns to Ready. See Freshness in [Onboarding a repository](docs/operations.md#onboarding-a-repository).
 
 ## Developing

@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { stageReportSchema, stageReportShape, type FactoryEvent, type StageReport } from "../lib/events";
 import { REPORT_SERVER, REPORT_TOOL } from "../lib/factory";
 import { reportEvents } from "../lib/outbox";
+import { slashed } from "../lib/platform";
 import { mcpIdentity, mcpPosts, type McpIdentity } from "../lib/report-identity";
 import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 
@@ -13,7 +14,8 @@ import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 // posts the event itself, through the outbox, for the job its env or its branch names.
 const FLUSH_BUDGET_MS = 3000;
 /** This checkout's factory-verify, which the playbook runs on the commit it pushes. */
-const VERIFY_COMMAND = `bun ${join(import.meta.dirname, "..", "hooks/verify.ts")}`;
+const VERIFY_PATH = slashed(join(import.meta.dirname, "..", "hooks/verify.ts"));
+const VERIFY_COMMAND = `bun ${/\s/.test(VERIFY_PATH) ? `"${VERIFY_PATH}"` : VERIFY_PATH}`;
 const VERIFY_HINT = `Prove the pushed commit with \`${VERIFY_COMMAND}\` (factory-verify) in the worktree; the factory merges only a head whose checks passed there.`;
 const VERIFY_STAGES = new Set<StageReport["stage"]>(["verifying", "pr"]);
 const server = new McpServer({ name: REPORT_SERVER, version: "0.1.0" });

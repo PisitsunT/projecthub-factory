@@ -354,7 +354,7 @@ try {
   assert.ok(startExec.argv.includes("factory/onboarding"), "the thread works on factory/onboarding");
   assert.match(startExec.input, /# Onboarding a repository/, "with the onboarding playbook");
   assert.match(startExec.input, /\/work\/onboarding\/result\.json/);
-  assert.equal(agentBox.files.has("/root/.config/marshal-factory/config.json"), false, "an onboarding run reports to no job");
+  assert.equal(agentBox.files.has("/root/.config/projecthub-factory/config.json"), false, "an onboarding run reports to no job");
   assert.match(JSON.stringify(await runner.onboardRepo(AGENT)), /an agent run is in flight/, "a second onboard waits for the first");
   assert.equal(await leaseSlot(eq(jobs.key, raceKey), [slotA]), undefined, "a job cannot lease the slot the agent holds");
   await runner.advanceOnboarding({ only: await ours() });

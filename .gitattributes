@@ -1,0 +1,2 @@
+# Playbooks, prompts and sandbox scripts are hashed and copied to Linux, so every checkout keeps LF.
+* text=auto eol=lf

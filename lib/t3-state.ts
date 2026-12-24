@@ -7,13 +7,17 @@ import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { harnessLabel, type Harness } from "./harness";
 import { UNKNOWN, type ConnectState, type Projects, type T3Project } from "./machine";
+import { t3Program } from "./platform";
 import { forbidInTest } from "./test-mode";
 
 // Runner only: bun:sqlite does not exist under Next.
 
 const run = promisify(execFile);
-const T3 = () => process.env.T3CODE_CLI_PATH ?? "t3";
 const CLI_TIMEOUT_MS = 5_000;
+const runT3 = async (args: string[], maxBuffer: number) => {
+  const t3 = t3Program();
+  return run(t3.command, [...t3.args, ...args], { timeout: CLI_TIMEOUT_MS, maxBuffer, env: { ...process.env, ...t3.env } });
+};
 
 export const t3Home = () => process.env.T3CODE_HOME ?? join(homedir(), ".t3");
 export const t3UserdataDir = () => join(t3Home(), "userdata");
@@ -38,7 +42,7 @@ function readProjectsFromSqlite(statePath: string): T3Project[] {
 
 export async function probeProject(path: string) {
   forbidInTest("t3 thread list");
-  await run(T3(), ["thread", "list", "--project", path, "--json"], { timeout: CLI_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  await runT3(["thread", "list", "--project", path, "--json"], 16 * 1024 * 1024);
 }
 
 export async function readProjects({
@@ -153,6 +157,6 @@ export function parseConnectStatus(stdout: string): ConnectState {
 
 export async function connectStatus(): Promise<ConnectState> {
   forbidInTest("t3 connect status");
-  const { stdout } = await run(T3(), ["connect", "status", "--json"], { timeout: CLI_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+  const { stdout } = await runT3(["connect", "status", "--json"], 1024 * 1024);
   return parseConnectStatus(stdout);
 }

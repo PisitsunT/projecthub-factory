@@ -56,7 +56,7 @@ function buildBox(overrides: { claudeCode?: string; verifyExit?: number } = {}) 
   assert.equal(built.imageId, fake.snapshots.at(-1)!.imageId);
   assert.deepEqual(built.versions, pinned, "with the versions it was checked against");
   assert.equal(fake.snapshots.at(-1)!.ttlMs, null, "and a snapshot Modal keeps");
-  assert.ok(box.files.has("/opt/marshal-factory/hooks/verify.ts") && box.files.has("/opt/marshal-factory/playbooks/factory.md"), "the bundles and playbooks went in");
+  assert.ok(box.files.has("/opt/projecthub-factory/hooks/verify.ts") && box.files.has("/opt/projecthub-factory/playbooks/factory.md"), "the bundles and playbooks went in");
   assert.equal(box.terminated, true);
   assert.equal(existsSync(buildLockPath(path)), false, "the lock goes with the build");
 }

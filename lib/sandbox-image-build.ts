@@ -8,6 +8,7 @@ import { z } from "zod";
 import { SANDBOX_IMAGE_PATH, type SandboxLimits } from "./config";
 import { imageDrift, rebuildText, type ImageVersions } from "./machine";
 import type { SandboxHandle } from "./modal-host";
+import { joinOn } from "./platform";
 import {
   enabledPstack,
   FACTORY_ROOT,
@@ -79,7 +80,7 @@ export const baseLayers = (limits: BuildLimits) => [
   install("/usr/local/bin/git-credential-factory", credentialHelper),
   install("/usr/local/bin/gh", ghWrapper),
   install("/usr/local/bin/factory-verify", verifyWrapper),
-  "RUN git config --global user.name marshal-factory && git config --global user.email marshal-factory@users.noreply.github.com" +
+  "RUN git config --global user.name projecthub-factory && git config --global user.email projecthub-factory@users.noreply.github.com" +
     " && git config --global credential.https://github.com.helper factory && git config --global init.defaultBranch main",
 ];
 
@@ -215,7 +216,7 @@ export async function buildSandboxImage({
     const end = () => void opened.terminate().catch(() => {});
     signal?.addEventListener("abort", end, { once: true });
     if (signal?.aborted) end();
-    for (const entry of IMAGE_BUNDLES) await sandbox.filesystem.writeText(readFileSync(join(bundleDir, entry), "utf8"), join(FACTORY_ROOT, entry));
+    for (const entry of IMAGE_BUNDLES) await sandbox.filesystem.writeText(readFileSync(join(bundleDir, entry), "utf8"), joinOn(FACTORY_ROOT, entry));
     const playbooks = await installPlaybooks(sandbox.filesystem);
     log(`playbooks ${PLAYBOOK_FILES.join(", ")} in ${SANDBOX_PLAYBOOKS} at ${playbooks}`);
     const pinned = pinnedVersions(limits);

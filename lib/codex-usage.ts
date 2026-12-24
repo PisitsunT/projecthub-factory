@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Usage } from "./events";
 import type { JobHost } from "./host";
+import { isInside } from "./platform";
 
 // Codex writes each thread to $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl.
 // The first line is `session_meta` (thread id, root session id, cwd, git branch, and for a
@@ -134,7 +135,7 @@ export type CodexRun = { cwd: string | null; branch: string | null; startedAt: n
  * thread of such a root's session, which is how its subagents are found. Each thread counts once.
  */
 export function matchRollouts(rollouts: readonly Rollout[], run: CodexRun): Rollout[] {
-  const inWorktree = (cwd: string | null) => Boolean(run.cwd && cwd && (cwd === run.cwd || cwd.startsWith(`${run.cwd.replace(/\/$/, "")}/`)));
+  const inWorktree = (cwd: string | null) => Boolean(run.cwd && cwd && isInside(cwd, run.cwd));
   const roots = new Set(
     rollouts
       .filter((r) => r.threadId === r.sessionId && (r.startedAt ?? 0) >= run.startedAt - ROLLOUT_SLACK_MS)

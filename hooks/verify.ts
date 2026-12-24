@@ -7,6 +7,7 @@ import { eventSchema, type FactoryEvent } from "../lib/events";
 import { combined, CHECK_TIMEOUT_MS, formatDuration, OUTPUT_KEEP_CHARS, planChecks, runChecks, SECRET_ENV, shortSha, type CheckRunner, type EvidenceCheck } from "../lib/evidence";
 import { parseBranch } from "../lib/factory";
 import { readIngestTarget, reportEvents } from "../lib/outbox";
+import { isWindows, shell } from "../lib/platform";
 import { parseRecipe, RECIPE_PATH, UNMERGED_RECIPE_PATH } from "../lib/recipe";
 import { mcpIdentity } from "../lib/report-identity";
 
@@ -30,12 +31,27 @@ const timeoutMinutes = Number(args[args.indexOf("--timeout-minutes") + 1]);
 const timeoutMs = args.includes("--timeout-minutes") && timeoutMinutes > 0 ? timeoutMinutes * 60_000 : CHECK_TIMEOUT_MS;
 const say = (line: string) => process.stderr.write(`factory-verify: ${line}\n`);
 
+/** Late enough that the timer below has marked the run as timed out before the command ends. */
+const WINDOWS_KILL_AFTER_MS = 500;
+const WINDOWS_GIVE_UP_MS = 10_000;
+
+/**
+ * bash with the script. On Windows killing bash leaves what it started running, since Windows keeps
+ * no process group and Git's bash hides the tree, so Git's own `timeout` ends the group from inside.
+ * It sends TERM first: Git's KILL ends only bash's own children, not what npm started under them.
+ */
+const bashFor = (script: string, killAfterMs: number) =>
+  isWindows
+    ? { command: shell("bash"), args: ["-c", 'exec timeout -k 5 "$1" bash -c "$2"', "bash", String(killAfterMs / 1000), script] }
+    : { command: "bash", args: ["-c", script] };
+
 /** Runs a command with bash in `cwd`, keeping only the end of its output. */
 const localRunner =
   (cwd: string): CheckRunner =>
   (command, ms) =>
     new Promise((resolve) => {
-      const child = spawn("bash", ["-c", combined(command)], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      const bash = bashFor(combined(command), ms + WINDOWS_KILL_AFTER_MS);
+      const child = spawn(bash.command, bash.args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       const keep = (chunk: Buffer) => {
         output = (output + chunk.toString("utf8")).slice(-OUTPUT_KEEP_CHARS);
@@ -45,16 +61,24 @@ const localRunner =
       let killed = false;
       const timer = setTimeout(() => {
         killed = true;
-        child.kill("SIGKILL");
+        if (!isWindows) return void child.kill("SIGKILL");
+        // bash's own timeout ends the command; one that outlives it can't hold the evidence up.
+        giveUp = setTimeout(() => {
+          child.kill("SIGKILL");
+          finish(null);
+        }, WINDOWS_GIVE_UP_MS);
       }, ms);
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const finish = (code: number | null) => {
+        clearTimeout(timer);
+        clearTimeout(giveUp);
+        resolve({ exitCode: killed ? null : code, output: killed ? `${output}\ntimed out after ${formatDuration(ms)}` : output });
+      };
       child.on("error", (error) => {
         clearTimeout(timer);
         resolve({ exitCode: null, output: `${output}\n${error.message}` });
       });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ exitCode: killed ? null : code, output: killed ? `${output}\ntimed out after ${formatDuration(ms)}` : output });
-      });
+      child.on("close", finish);
     });
 
 /** owner/name from the origin remote, else the checkout's folder name. */

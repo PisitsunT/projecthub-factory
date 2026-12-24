@@ -1,5 +1,5 @@
 ---
-when: Onboarding a repository to marshal-factory unattended, in an onboarding sandbox the factory started, where the first message names the repo and where to write the result.
+when: Onboarding a repository to projecthub-factory unattended, in an onboarding sandbox the factory started, where the first message names the repo and where to write the result.
 ---
 
 # Onboarding a repository

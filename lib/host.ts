@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { exec, type ExecOptions } from "./exec";
+import { localProgram, t3Name } from "./platform";
 import { forbidInTest } from "./test-mode";
 
 /**
@@ -21,17 +22,16 @@ export type JobHost = {
   remove(path: string): Promise<void>;
 };
 
-// The LaunchAgent sets T3CODE_CLI_PATH; otherwise t3 must be on PATH.
-const localT3 = () => process.env.T3CODE_CLI_PATH ?? "t3";
 const GUARDED_T3 = new Set(["start", "show", "send"]);
 
 export const localHost: JobHost = {
   get t3() {
-    return localT3();
+    return t3Name();
   },
   async run(command, args, options) {
-    if (command === localT3() && args[0] === "thread" && GUARDED_T3.has(args[1]!)) forbidInTest(`t3 thread ${args[1]}`);
-    return exec(command, args, options);
+    if (command === t3Name() && args[0] === "thread" && GUARDED_T3.has(args[1]!)) forbidInTest(`t3 thread ${args[1]}`);
+    const program = localProgram(command);
+    return exec(program.command, [...program.args, ...args], program.env ? { ...options, env: { ...program.env, ...options?.env } } : options);
   },
   async readFile(path) {
     try {

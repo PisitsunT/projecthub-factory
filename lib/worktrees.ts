@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { z } from "zod";
 import type { JobRow } from "../db/schema";
 import { planCleanup, type BranchState } from "./cleanup";
@@ -6,6 +5,7 @@ import { attemptBranch, parseBranch } from "./factory";
 import type { RepoName } from "./github/app";
 import { github } from "./github/pulls";
 import { localHost, type JobHost } from "./host";
+import { isInside, isWindows, joinOn, samePath, treeBytes } from "./platform";
 import { listThreads, showThread } from "./t3-client";
 
 type ClaimedJob = Pick<JobRow, "key" | "attempt" | "stage" | "stage_at" | "claimed_at">;
@@ -86,6 +86,7 @@ async function countLines(host: JobHost, cmd: string, args: string[], cwd: strin
 }
 
 async function sizeKb(host: JobHost, path: string) {
+  if (isWindows && host === localHost) return Math.round((await treeBytes(path)) / 1024);
   return Number((await sh(host, "du", ["-sk", path])).split(/\s/)[0]) || 0;
 }
 
@@ -128,7 +129,7 @@ export async function cleanupRepo(
       }
       const worktreePath = trees.get(branch) ?? null;
       const branchThreads = threads.filter(
-        (t) => t.branch === branch || (worktreePath !== null && t.worktreePath === worktreePath),
+        (t) => t.branch === branch || (worktreePath !== null && t.worktreePath !== null && samePath(t.worktreePath, worktreePath)),
       );
       const local = localBranches.has(branch);
       const head = local ? await sh(host, "git", ["rev-parse", branch], repo) : null;
@@ -196,7 +197,7 @@ async function allLinkedWorktrees(repo: string, host: JobHost) {
 async function lastTouched(path: string, host: JobHost) {
   const gitDir = await sh(host, "git", ["rev-parse", "--absolute-git-dir"], path);
   const stamps: number[] = [];
-  for (const file of ["index", "logs/HEAD", "HEAD"].map((f) => join(gitDir, f))) {
+  for (const file of ["index", "logs/HEAD", "HEAD"].map((f) => joinOn(gitDir, f))) {
     if (await host.exists(file)) stamps.push(await host.mtimeMs(file));
   }
   return Math.max(0, ...stamps);
@@ -214,10 +215,10 @@ export async function cleanupSubagentWorktrees(
   { now = Date.now(), dryRun = false, host = localHost } = {},
 ): Promise<CleanupReport> {
   const report: CleanupReport = { removed: [], held: [], archive: [] };
-  const root = join(repo, ".claude/worktrees") + "/";
+  const root = joinOn(repo, ".claude/worktrees");
   for (const tree of await allLinkedWorktrees(repo, host)) {
-    if (!tree.path.startsWith(root)) continue;
-    const key = tree.path.slice(root.length);
+    if (!isInside(tree.path, root)) continue;
+    const key = tree.path.slice(root.length + 1);
     if (!(await host.exists(tree.path))) continue;
     if (now - (await lastTouched(tree.path, host)) < idleHours * 3_600_000) {
       report.held.push({ key, reason: "touched within the idle window; a subagent may still use it" });

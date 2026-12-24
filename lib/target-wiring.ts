@@ -1,8 +1,11 @@
-import { join } from "node:path";
 import { REPORT_SERVER, REPORT_STAGE_TOOL } from "./factory";
+import { joinOn, slashed } from "./platform";
 
 // How a target repo reaches a factory checkout: Claude Code hooks, the factory-report MCP server.
 // Pure, so the installer and the sandbox launch wire the same way from different factory roots.
+//
+// What a repo commits names no checkout, since each teammate keeps theirs somewhere else: it runs
+// the shims in the user's home, and every machine's shims load that machine's own checkout.
 
 export type Json = Record<string, unknown>;
 type HookEntry = {
@@ -10,9 +13,31 @@ type HookEntry = {
   hooks: { type: string; command: string; async?: boolean; timeout?: number }[];
 };
 
+/** Where a machine keeps its shims, under the home directory. */
+export const SHIM_DIR = ".config/projecthub-factory/bin";
+
+const fileIn = (root: string, entry: string) => slashed(joinOn(root, entry));
+
+/** By path shape, not pathToFileURL: a Windows runner writes a sandbox's Linux paths too. */
+function moduleUrl(path: string) {
+  const escaped = encodeURI(path).replaceAll("#", "%23").replaceAll("?", "%3F");
+  return `file://${path.startsWith("/") ? "" : "/"}${escaped}`;
+}
+
+const shim = (path: string) => `// Written by projecthub-factory's install scripts; it loads this machine's checkout.\nawait import(${JSON.stringify(moduleUrl(path))});\n`;
+
+/** The shims for a factory checkout, by file name in SHIM_DIR. */
+export const shimFiles = (root: string): Record<string, string> => ({
+  "report.ts": shim(fileIn(root, "hooks/report.ts")),
+  "factory-report.ts": shim(fileIn(root, "mcp/factory-report.ts")),
+});
+
+// $HOME expands in sh, Git Bash and PowerShell alike, whichever Claude Code runs hooks with.
+const reporterCommand = (root?: string) => `bun "${root === undefined ? `$HOME/${SHIM_DIR}/report.ts` : fileIn(root, "hooks/report.ts")}"`;
+
 /** Ours, per event, in order. PostToolUse takes every tool so the reporter can send usage snapshots. */
-function hooksFor(root: string): Record<string, HookEntry[]> {
-  const reporter = { type: "command", command: `bun "${join(root, "hooks/report.ts")}"`, async: true, timeout: 20 };
+function hooksFor(root?: string): Record<string, HookEntry[]> {
+  const reporter = { type: "command", command: reporterCommand(root), async: true, timeout: 20 };
   return {
     SessionStart: [{ hooks: [reporter] }],
     PreToolUse: [{ matcher: "Agent", hooks: [reporter] }],
@@ -24,9 +49,10 @@ function hooksFor(root: string): Record<string, HookEntry[]> {
 }
 
 /** hooks/budget.ts counts as ours so rewiring a repo from before the cap was removed drops it. */
-const isOurs = (entry: HookEntry) => entry.hooks?.some((hook) => /hooks\/(report|budget)\.ts/.test(hook.command ?? ""));
+const isOurs = (entry: HookEntry) => entry.hooks?.some((hook) => /(?:hooks|projecthub-factory[\\/]bin)[\\/](?:report|budget)\.ts/.test(hook.command ?? ""));
 
-export function withHooks(settings: Json, root: string): Json {
+/** The settings with our hooks in place of any earlier ones: through the shims, or straight to the checkout at `root`. */
+export function withHooks(settings: Json, root?: string): Json {
   const hooks = { ...((settings.hooks as Record<string, HookEntry[]>) ?? {}) };
   for (const [event, ours] of Object.entries(hooksFor(root))) {
     hooks[event] = [...(hooks[event] ?? []).filter((entry) => !isOurs(entry)), ...ours];
@@ -42,14 +68,17 @@ export function withHooks(settings: Json, root: string): Json {
   };
 }
 
-export const reportServer = (root: string) => ({ command: "bun", args: [join(root, "mcp/factory-report.ts")] });
+// An MCP server starts without a shell, so Bun finds the home directory itself.
+const SHIM_SERVER = `await import(require("node:url").pathToFileURL(require("node:path").join(require("node:os").homedir(), "${SHIM_DIR}/factory-report.ts")).href)`;
+
+export const reportServer = (root?: string) => ({ command: "bun", args: root === undefined ? ["-e", SHIM_SERVER] : [fileIn(root, "mcp/factory-report.ts")] });
 
 /** Claude Code's hooks report its stages, so its server only validates. */
-export function withServer(mcp: Json, root: string): Json {
+export function withServer(mcp: Json, root?: string): Json {
   return { ...mcp, mcpServers: { ...((mcp.mcpServers as Json) ?? {}), [REPORT_SERVER]: { ...reportServer(root), env: { FACTORY_REPORTER: "hook" } } } };
 }
 
-/** The factory checkouts a repo's committed wiring points at, read from its settings and .mcp.json text. */
+/** The factory checkouts a repo's committed wiring points at, read from its settings and .mcp.json text; wiring through the shims names none. */
 export function wiredRoots(...files: (string | null)[]) {
   const roots = new Set<string>();
   for (const text of files) {

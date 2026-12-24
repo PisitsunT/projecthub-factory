@@ -140,7 +140,7 @@ const entry = (key: string, harness = claudeCode) => ({ key, sandbox_id: null, a
 const row = async (key: string) => (await db.select().from(jobs).where(eq(jobs.key, key)))[0]!;
 const ids = keys.map((k) => `sandbox-regress-${k}`);
 
-const committedWiring = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: 'bun "/Users/someone/marshal-factory/hooks/report.ts"' }] }] } });
+const committedWiring = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: 'bun "/Users/someone/projecthub-factory/hooks/report.ts"' }] }] } });
 let pstackListed = false;
 let start: Reply = { stdout: '{"threadId":"thread-1"}' };
 let clone: Reply = {};
@@ -210,28 +210,28 @@ try {
     },
   });
   assert.equal(sbA.files.get("/root/.codex/auth.json"), `{"slot":"${slotA}"}`, "the slot's login");
-  assert.match(sbA.files.get("/root/.codex/config.toml")!, /\[mcp_servers\.factory-report\]\ncommand = "bun"\nargs = \["\/opt\/marshal-factory\/mcp\/factory-report\.ts"\]/);
+  assert.match(sbA.files.get("/root/.codex/config.toml")!, /\[mcp_servers\.factory-report\]\ncommand = "bun"\nargs = \["\/opt\/projecthub-factory\/mcp\/factory-report\.ts"\]/);
   assert.ok(sbA.files.get("/root/.codex/config.toml")!.startsWith(imageCodexConfig), "the image's PStack plugin stays enabled for Codex");
   assert.ok(
     sbA.files.get("/root/.codex/config.toml")!.includes(`env = { FACTORY_REPORTER = "mcp", FACTORY_JOB_KEY = "${keys[0]}", FACTORY_ATTEMPT = "1", FACTORY_REPO = "factory-demo" }`),
     "Codex's report server posts for this job's attempt",
   );
   assert.ok(events.some((e) => e.event === "sandbox:no-pstack" && e.detail.plugin === PSTACK_PLUGIN), "a sandbox whose claude lacks PStack is logged");
-  assert.equal(sbA.files.get("/root/.config/marshal-factory/github-token"), "ghs_fake_installation_token");
-  assert.deepEqual(JSON.parse(sbA.files.get("/root/.config/marshal-factory/config.json")!), { ingestUrl: config.ingestUrl, secret: config.secret });
-  assert.match(sbA.files.get("/root/.claude/settings.json")!, /bun \\"\/opt\/marshal-factory\/hooks\/report\.ts\\"/, "user-level hooks point at the sandbox's factory");
+  assert.equal(sbA.files.get("/root/.config/projecthub-factory/github-token"), "ghs_fake_installation_token");
+  assert.deepEqual(JSON.parse(sbA.files.get("/root/.config/projecthub-factory/config.json")!), { ingestUrl: config.ingestUrl, secret: config.secret });
+  assert.match(sbA.files.get("/root/.claude/settings.json")!, /bun \\"\/opt\/projecthub-factory\/hooks\/report\.ts\\"/, "user-level hooks point at the sandbox's factory");
   assert.doesNotMatch(sbA.files.get("/root/.claude/settings.json")!, /hooks\/budget\.ts/, "and wire no budget hook");
-  assert.equal(JSON.parse(sbA.files.get("/root/.claude.json")!).mcpServers["factory-report"].args[0], "/opt/marshal-factory/mcp/factory-report.ts");
+  assert.equal(JSON.parse(sbA.files.get("/root/.claude.json")!).mcpServers["factory-report"].args[0], "/opt/projecthub-factory/mcp/factory-report.ts");
   assert.deepEqual(JSON.parse(sbA.files.get("/root/.claude.json")!).mcpServers["factory-report"].env, { FACTORY_REPORTER: "hook" }, "Claude Code's hooks report its stages, so its server only validates");
   assert.deepEqual(JSON.parse(sbA.files.get("/root/.claude.json")!).mcpServers.playwright, browserServer, "Claude Code gets the headless browser server");
   assert.ok(sbA.files.get("/root/.codex/config.toml")!.includes(`[mcp_servers.playwright]\ncommand = "playwright-mcp"\nargs = ${JSON.stringify(browserServer.args)}\n`), "Codex gets the headless browser server");
   const argvs = sbA.execs.map((e) => e.argv.join(" "));
-  for (const path of ["/root/.codex/auth.json", "/root/.config/marshal-factory/github-token", "/root/.config/marshal-factory/config.json"]) {
+  for (const path of ["/root/.codex/auth.json", "/root/.config/projecthub-factory/github-token", "/root/.config/projecthub-factory/config.json"]) {
     assert.ok(argvs.includes(`chmod 600 ${path}`), `${path} is owner-only`);
   }
   assert.ok(!argvs.some((a) => a.includes("ghs_fake")), "the token never appears in a command line");
   assert.ok(argvs.includes(`git clone --quiet https://github.com/ski043/factory-demo.git ${REPO_DIR}`));
-  assert.ok(argvs.includes("ln -sfn /opt/marshal-factory /Users/someone/marshal-factory"), "the committed wiring's factory path links to the sandbox's");
+  assert.ok(argvs.includes("ln -sfn /opt/projecthub-factory /Users/someone/projecthub-factory"), "the committed wiring's factory path links to the sandbox's");
   const order = (needle: string) => argvs.findIndex((a) => a.includes(needle));
   assert.ok(order("git clone") < order("t3 serve") && order("t3 serve") < order("t3 project add") && order("t3 project add") < order("t3 thread start"), "clone, serve, project, then the thread");
   const startExec = sbA.execs.find((e) => e.argv[2] === "start")!;
