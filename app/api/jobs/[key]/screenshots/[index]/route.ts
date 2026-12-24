@@ -2,13 +2,14 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { jobs, jobScreenshots } from "@/db/schema";
 import { parseAssessment } from "@/lib/assessment";
-import { parseJobKey } from "@/lib/live-queries";
+import { jobIdForKey, parseJobKey } from "@/lib/live-queries";
 
-/** One screenshot of the job's current assessment, by its place in the list; the proxy lets only the owner through. */
+/** One screenshot of the job's current assessment, by its place in the list, for whoever sees the job. */
 export async function GET(request: Request, { params }: RouteContext<"/api/jobs/[key]/screenshots/[index]">) {
   const { key: rawKey, index } = await params;
   const key = parseJobKey(rawKey);
   if (!key || !/^\d+$/.test(index)) return Response.json({ error: "invalid screenshot" }, { status: 400 });
+  if (!(await jobIdForKey(key))) return Response.json({ error: "no such screenshot" }, { status: 404 });
   const [job] = await db.select({ reportId: jobs.assessment_event_id, assessment: jobs.merge_assessment }).from(jobs).where(eq(jobs.key, key));
   const ref = parseAssessment(job?.assessment)?.screenshots?.[Number(index)];
   // `v` names the report the URL was made for; a newer report's images get new URLs.

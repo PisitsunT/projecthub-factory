@@ -26,11 +26,11 @@ Object.assign(auth, {
 });
 const { load, runsQuery, sealedResponse } = await import("../lib/live-queries");
 
-const feed = await load(runsQuery());
+const feed = await load(runsQuery("all"));
 assert.equal(feed.sealedQuery, null, "a preview page hands the browser no sealed query");
 assert.ok(Array.isArray(feed.initialData), "a preview page still shows the rows");
 
-const renewal = await sealedResponse(runsQuery());
+const renewal = await sealedResponse(runsQuery("all"));
 assert.equal(renewal.status, 404, "a preview live route seals nothing");
 assert.deepEqual(await renewal.json(), { error: "Live updates are off" });
 

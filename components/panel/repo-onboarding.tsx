@@ -17,6 +17,7 @@ import { parseDetail, STATE_LABELS, stateLine, type OnboardingState } from "@/li
 import { CHECKS, RECIPE_PATH } from "@/lib/recipe";
 import type { AddableOutcome } from "@/lib/repo-onboarding";
 import { cn } from "@/lib/utils";
+import { useCan } from "./access";
 import { ShortTime } from "./time";
 
 const BADGE: Record<OnboardingState, "info" | "warning" | "success" | "error"> = {
@@ -251,12 +252,13 @@ function Secrets({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesS
   );
 }
 
-/** Where onboarding stands, the recipe, the warm image and the secrets, with Retry and Rebuild. */
+/** Where onboarding stands, the recipe and the warm image, with Retry; an owner also gets the secrets and Rebuild. */
 export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesSecrets: boolean }) {
   const router = useRouter();
   const detail = parseDetail(row.onboarding_detail);
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const admin = useCan("admin");
   const state = row.onboarding_state;
   const act = (action: (input: { repo: string }) => Promise<{ ok: true } | { ok: false; message: string }>) => {
     setFailure(null);
@@ -333,12 +335,12 @@ export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSetting
           {versions && ` · ${IMAGE_COMPONENTS.filter((c) => versions[c]).map((c) => `${componentName(c)} ${versions[c]}`).join(", ")}`}
         </p>
       )}
-      <Secrets key={(detail.secretsSet ?? []).join(",")} row={row} panelTakesSecrets={panelTakesSecrets} />
+      {admin && <Secrets key={(detail.secretsSet ?? []).join(",")} row={row} panelTakesSecrets={panelTakesSecrets} />}
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" disabled={pending || Boolean(detail.run)} onClick={() => act(retryOnboarding)}>
           {state ? "Retry onboarding" : "Onboard"}
         </Button>
-        {recipe && (
+        {admin && recipe && (
           <Button variant="outline" size="sm" disabled={pending || state === "needs_input" || detail.run?.kind === "agent"} onClick={() => act(rebuildRepositoryImage)}>
             Rebuild image
           </Button>

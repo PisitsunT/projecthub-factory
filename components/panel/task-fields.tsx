@@ -17,14 +17,15 @@ import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-k
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, type ImageUploadOutcome, type NewJob } from "@/lib/new-job-schema";
+import { HIDDEN_MACHINE } from "./cards";
 
 /** What a task's form offers to pick from. */
 export type TaskChoices = {
   harnesses: readonly Harness[];
-  repos: readonly Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">[];
+  repos: readonly (Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default"> & { hidden?: boolean })[];
   machines: readonly Pick<MachineRow, "id" | "name">[];
-  /** The owners' emails, who alone can open the panel. */
-  owners: readonly string[];
+  /** The emails the viewer can give a task to; with only one the form doesn't ask. */
+  people: readonly string[];
 };
 
 type TaskForm = UseFormReturn<NewJob>;
@@ -135,7 +136,7 @@ const runsOnItems: readonly Item[] = [{ value: UNSET, label: "Settings default" 
 export function TaskFields({
   form,
   images: { images, add, remove },
-  choices: { harnesses, repos, machines, owners },
+  choices: { harnesses, repos, machines, people },
   unassigned,
 }: {
   form: TaskForm;
@@ -146,11 +147,15 @@ export function TaskFields({
   const [dragging, setDragging] = useState(false);
   const kind = useWatch({ control: form.control, name: "kind" });
   const picker = useRef<HTMLInputElement>(null);
-  const repoItems = repos.filter((r) => r.enabled).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
+  const picked = useWatch({ control: form.control, name: "repo" });
+  // A repo they hid still shows on a task that already goes to it.
+  const repoItems = repos.filter((r) => r.enabled && (!r.hidden || r.repo === picked)).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
   const defaultRepo = repos.find((r) => r.is_default)?.repo ?? null;
   const harnessItems = [{ value: UNSET, label: "Settings default" }, ...harnesses.map((h) => ({ value: h.id, label: h.name }))];
   const machineItems = [{ value: UNSET, label: "Any machine" }, ...machines.map((m) => ({ value: m.id, label: m.name }))];
-  const ownerItems = [{ value: UNSET, label: unassigned }, ...owners.map((email) => ({ value: email, label: email }))];
+  const pinned = useWatch({ control: form.control, name: "machineId" });
+  if (pinned && !machines.some((m) => m.id === pinned)) machineItems.push({ value: pinned, label: HIDDEN_MACHINE });
+  const peopleItems = [{ value: UNSET, label: unassigned }, ...people.map((email) => ({ value: email, label: email }))];
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = imagesIn(event.clipboardData.files);
@@ -259,11 +264,13 @@ export function TaskFields({
             <Choice id="new-job-runs-on" label="Runs on" items={runsOnItems} value={field.value ?? UNSET} onChange={(v) => field.onChange(v && executionSchema.parse(v))} />
           )}
         />
-        <Controller
-          name="assignee"
-          control={form.control}
-          render={({ field }) => <Choice id="new-job-assignee" label="Assignee" items={ownerItems} value={field.value ?? UNSET} onChange={field.onChange} />}
-        />
+        {people.length > 1 && (
+          <Controller
+            name="assignee"
+            control={form.control}
+            render={({ field }) => <Choice id="new-job-assignee" label="Assignee" items={peopleItems} value={field.value ?? UNSET} onChange={field.onChange} />}
+          />
+        )}
         <Controller
           name="machineId"
           control={form.control}
@@ -283,7 +290,7 @@ export function TaskFields({
         {images.map((image) => (
           <div key={image.id} className="flex flex-col gap-1">
             <div className={cn("relative size-16 overflow-hidden rounded-md border", image.status === "failed" && "border-destructive")}>
-              {/* A local preview of a file the owner just picked; next/image has nothing to optimize here. */}
+              {/* A local preview of a file just picked; next/image has nothing to optimize here. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={image.preview} alt={image.name} className={cn("size-full object-cover", image.status === "uploading" && "opacity-50")} />
               {image.status === "uploading" && <Spinner className="absolute inset-0 m-auto" />}

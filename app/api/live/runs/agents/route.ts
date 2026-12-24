@@ -1,4 +1,4 @@
-import { sealedResponse, sessionAgentsQuery } from "@/lib/live-queries";
+import { sealedResponse, seesRun, sessionAgentsQuery } from "@/lib/live-queries";
 import { sessionParam } from "@/lib/run-links";
 
 export async function POST(request: Request) {
@@ -6,5 +6,6 @@ export async function POST(request: Request) {
   if (!sessionId) {
     return Response.json({ error: "invalid session id" }, { status: 400 });
   }
+  if (!(await seesRun(sessionId))) return Response.json({ error: "no such run" }, { status: 404 });
   return sealedResponse(sessionAgentsQuery(sessionId));
 }

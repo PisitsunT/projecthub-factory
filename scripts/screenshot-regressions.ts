@@ -25,6 +25,10 @@ const { decideMerge, DEFAULT_POLICY } = await import("../lib/merge-decision");
 const { MAX_SCREENSHOT_BYTES, screenshotUrl, sniffType, uiFiles } = await import("../lib/screenshots");
 const { readScreenshot, screenshotEvents, unreadable } = await import("../lib/screenshot-files");
 const { GET } = await import("../app/api/jobs/[key]/screenshots/[index]/route");
+// The route answers only for a job the signed-in person sees.
+process.env.FACTORY_OWNER_EMAILS = "owner@example.com";
+const { auth } = await import("../lib/auth/server");
+Object.assign(auth, { getSession: async () => ({ data: { user: { email: "owner@example.com", emailVerified: true } }, error: null }) });
 
 const stamp = Date.now() % 1_000_000;
 const dir = mkdtempSync(join(tmpdir(), "screenshot-regress-"));

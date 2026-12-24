@@ -20,6 +20,9 @@ import { readHarnesses } from "../lib/t3-state";
 import { readSettings, resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
 import type { Execution } from "../lib/execution";
 import type { TicketRecord } from "../lib/ticket-overrides";
+import { mayRun } from "../lib/machine-owner";
+import { readPrefsOf } from "../lib/person-settings";
+import { NO_PREFS } from "../lib/personal-registry";
 import { readRegistry, registerRepos, routeRepo, type Registry } from "../lib/repositories";
 import { ensureAwake, HostGoneError, hosts, isHibernated, WakeDeferredError, type JobHost } from "../lib/host";
 import { modalHost } from "../lib/modal-host";
@@ -47,8 +50,8 @@ hosts.sandbox = modalHost;
 
 const mine = async () => eq(jobs.machine_id, (await thisMachine()).id);
 
-/** The job is pinned to no machine, or to this one. */
-const launchableOn = (machineId: string) => or(isNull(jobs.target_machine_id), eq(jobs.target_machine_id, machineId));
+/** The job is pinned to no other machine, and its person's jobs may run here. */
+const launchableOn = (machineId: string) => mayRun(machineId, sql`${jobs.person}`, sql`${jobs.target_machine_id}`);
 
 /** Stages where a thread is working; waiting, pr, merged and failed free the slot. */
 export const IN_FLIGHT: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
@@ -544,9 +547,20 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
       );
     let inFlight = count;
     const claimed: string[] = [];
+    const asked = new Map<string, boolean>();
+    const runsHere = async ({ person, machineId: pinned }: JobDraft) => {
+      if (!person) return true;
+      const key = `${person} ${pinned ?? ""}`;
+      if (!asked.has(key)) {
+        const { rows } = await tx.execute<{ ok: boolean }>(sql`select ${mayRun(machineId, sql`${person}::text`, sql`${pinned ?? null}::text`)} as ok`);
+        asked.set(key, rows[0]!.ok === true);
+      }
+      return asked.get(key)!;
+    };
     for (const { source, draft } of ready) {
       if (inFlight >= config.factory.maxInFlight) break;
       if (draft.machineId && draft.machineId !== machineId) continue;
+      if (!(await runsHere(draft))) continue;
       const now = new Date();
       const target = targetOf(source, draft);
       const inserted = await tx
@@ -678,7 +692,7 @@ export async function withLocalImages(source: JobSource, key: string, text: stri
   }
 }
 
-export async function toLaunch() {
+export async function toLaunch(machineId: string) {
   const rows = await db
     .select()
     .from(jobs)
@@ -689,6 +703,7 @@ export async function toLaunch() {
         isNull(jobs.t3_thread_id),
         isNull(jobs.session_id),
         isNull(jobs.machine_id),
+        launchableOn(machineId),
         // An earlier attempt's sandbox still holds its login until teardown hands it back.
         isNull(jobs.sandbox_id),
         isNull(jobs.sandbox_snapshot),
@@ -844,6 +859,12 @@ export async function effectiveHarness() {
 export async function launchSettings() {
   const saved = await readSettings(db);
   return { harness: resolveHarness(saved, config.factory), execution: resolveExecution(saved) };
+}
+
+/** What the people with these jobs set for their own, looked up by a job's person. */
+export async function prefsOf(people: readonly (string | null)[]) {
+  const found = await readPrefsOf(db, people.filter((p) => p !== null));
+  return (person: string | null) => (person ? found.get(person) : undefined) ?? NO_PREFS;
 }
 
 /**

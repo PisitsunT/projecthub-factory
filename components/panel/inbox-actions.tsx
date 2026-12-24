@@ -25,6 +25,7 @@ import { followUpHint, INBOX_ACTIONS, MAX_FEEDBACK_CHARS, MAX_FOLLOW_UP_CHARS, M
 import type { InboxOutcome, IntentOutcome } from "@/lib/inbox-actions";
 import type { MergeDecision } from "@/lib/merge-decision";
 import { mergeOnGithub } from "@/lib/trusted-checks";
+import { useCan } from "./access";
 import { MergeOnGithub } from "./merge-on-github";
 
 const POLL_MS = 1_500;
@@ -132,7 +133,7 @@ function Compose({
   label: string;
   description: string;
   placeholder: string;
-  /** Text the box starts with, for the owner to edit. */
+  /** Text the box starts with, to edit before sending. */
   initial?: string;
   maxLength?: number;
   /** Sends with an empty box. */
@@ -275,11 +276,15 @@ export function InboxActions({
   const loading = (a: InboxAction) => busy?.action === a;
   const requestId = () => crypto.randomUUID();
   const onGithub = mergeOnGithub(files);
+  const work = useCan("work");
+  const merge = useCan("merge");
+  if (!work) return <p className="text-sm text-muted-foreground">You can view this, not act on it.</p>;
 
   const buttons = (
     <div className="flex flex-wrap items-center gap-2">
-      {has("approve") && onGithub && job.pr_url && <MergeOnGithub reason={onGithub} prUrl={job.pr_url} />}
-      {has("approve") && !(onGithub && job.pr_url) && (
+      {has("approve") && !merge && <p className="w-full text-sm text-muted-foreground">Someone who may merge has to approve this pull request.</p>}
+      {has("approve") && merge && onGithub && job.pr_url && <MergeOnGithub reason={onGithub} prUrl={job.pr_url} />}
+      {has("approve") && merge && !(onGithub && job.pr_url) && (
         <ApproveButton
           job={job}
           headSha={headSha}

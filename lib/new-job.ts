@@ -1,4 +1,5 @@
-import { isAllowlisted, isOwner, type SessionUser } from "@/lib/auth/owner";
+import { can, ownerEmails, type SessionUser } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import type { Harness } from "@/lib/harness";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, newJobSchema, type ImageUploadOutcome, type NewJob, type NewJobOutcome } from "@/lib/new-job-schema";
 import type { FileDraft, FiledJob, ImageFile } from "@/lib/sources/types";
@@ -14,25 +15,32 @@ import { HARNESS_GROUP, RUNS_ON_GROUP, RUNS_ON_LABELS } from "@/lib/ticket-overr
 export type NewJobDeps = {
   user: () => Promise<SessionUser | null | undefined>;
   file: (draft: FileDraft, by: string) => Promise<FiledJob>;
-  /** What the machines report; null when none has reported its harnesses yet. */
-  harnesses: () => Promise<Harness[] | null>;
-  registry: () => Promise<Registry>;
+  /** What the machines `user` can use report; null when none has reported its harnesses yet. */
+  harnesses: (user: Asker) => Promise<Harness[] | null>;
+  /** The registry with `user`'s own default repository. */
+  registry: (user: Asker) => Promise<Registry>;
+  /** Who `user` can give a task to, in lower case; the owners alone when left out. */
+  people?: (user: Asker) => Promise<string[]>;
 };
+
+/** Whoever the form is for: what it offers depends on them. */
+export type Asker = SessionUser | null | undefined;
 
 type Refused = { ok: false; message: string };
 
 /** The override labels the form's repository, harness and place stand for. */
 export async function jobLabels(
   deps: Pick<NewJobDeps, "harnesses" | "registry">,
+  user: Asker,
   { provider, execution, repo }: Pick<NewJob, "provider" | "execution" | "repo">,
 ): Promise<{ ok: true; labels: NonNullable<FileDraft["labels"]> } | Refused> {
   const labels: NonNullable<FileDraft["labels"]> = [];
-  const registry = await deps.registry();
+  const registry = await deps.registry(user);
   const target = repo ? registry.find((r) => r.repo === repo) : defaultRepo(registry);
   if (repo && !target?.enabled) return { ok: false, message: `${repo} is not an enabled repository.` };
   if (target) labels.push({ group: REPOSITORY_GROUP, name: repoLabel(registry, target) });
   if (provider) {
-    const harness = (await deps.harnesses())?.find((h) => h.id === provider && h.enabled);
+    const harness = (await deps.harnesses(user))?.find((h) => h.id === provider && h.enabled);
     if (!harness) return { ok: false, message: `No machine reports an enabled harness ${provider}.` };
     labels.push({ group: HARNESS_GROUP, name: harness.name });
   }
@@ -40,20 +48,22 @@ export async function jobLabels(
   return { ok: true, labels };
 }
 
-/** Only an owner can open the panel, so only an owner can be responsible for a task. */
-export function jobPeople({ assignee }: Pick<NewJob, "assignee">): { ok: true } | Refused {
-  return assignee && !isAllowlisted(assignee) ? { ok: false, message: `${assignee} is not an owner of this factory.` } : { ok: true };
+/** Only someone who can work on a task can have it, and a member gives none to anyone else. */
+export async function jobPeople(deps: Pick<NewJobDeps, "people">, user: Asker, { assignee }: Pick<NewJob, "assignee">): Promise<{ ok: true } | Refused> {
+  if (!assignee) return { ok: true };
+  const people = deps.people ? await deps.people(user) : ownerEmails();
+  return people.includes(assignee.trim().toLowerCase()) ? { ok: true } : { ok: false, message: `${assignee} can't be assigned tasks here.` };
 }
 
 export async function createJob(deps: NewJobDeps, input: unknown): Promise<NewJobOutcome> {
   const user = await deps.user();
-  if (!isOwner(user)) return { ok: false, status: 403, message: "Only the factory owner can start jobs." };
+  if (!can(user, "work")) return { ok: false, status: 403, message: REFUSED.work };
   const parsed = newJobSchema.safeParse(input);
   if (!parsed.success) return { ok: false, status: 400, message: parsed.error.issues[0]?.message ?? "The job is not valid." };
   const { provider, execution, repo, ...draft } = parsed.data;
-  const people = jobPeople(draft);
+  const people = await jobPeople(deps, user, draft);
   if (!people.ok) return { ...people, status: 400 };
-  const asked = await jobLabels(deps, { provider, execution, repo });
+  const asked = await jobLabels(deps, user, { provider, execution, repo });
   if (!asked.ok) return { ...asked, status: 400 };
   const { labels } = asked;
   // Kept rather than refused, so nothing written in a form that can't show what is missing is lost.
@@ -71,9 +81,9 @@ export type ImageUploadDeps = {
   upload: (image: ImageFile) => Promise<string>;
 };
 
-/** Stores an image for a job the owner is about to file; the form puts the returned markdown in the description. */
+/** Stores an image for a job someone is about to file; the form puts the returned markdown in the description. */
 export async function uploadJobImage(deps: ImageUploadDeps, file: File | null): Promise<ImageUploadOutcome> {
-  if (!isOwner(await deps.user())) return { ok: false, status: 403, message: "Only the factory owner can add images." };
+  if (!can(await deps.user(), "work")) return { ok: false, status: 403, message: REFUSED.work };
   if (!file) return { ok: false, status: 400, message: "No image was sent." };
   if (!(JOB_IMAGE_TYPES as readonly string[]).includes(file.type)) return { ok: false, status: 400, message: `${file.name} is not a PNG, JPEG, WebP or GIF image.` };
   if (file.size > MAX_JOB_IMAGE_BYTES) return { ok: false, status: 413, message: `${file.name} is larger than 4 MB.` };

@@ -24,8 +24,8 @@ export const settingsInputSchema = z.object({
 export type SettingsInput = z.input<typeof settingsInputSchema>;
 
 export type HarnessChoice = { provider: string; model: string };
-/** Where the harness came from: the panel's Settings, the runner config, or the job's repo default. */
-export type EffectiveHarness = HarnessChoice & { from: "settings" | "config" | "repo" };
+/** Where the harness came from: the panel's Settings, the runner config, the job's repo default, or what the job's person chose. */
+export type EffectiveHarness = HarnessChoice & { from: "settings" | "config" | "repo" | "person" };
 export type SettingsChoice = HarnessChoice & { execution?: Execution };
 
 export async function readSettings(database: Db): Promise<SettingsRow | null> {

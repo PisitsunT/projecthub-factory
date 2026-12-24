@@ -17,7 +17,8 @@ import type { JobSource } from "../lib/sources/types";
 import type { Execution } from "../lib/execution";
 import type { HarnessChoice } from "../lib/settings";
 import type { RepoSettingsRow } from "../db/schema";
-import { routeRepo, withRepoDefaults, type Registry } from "../lib/repositories";
+import { launchDefaults } from "../lib/person-settings";
+import { routeRepo, type Registry } from "../lib/repositories";
 import type { TicketRecord } from "../lib/ticket-overrides";
 import { sourceFor } from "../lib/sources";
 import {
@@ -29,6 +30,7 @@ import {
   leaseCodexSlot,
   machineInFlight,
   pendingLaunches,
+  prefsOf,
   recordHarness,
   recordSandbox,
   releaseLaunch,
@@ -237,20 +239,21 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   const recovered = await recoverPending(checkouts);
   const machine = await thisMachine();
   if ((await machineInFlight(machine.id)) >= config.factory.maxInFlight) return recovered;
-  const queued = (await toLaunch()).filter(({ repo, job }) => repos.includes(repo) && (job.target_machine_id === null || job.target_machine_id === machine.id));
+  const queued = (await toLaunch(machine.id)).filter(({ repo }) => repos.includes(repo));
   if (queued.length === 0) return recovered;
   const slot = { id: machine.id, repos, maxInFlight: config.factory.maxInFlight };
-  const settings = await launchSettings();
-  const harnesses = await overrideRuntime.harnesses();
+  const [settings, harnesses, prefs] = await Promise.all([launchSettings(), overrideRuntime.harnesses(), prefsOf(queued.map((q) => q.job.person))]);
   const can = capabilities();
   const planned: (LaunchEntry & { execution: Execution })[] = [];
   const waiting: { key: string; reason: string }[] = [];
   const repoDefaults: { repo: string; problems: string[] }[] = [];
   for (const { job, ...entry } of queued) {
     const asked = sourceFor(job.source).overrides(job.source_state);
-    const { defaults, problems } = withRepoDefaults(settings, registry.find((r) => r.repo === job.repo), harnesses);
-    if (problems.length > 0 && !repoDefaults.some((d) => d.repo === job.repo)) repoDefaults.push({ repo: job.repo, problems });
     const row = registry.find((r) => r.repo === job.repo);
+    const { defaults, problems } = launchDefaults(settings, row, prefs(job.person), harnesses);
+    const told = repoDefaults.flatMap((d) => d.problems);
+    const fresh = problems.filter((p) => !told.includes(p));
+    if (fresh.length > 0) repoDefaults.push({ repo: job.repo, problems: fresh });
     const image = repoImage(row, null);
     const modal = can.modal ?? (image.kind === "blocked" ? image.reason : null);
     const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, checkout: checkouts.has(job.repo) });

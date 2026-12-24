@@ -68,12 +68,15 @@ export function runsOn(job: Pick<JobRow, "execution" | "machine_id" | "sandbox_i
   return job.machine_id ? { kind: "local", machineId: job.machine_id } : null;
 }
 
+/** What stands for a machine the viewer doesn't see: someone else's, a new one, or one that is gone. */
+export const HIDDEN_MACHINE = "a machine you don't see";
+
 export function whereLine(where: RunsOn, machineName: string | null) {
   switch (where.kind) {
     case "modal":
       return "Cloud sandbox";
     case "local":
-      return `Local · ${machineName ?? where.machineId}`;
+      return `Local · ${machineName ?? HIDDEN_MACHINE}`;
     default: {
       const never: never = where;
       throw new Error(`unknown place ${String(never)}`);

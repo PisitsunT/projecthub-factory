@@ -1,9 +1,13 @@
 "use client";
 
 import { ChevronDownIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { claimMachine, releaseMachine, shareMachine } from "@/app/actions/personal";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { toastManager } from "@/components/ui/toast";
 import type { MachineRow } from "@/db/schema";
 import {
   isOnline,
@@ -14,7 +18,9 @@ import {
   type Inventory,
   type Known,
 } from "@/lib/machine";
+import type { MachineOutcome } from "@/lib/machine-owner";
 import { cn } from "@/lib/utils";
+import { useCan } from "./access";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { Time, useNow } from "./time";
@@ -204,7 +210,76 @@ function Facts({ machine, inventory }: { machine: MachineRow; inventory: Invento
   );
 }
 
-function MachineSection({ machine, now }: { machine: MachineRow; now: number | null }) {
+/** Whose the machine is, with what the viewer can do about it. The live feed brings the change back. */
+function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
+  const mayWork = useCan("work");
+  const admin = useCan("admin");
+  const [pending, startTransition] = useTransition();
+  const mine = machine.person === me;
+  const isNew = machine.person === null && !machine.shared;
+  const run = (send: (id: string) => Promise<MachineOutcome>) =>
+    startTransition(async () => {
+      const outcome = await send(machine.id).catch((e: unknown): MachineOutcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+      toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
+    });
+  return (
+    <span className="ml-auto flex items-center gap-2">
+      <Badge variant={mine ? "secondary" : "outline"} className="rounded-md font-normal">
+        {mine ? "Yours: runs your jobs" : machine.shared ? "Shared: runs the jobs of anyone without a machine" : "New: not set up yet"}
+      </Badge>
+      {mayWork && isNew && (
+        <Button variant="outline" size="sm" disabled={pending} onClick={() => run(claimMachine)}>
+          This is mine
+        </Button>
+      )}
+      {admin && isNew && (
+        <Button variant="outline" size="sm" disabled={pending} onClick={() => run((id) => shareMachine(id, true))}>
+          Share with everyone
+        </Button>
+      )}
+      {admin && machine.shared && (
+        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run((id) => shareMachine(id, false))}>
+          Stop sharing
+        </Button>
+      )}
+      {mayWork && mine && (
+        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run(releaseMachine)}>
+          Release
+        </Button>
+      )}
+    </span>
+  );
+}
+
+/** Claims a machine by its ID, since a new one isn't on a member's page until it is theirs. */
+function AddMine() {
+  const [id, setId] = useState("");
+  const [pending, startTransition] = useTransition();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    startTransition(async () => {
+      const outcome = await claimMachine(id).catch((e: unknown): MachineOutcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+      toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
+      if (outcome.ok) setId("");
+    });
+  };
+  return (
+    <form onSubmit={submit} className="mb-6 flex flex-col gap-2 rounded-lg border p-4">
+      <label htmlFor="machine-id" className="text-sm font-medium">
+        Add your machine
+      </label>
+      <p className="text-xs text-muted-foreground">Install the runner on it, then enter the machine ID the installer printed. It runs your jobs, and nobody else sees it.</p>
+      <div className="flex gap-2">
+        <Input id="machine-id" value={id} onChange={(event) => setId(event.target.value)} placeholder="Machine ID" autoComplete="off" className="max-w-md font-mono" />
+        <Button type="submit" variant="outline" disabled={pending || id.trim() === ""}>
+          Add
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function MachineSection({ machine, me, now }: { machine: MachineRow; me: string; now: number | null }) {
   const heartbeat = parseHeartbeat(machine.heartbeat);
   const inventory = parseInventory(machine.inventory);
   const online = now === null ? null : isOnline(machine.last_seen_at, now);
@@ -226,6 +301,7 @@ function MachineSection({ machine, now }: { machine: MachineRow; now: number | n
             Last heartbeat <Time date={machine.last_seen_at} />
             {now !== null && ` · ${ago(now - machine.last_seen_at.getTime())}`}
           </span>
+          <MachineOwner machine={machine} me={me} />
         </div>
         <Facts machine={machine} inventory={inventory} />
       </header>
@@ -238,8 +314,12 @@ function MachineSection({ machine, now }: { machine: MachineRow; now: number | n
   );
 }
 
-export function Machines({ machines }: { machines: Feed<MachineRow> }) {
+export function Machines({ machines, me }: { machines: Feed<MachineRow>; me: string }) {
   const { rows, status } = useFeed(machines, "/api/live/machines");
+  const mayWork = useCan("work");
+  const admin = useCan("admin");
+  // An owner sees new machines in the list and claims them there.
+  const asksForId = mayWork && !admin;
   const now = useNow(CLOCK_TICK_MS);
   const onlineMachines =
     now === null ? null : rows.filter((m) => isOnline(m.last_seen_at, now)).length;
@@ -257,19 +337,20 @@ export function Machines({ machines }: { machines: Feed<MachineRow> }) {
       <PanelHeader title="Machines" />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-6xl p-4 md:p-6">
+          {asksForId && <AddMine />}
           {rows.length === 0 ? (
             <Empty className="border">
               <EmptyHeader>
                 <EmptyTitle>No machines yet</EmptyTitle>
                 <EmptyDescription>
-                  A machine appears here as soon as its runner sends its first heartbeat.
+                  {asksForId ? "Your own machines and the shared ones appear here." : "A machine appears here as soon as its runner sends its first heartbeat."}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
             <div className="flex flex-col divide-y">
               {sorted.map((machine) => (
-                <MachineSection key={machine.id} machine={machine} now={now} />
+                <MachineSection key={machine.id} machine={machine} me={me} now={now} />
               ))}
             </div>
           )}

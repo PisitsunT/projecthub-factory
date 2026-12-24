@@ -16,7 +16,8 @@ import { isFinished } from "@/lib/archive";
 import { STAGES, type Stage } from "@/lib/events";
 import { stopLine } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import { cardHref, harnessLine, showsDecision, whereLine, type BoardCard } from "./cards";
+import { useCan } from "./access";
+import { cardHref, harnessLine, HIDDEN_MACHINE, showsDecision, whereLine, type BoardCard } from "./cards";
 import { EvidenceLine } from "./evidence";
 import { formatUsd, spendOf } from "./format";
 import { jobsHref } from "./job-view";
@@ -138,7 +139,8 @@ export function JobList({
     closeHref: selected ? jobsHref("list", undefined, archived) : null,
   });
   // A job archived elsewhere, or moved on, drops out of the selection with its row.
-  const chosen = useMemo(() => cards.filter((c) => pickable(c) && picked.has(c.id)), [cards, picked]);
+  const mayWork = useCan("work");
+  const chosen = useMemo(() => cards.filter((c) => mayWork && pickable(c) && picked.has(c.id)), [cards, picked, mayWork]);
   const pick = (ids: readonly string[], on: boolean) =>
     setPicked((current) => {
       const next = new Set(current);
@@ -191,7 +193,7 @@ export function JobList({
           const rows = cards.filter((c) => c.stage === stage);
           if (rows.length === 0) return null;
           const open = !closed.includes(stage);
-          const pickableIds = rows.filter(pickable).map((c) => c.id);
+          const pickableIds = rows.filter((c) => mayWork && pickable(c)).map((c) => c.id);
           const pickedHere = pickableIds.filter((id) => picked.has(id)).length;
           return (
             <section key={stage} aria-label={STAGE_META[stage].label}>
@@ -236,14 +238,14 @@ export function JobList({
                         >
                           {cursor === card.id && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-foreground" />}
                           <PickCell>
-                            {pickable(card) && (
+                            {mayWork && pickable(card) && (
                               <Checkbox aria-label={`Select ${card.jobKey}`} checked={picked.has(card.id)} onCheckedChange={(on) => pick([card.id], on)} />
                             )}
                           </PickCell>
                           <Row
                             card={card}
                             href={openHref(card, archived)}
-                            machineName={card.machineId && (machines.get(card.machineId)?.name ?? card.machineId)}
+                            machineName={card.machineId && (machines.get(card.machineId)?.name ?? HIDDEN_MACHINE)}
                             agentsBySession={agentsBySession}
                             open={isOpen(card)}
                             onFocus={() => setCursor(card.id)}

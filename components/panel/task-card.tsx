@@ -11,6 +11,8 @@ import type { MachineRow, TaskRow } from "@/db/schema";
 import type { TaskOutcome } from "@/lib/task-actions";
 import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
 import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
+import { useCan } from "./access";
+import { HIDDEN_MACHINE } from "./cards";
 
 /** Runs one task action at a time and says how it went. */
 export function useTaskAction() {
@@ -23,7 +25,7 @@ export function useTaskAction() {
   return { pending, run };
 }
 
-/** An owner by the part of their email before the @, with the whole address on hover. */
+/** A person by the part of their email before the @, with the whole address on hover. */
 export function Assignee({ email }: { email: string }) {
   return (
     <span className="flex min-w-0 items-center gap-1" title={`Assigned to ${email}`}>
@@ -35,9 +37,11 @@ export function Assignee({ email }: { email: string }) {
 
 type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when">;
 
-/** Start, or that the task doesn't say enough yet; its page says what is missing. */
+/** Start, or that the task doesn't say enough yet; its page says what is missing. Nothing for a viewer. */
 export function StartButton({ task, size = "xs" }: { task: Startable; size?: "xs" | "sm" }) {
   const { pending, run } = useTaskAction();
+  const work = useCan("work");
+  if (!work) return null;
   const missing = missingToStart(task);
   if (missing.length > 0) {
     return (
@@ -58,7 +62,7 @@ export function StartButton({ task, size = "xs" }: { task: Startable; size?: "xs
 export function TaskCard({ task, machines }: { task: TaskRow; machines: ReadonlyMap<string, MachineRow> }) {
   const key = taskKey(task.number);
   const issue = task.issue_url && issueRef(task.issue_url);
-  const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? task.machine_id);
+  const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? HIDDEN_MACHINE);
   return (
     <div data-card={task.id} className="relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input">
       <Link href={taskPath(key)} aria-label={`Open ${key}`} className="absolute inset-0 rounded-lg" />

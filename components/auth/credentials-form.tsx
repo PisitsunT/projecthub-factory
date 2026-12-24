@@ -18,7 +18,7 @@ type Credentials = { email: string; password: string };
 
 const MODES = {
   "sign-in": {
-    description: "Sign in with the owner account.",
+    description: "Sign in to the factory.",
     submit: "Sign in",
     pending: "Signing in",
     passwordAutoComplete: "current-password",
@@ -26,7 +26,7 @@ const MODES = {
     call: (credentials: Credentials) => authClient.signIn.email(credentials),
   },
   "sign-up": {
-    description: "Create the owner account. You confirm the email with a code next.",
+    description: "Create an account with the email an owner added to the team. You confirm the email with a code next.",
     submit: "Create account",
     pending: "Creating account",
     passwordAutoComplete: "new-password",

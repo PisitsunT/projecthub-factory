@@ -4,7 +4,7 @@ import { db } from "@/db/client";
 import { taskImages } from "@/db/schema";
 import { JOB_IMAGE_TYPES } from "@/lib/new-job-schema";
 
-/** One image a Board task embeds; the proxy lets only the owner through. An id is never reused, so its URL always means the same image. */
+/** One image a Board task embeds; the proxy lets only the team through. An id is never reused, so its URL always means the same image. */
 export async function GET(_request: Request, { params }: RouteContext<"/api/tasks/images/[id]">) {
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) return Response.json({ error: "invalid image" }, { status: 400 });

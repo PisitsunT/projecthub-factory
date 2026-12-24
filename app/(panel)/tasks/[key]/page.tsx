@@ -3,20 +3,24 @@ import { Suspense } from "react";
 import { PageSkeleton, RowsSkeleton } from "@/components/panel/skeletons";
 import { TaskDetail } from "@/components/panel/task-detail";
 import { db } from "@/db/client";
-import { ownerEmails } from "@/lib/auth/owner";
 import { jobsQuery, load, machinesQuery, taskCommentsQuery, taskIdForKey, taskQuery } from "@/lib/live-queries";
-import { readRegistry } from "@/lib/repositories";
+import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
+import { peopleFor } from "@/lib/members";
+import { panelRepos } from "@/lib/new-job-deps";
 
 async function Task({ params }: { params: Promise<{ key: string }> }) {
-  // Checks the owner before anything is read.
+  // Checks the session before anything is read.
   const id = await taskIdForKey((await params).key);
   if (!id) notFound();
-  const [task, comments, jobs, machines, registry] = await Promise.all([
+  const user = await assertUser();
+  const scope = await assertScope();
+  const [task, comments, jobs, machines, registry, people] = await Promise.all([
     load(taskQuery(id)),
     load(taskCommentsQuery(id)),
-    load(jobsQuery()),
-    load(machinesQuery()),
-    readRegistry(db),
+    load(jobsQuery(scope)),
+    load(machinesQuery(await assertMachineScope())),
+    panelRepos(user),
+    peopleFor(db, user),
   ]);
   return (
     <TaskDetail
@@ -26,8 +30,8 @@ async function Task({ params }: { params: Promise<{ key: string }> }) {
       comments={comments}
       jobs={jobs}
       machines={machines}
-      registry={registry.map((r) => ({ repo: r.repo, display_name: r.display_name, enabled: r.enabled, is_default: r.is_default }))}
-      owners={ownerEmails()}
+      registry={registry}
+      people={people}
     />
   );
 }

@@ -219,7 +219,7 @@ const realLog = console.log;
 const realError = console.error;
 
 try {
-  // Add repository: owner only, only what the App reaches and nothing registered, then the row, its intent and its label.
+  // Add repository: whoever can work, only what the App reaches and nothing registered, then the row, its intent and its label.
   await insert(`${NS}/taken`, null);
   const installable = { repos: [{ repo: `${NS}/taken`, private: false, description: null }, { repo: `${NS}/fresh`, private: true, description: "d" }], manageUrl: "https://github.com/settings/installations/1" };
   const labels: unknown[] = [];
@@ -230,10 +230,13 @@ try {
     create: (repo: string, by: string) => actions.writeNewRepository(db, repo, by, new Date()),
     syncLabels: async (groups: unknown) => (labels.push(groups), { created: [], problems: [] }),
   });
-  for (const user of [null, { email: "x@example.com", emailVerified: true }]) {
-    assert.equal((await actions.listAddable(addDeps(user))).ok, false, "only the owner lists");
+  const member = { email: "x@example.com", emailVerified: true, access: { role: "member" as const, canMerge: false } };
+  for (const user of [null, { email: "x@example.com", emailVerified: true }, { ...member, access: { role: "viewer" as const, canMerge: false } }]) {
+    assert.equal((await actions.listAddable(addDeps(user))).ok, false, "only someone who can work lists");
     assert.equal((await actions.addRepository(addDeps(user), { repo: `${NS}/fresh` })).ok, false, "or adds");
   }
+  assert.equal((await actions.listAddable(addDeps(member))).ok, true, "a member lists");
+  assert.match(JSON.stringify(await actions.addRepository(addDeps(member), { repo: `${NS}/taken` })), /already registered/, "and may add");
   const listed = await actions.listAddable(addDeps());
   assert.deepEqual(listed.ok && listed.repos.map((r) => r.repo), [`${NS}/fresh`], "registered repos are left out");
   assert.equal(listed.ok && listed.manageUrl, "https://github.com/settings/installations/1");

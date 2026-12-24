@@ -28,8 +28,20 @@ const loaded = () => {
   }
 };
 
+/** What to enter on the panel's Machines page to make this machine yours; a config that can't be read doesn't fail the install. */
+async function printMachineId() {
+  try {
+    const { thisMachine } = await import("../runner/heartbeat");
+    const { id, name } = await thisMachine();
+    console.log(`machine ID ${id} (${name}); add it on the panel's Machines page`);
+  } catch (error) {
+    console.log(`machine ID unknown: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 if (isWindows) {
   await installRunnerWindows(process.argv.slice(2));
+  if (!["--uninstall", "--dry-run"].some((flag) => process.argv.includes(flag))) await printMachineId();
   process.exit(0);
 }
 
@@ -82,3 +94,6 @@ if (changed && loaded()) {
 const wasLoaded = loaded();
 if (changed || !wasLoaded) launchctl("bootstrap", domain, plistPath);
 console.log(`${changed ? "installed" : wasLoaded ? "unchanged" : "loaded"} ${LABEL}; log ${logPath}`);
+await printMachineId();
+// The database client the import above opens would keep this process alive.
+process.exit(0);

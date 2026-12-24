@@ -89,7 +89,7 @@ EOF
 chmod 600 .env.local
 ```
 
-`FACTORY_OWNER_EMAILS` takes several addresses separated by commas; each can open the panel and be assigned tasks. `FACTORY_PANEL_URL` is the domain step 8 gives you; links to tasks, in pull requests and Slack, start with it.
+`FACTORY_OWNER_EMAILS` takes several addresses separated by commas; each is an owner, who can do everything in the panel. Add the rest of the team on the panel's **Team** page, as [members or viewers](docs/operations.md#team). `FACTORY_PANEL_URL` is the domain step 8 gives you; links to tasks, in pull requests and Slack, start with it.
 
 Deploy `neon.ts` to `main`, which turns on Neon Auth and deploys the ingest Function. The GitHub App doesn't exist yet, so pass a placeholder for its webhook secret. Step 6 replaces it.
 
@@ -179,7 +179,7 @@ bun scripts/install-runner.ts
 tail -f ~/Library/Logs/projecthub-factory/runner.log
 ```
 
-This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and your Mac appears under **Machines** in the panel. The runner still needs a repo to work in, which the next section adds.
+This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and an owner sees your Mac under **Machines** in the panel. Once more people work in the factory, each enters the machine ID the installer printed there, and their jobs run on their own machine; an owner can share one with everyone ([Team](docs/operations.md#team)). The runner still needs a repo to work in, which the next section adds.
 
 ### On Windows
 
@@ -245,7 +245,7 @@ The Jobs page and the Inbox have a repository filter in the header. It is kept i
 
 Before a task can start it needs a **Kind of work** (bug, feature, refactor, chore or docs) and a description, and a bug or a feature also needs **Done when**, in its own field or under a heading such as `## Acceptance criteria` in the description. One that lacks something stays in the backlog, marked **Needs details**, and its page lists what is missing. The agent follows the kind's playbook in `playbooks/kinds`.
 
-A task can name an **Assignee**, the owner responsible for it, which changes nothing about how it runs, and a **Machine**. A task with a machine waits for that machine, also while it is off; any other goes to the first runner with room. Click a task's key or card to open its page: the text, the comments, and Start, Edit, Move to backlog, and Cancel or Stop.
+A task can name an **Assignee**, the person responsible for it, whose own machine runs it if they have one, and a **Machine**. A task with a machine waits for that machine, also while it is off; any other goes to the first runner with room that may take it. Click a task's key or card to open its page: the text, the comments, and Start, Edit, Move to backlog, and Cancel or Stop.
 
 To run one task on another harness or place than Settings, pick it in the form. For a Linear issue, add a child of the **Harness** or **Runs on** label group, and to send it to another repo than the default, a child of **Repository**; `bun scripts/sync-linear-labels.ts` creates the groups ([Per-ticket overrides](docs/operations.md#per-ticket-overrides), [Repositories](#repositories)).
 
@@ -319,7 +319,7 @@ It waits for Vercel's production deploy (which runs the migrations), stops the r
 ## Troubleshooting
 
 - **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
-- **A task keeps waiting for a runner.** Check **Machines**: the machine it names, or any machine, must be online with fewer jobs than `maxInFlight`.
+- **A task keeps waiting for a runner.** Check **Machines**: the machine it names, else its person's own, else a shared one, must be online with fewer jobs than `maxInFlight`.
 - **A Linear issue isn't picked up.** Check that the runner's config has `linearApiKey`. Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
 - **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the owner account steps](docs/operations.md#panel-access-and-deploys).

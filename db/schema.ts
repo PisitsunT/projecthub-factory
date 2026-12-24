@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { STAGES } from "../lib/events";
 import type { AssessmentInput } from "../lib/assessment";
+import type { MemberRole } from "../lib/auth/roles";
 import type { CheckSource, EvidenceCheck, EvidenceSummary, Producer } from "../lib/evidence";
 import { DEFAULT_EXECUTION, type Execution } from "../lib/execution";
 import type { Autonomy, MergeDecision } from "../lib/merge-decision";
@@ -91,9 +92,12 @@ export const runs = pgTable(
     started_at: ts("started_at").notNull(),
     last_event_at: ts("last_event_at").notNull(),
     model: text("model"),
+    /** Whose job it works on and who filed it; triggers (migrations 0045 and 0046) copy both from the job. Null for a run of no job. */
+    person: text("person"),
+    created_by: text("created_by"),
     ...tokens(),
   },
-  (t) => [index("runs_last_event_at_idx").on(t.last_event_at)],
+  (t) => [index("runs_last_event_at_idx").on(t.last_event_at), index("runs_job_key_idx").on(t.job_key)],
 );
 
 export const agents = pgTable(
@@ -109,6 +113,9 @@ export const agents = pgTable(
     status: agentStatus("status").notNull().default("running"),
     started_at: ts("started_at").notNull(),
     ended_at: ts("ended_at"),
+    /** Its run's, kept by the same triggers. */
+    person: text("person"),
+    created_by: text("created_by"),
     ...tokens(),
   },
   (t) => [index("agents_session_idx").on(t.session_id)],
@@ -167,6 +174,13 @@ export const jobs = pgTable(
     machine_id: text("machine_id"),
     /** The only machine that may launch the job; null lets any. machine_id says which one holds it. */
     target_machine_id: text("target_machine_id"),
+    /**
+     * Whose job it is, by email in lower case: a Board task's assignee, kept in step by triggers
+     * from migration 0045, so no writer has to. Null when nobody has it. See lib/scope.ts.
+     */
+    person: text("person"),
+    /** Who filed its Board task, who sees it too; set by a trigger when the job is inserted. */
+    created_by: text("created_by"),
     /** What kind of work it is, which picks its playbook; null when its source doesn't say. */
     kind: text("kind").$type<TaskKind>(),
     /** The T3 provider instance and model this attempt's thread was launched with; null before a launch. */
@@ -224,7 +238,7 @@ export const tasks = pgTable(
     /** The harness, place and repository asked for, by the names lib/ticket-overrides.ts matches. */
     overrides: jsonb("overrides").$type<SourceOverrides>().notNull(),
     tags: jsonb("tags").$type<string[]>().notNull().default([]),
-    /** The owner responsible for it, by email; it changes nothing about how the task runs. */
+    /** Whose task it is, by email: it runs on that person's machines with their settings. A member sees the ones they have and the ones they filed. */
     assignee: text("assignee"),
     /** The only machine that may run it; null lets any runner take it. */
     machine_id: text("machine_id"),
@@ -405,7 +419,11 @@ export const machines = pgTable("machines", {
   heartbeat: jsonb("heartbeat").notNull(),
   inventory: jsonb("inventory"),
   inventory_at: ts("inventory_at"),
-});
+  /** Whose machine it is, by email; it then runs their jobs and those nobody has. Set on the Machines page, never by the runner; see lib/machine-owner.ts. */
+  person: text("person"),
+  /** Everyone sees it, and it runs the jobs of whoever has no machine. An owner says so on the Machines page. */
+  shared: boolean("shared").notNull().default(false),
+}, (t) => [check("machines_shared_check", sql`not (${t.shared} and ${t.person} is not null)`)]);
 
 /** Factory-wide settings the panel edits; the one row has id "factory". */
 export const settings = pgTable("settings", {
@@ -506,6 +524,56 @@ export const repoSettings = pgTable(
   ],
 );
 
+/** The team besides the owners, whose addresses are in FACTORY_OWNER_EMAILS. See lib/auth/roles.ts. */
+export const members = pgTable(
+  "members",
+  {
+    /** In lower case, as the session's address is compared. */
+    email: text("email").primaryKey(),
+    role: text("role").$type<MemberRole>().notNull(),
+    /** Whether a member may approve a merge; never true for a viewer. */
+    can_merge: boolean("can_merge").notNull().default(false),
+    created_at: ts("created_at").notNull().defaultNow(),
+    updated_at: ts("updated_at").notNull().defaultNow(),
+    /** The owner's email from the session. */
+    updated_by: text("updated_by").notNull(),
+  },
+  (t) => [
+    check("members_email_lower_check", sql`${t.email} = lower(${t.email})`),
+    check("members_viewer_merge_check", sql`${t.role} = 'member' or not ${t.can_merge}`),
+  ],
+);
+
+/** What one person's jobs start on; null leaves it to the factory's settings. See lib/person-settings.ts. */
+export const personSettings = pgTable(
+  "person_settings",
+  {
+    email: text("email").primaryKey(),
+    provider: text("provider"),
+    model: text("model"),
+    execution: text("execution").$type<Execution>(),
+    /** The repository their new tasks go to when they name none. */
+    default_repo: text("default_repo"),
+    updated_at: ts("updated_at").notNull(),
+  },
+  (t) => [check("person_settings_harness_check", sql`(${t.provider} is null) = (${t.model} is null)`)],
+);
+
+/** One person's choices for one repository, over what the factory's registry says. */
+export const personRepos = pgTable(
+  "person_repos",
+  {
+    email: text("email").notNull(),
+    repo: text("repo").notNull(),
+    /** Left out of what their new tasks can pick. */
+    hidden: boolean("hidden").notNull().default(false),
+    provider: text("provider"),
+    execution: text("execution").$type<Execution>(),
+    updated_at: ts("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.email, t.repo] })],
+);
+
 export const auditAction = pgEnum("audit_action", ["merge_requested", "merge_succeeded", "merge_failed", "sandbox_login_failed", "merge_decided", "override_fallback", "follow_up_filed", "review_dropped", "job_archived", "job_unarchived"]);
 export const auditResult = pgEnum("audit_result", ["ok", "head_moved", "not_mergeable", "refused", "error"]);
 
@@ -541,6 +609,9 @@ export type IntentKind = IntentRow["kind"];
 export type MachineRow = typeof machines.$inferSelect;
 export type SettingsRow = typeof settings.$inferSelect;
 export type RepoSettingsRow = typeof repoSettings.$inferSelect;
+export type MemberRow = typeof members.$inferSelect;
+export type PersonSettingsRow = typeof personSettings.$inferSelect;
+export type PersonRepoRow = typeof personRepos.$inferSelect;
 export type AuditRow = typeof auditLog.$inferSelect;
 export type JobEvidenceRow = typeof jobEvidence.$inferSelect;
 export type NotificationSettingsRow = typeof notificationSettings.$inferSelect;

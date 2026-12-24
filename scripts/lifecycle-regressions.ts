@@ -321,7 +321,7 @@ try {
     [null, null, null, null, null, true],
     "it holds nothing and is unlinked with the Q&A kept",
   );
-  assert.ok((await toLaunch()).some((e) => e.key === R2), "so it relaunches");
+  assert.ok((await toLaunch(TEST_MACHINE_ID)).some((e) => e.key === R2), "so it relaunches");
   answered.delete(R2);
 
   // An answer to a job whose sandbox timed out: its slot goes too, so it relaunches.
@@ -332,7 +332,7 @@ try {
   await assert.rejects(resumeAnswered(), /deployed ingest function/);
   const r1 = await row(R1);
   assert.deepEqual([r1.sandbox_id, r1.codex_slot, r1.t3_thread_id, r1.machine_id], [null, null, null, null], JSON.stringify(r1));
-  assert.ok((await toLaunch()).some((e) => e.key === R1), "so it relaunches");
+  assert.ok((await toLaunch(TEST_MACHINE_ID)).some((e) => e.key === R1), "so it relaunches");
   answered.clear();
 
   // maxParallel caps running sandboxes whatever their stage or slot: two answers to hibernated Claude Code jobs wake one at a time.

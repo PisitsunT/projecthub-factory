@@ -12,6 +12,7 @@ const { TEST_MACHINE_ID } = await import("../lib/config");
 const { config } = await import("../runner/config");
 const { SOURCES, parseJob } = await import("../lib/sources");
 const { allows, inboxItems, inboxKind, INBOX_ACTIONS, MAX_RETRY_NOTE_CHARS } = await import("../lib/inbox");
+const { REFUSED } = await import("../lib/auth/roles");
 const inbox = await import("../lib/inbox-actions");
 const { retryJob } = await import("../runner/inbox");
 const { claim, launchMessage } = await import("../runner/ops");
@@ -71,7 +72,7 @@ try {
   assert.equal(inboxKind(await row(A)), "failed");
   assert.deepEqual(inboxItems([await row(A)]).map((i) => i.kind), ["failed"]);
   const rid = crypto.randomUUID();
-  assert.deepEqual(await inbox.retryFailed(deps(null), aId, rid, ""), { ok: false, message: "Only the factory owner can act on the inbox." });
+  assert.deepEqual(await inbox.retryFailed(deps(null), aId, rid, ""), { ok: false, message: REFUSED.work });
   assert.deepEqual(await inbox.retryFailed(deps(), aId, "nope", ""), { ok: false, message: "The request is not valid." });
   assert.deepEqual(await inbox.retryFailed(deps(), aId, rid, "x".repeat(MAX_RETRY_NOTE_CHARS + 1)), { ok: false, message: "The note is too long." });
   assert.equal((await intentsOf(aId)).length, 0, "refusals record nothing");

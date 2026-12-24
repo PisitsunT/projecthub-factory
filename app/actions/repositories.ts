@@ -2,7 +2,7 @@
 
 import { db } from "@/db/client";
 import { machines } from "@/db/schema";
-import { auth } from "@/lib/auth/server";
+import { panelUser } from "@/lib/auth/server";
 import type { RepoName } from "@/lib/github/app";
 import { branchExists, installationRepos } from "@/lib/github/installation";
 import { reportedHarnesses } from "@/lib/machine";
@@ -29,7 +29,7 @@ import {
 } from "@/lib/repositories";
 import { syncPanelLabels } from "@/lib/sources";
 
-const user = async () => (await auth.getSession()).data?.user;
+const user = panelUser;
 const registry = () => readRegistry(db);
 const installable = () => installationRepos();
 const request = (kind: "onboard_repo" | "rebuild_repo_image", repo: string) => writeRepoRequest(db, kind, repo, new Date());
