@@ -3,14 +3,14 @@ import { cache } from "react";
 import { db } from "@/db/client";
 import { withAccess } from "@/lib/members";
 import { machineScopeOf, scopeOf } from "@/lib/scope";
-import { accessOf, isOwner } from "./owner";
+import { accessOf, can } from "./owner";
 
 export const auth = createNeonAuth({
   baseUrl: process.env.NEON_AUTH_BASE_URL!,
   cookies: { secret: process.env.NEON_AUTH_COOKIE_SECRET! },
 });
 
-/** Who is signed in, with what the team list lets them do. A session alone says only who they are. */
+/** Who is signed in, with what they are in each project. A session alone says only who they are. */
 export const panelUser = async () => withAccess(db, (await auth.getSession()).data?.user);
 
 const NO_SESSION = "a panel session is required";
@@ -31,7 +31,6 @@ export const assertScope = async () => scopeOf(await assertUser())!;
 /** Whose machines they see. */
 export const assertMachineScope = async () => machineScopeOf(await assertUser())!;
 
-export const assertOwner = cache(async () => {
-  const { data } = await auth.getSession();
-  if (!isOwner(data?.user)) throw new Error("an owner session is required");
+export const assertAdmin = cache(async () => {
+  if (!can(await panelUser(), "admin")) throw new Error("an admin session is required");
 });

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { RepoSettingsRow } from "@/db/schema";
 import { baseBranch } from "@/lib/base-branch";
@@ -17,7 +18,7 @@ import { parseDetail, STATE_LABELS, stateLine, type OnboardingState } from "@/li
 import { CHECKS, RECIPE_PATH } from "@/lib/recipe";
 import type { AddableOutcome } from "@/lib/repo-onboarding";
 import { cn } from "@/lib/utils";
-import { useCan } from "./access";
+import { useCan, useCanIn } from "./access";
 import { ShortTime } from "./time";
 
 const BADGE: Record<OnboardingState, "info" | "warning" | "success" | "error"> = {
@@ -56,9 +57,16 @@ export const onboardingLine = (row: RepoSettingsRow) => (row.onboarding_state ? 
 
 type Addable = Extract<AddableOutcome, { ok: true }>;
 
-/** Lists the repos the GitHub App reaches that are not registered, and adds the one picked. */
-export function AddRepository() {
+const NO_PROJECT = "none";
+
+/** Lists the repos the GitHub App reaches that are not registered, and adds the one picked to one of `projects`, those the viewer runs. */
+export function AddRepository({ projects }: { projects: readonly { id: string; name: string }[] }) {
   const router = useRouter();
+  const admin = useCan("admin");
+  const projectItems = [...projects.map((p) => ({ value: p.id, label: p.name })), ...(admin ? [{ value: NO_PROJECT, label: "No project: only admins see it" }] : [])];
+  const [project, setProject] = useState<string | null>(null);
+  // A project deleted since is not in the list any more.
+  const chosen = projectItems.find((item) => item.value === project)?.value ?? projectItems[0]?.value ?? NO_PROJECT;
   const [open, setOpen] = useState(false);
   const [addable, setAddable] = useState<Addable | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -80,7 +88,7 @@ export function AddRepository() {
     setFailure(null);
     setAdding(repo);
     startTransition(async () => {
-      const outcome = await addRepository({ repo });
+      const outcome = await addRepository({ repo, ...(chosen !== NO_PROJECT && { project: chosen }) });
       setAdding(null);
       if (!outcome.ok) {
         setFailure(outcome.message);
@@ -124,6 +132,23 @@ export function AddRepository() {
             <p className="text-sm text-warning">{note}</p>
           ) : (
             <>
+              {projectItems.length > 1 && (
+                <Field>
+                  <FieldLabel htmlFor="add-repository-project">Project</FieldLabel>
+                  <Select items={projectItems} value={chosen} disabled={pending} onValueChange={(value) => value !== null && setProject(value)}>
+                    <SelectTrigger id="add-repository-project" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {projectItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </Field>
+              )}
               <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter repositories" aria-label="Filter repositories" autoFocus />
               <div className="max-h-80 min-h-24 overflow-y-auto rounded-md border">
                 {!addable && !failure && (
@@ -252,13 +277,14 @@ function Secrets({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesS
   );
 }
 
-/** Where onboarding stands, the recipe and the warm image, with Retry; an owner also gets the secrets and Rebuild. */
+/** Where onboarding stands, the recipe and the warm image, with Retry; an owner of its project also gets the secrets and Rebuild. */
 export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesSecrets: boolean }) {
   const router = useRouter();
   const detail = parseDetail(row.onboarding_detail);
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const admin = useCan("admin");
+  const manage = useCanIn("manage", row.project_id);
+  const work = useCanIn("work", row.project_id);
   const state = row.onboarding_state;
   const act = (action: (input: { repo: string }) => Promise<{ ok: true } | { ok: false; message: string }>) => {
     setFailure(null);
@@ -335,12 +361,14 @@ export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSetting
           {versions && ` · ${IMAGE_COMPONENTS.filter((c) => versions[c]).map((c) => `${componentName(c)} ${versions[c]}`).join(", ")}`}
         </p>
       )}
-      {admin && <Secrets key={(detail.secretsSet ?? []).join(",")} row={row} panelTakesSecrets={panelTakesSecrets} />}
+      {manage && <Secrets key={(detail.secretsSet ?? []).join(",")} row={row} panelTakesSecrets={panelTakesSecrets} />}
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={pending || Boolean(detail.run)} onClick={() => act(retryOnboarding)}>
-          {state ? "Retry onboarding" : "Onboard"}
-        </Button>
-        {admin && recipe && (
+        {work && (
+          <Button variant="outline" size="sm" disabled={pending || Boolean(detail.run)} onClick={() => act(retryOnboarding)}>
+            {state ? "Retry onboarding" : "Onboard"}
+          </Button>
+        )}
+        {manage && recipe && (
           <Button variant="outline" size="sm" disabled={pending || state === "needs_input" || detail.run?.kind === "agent"} onClick={() => act(rebuildRepositoryImage)}>
             Rebuild image
           </Button>

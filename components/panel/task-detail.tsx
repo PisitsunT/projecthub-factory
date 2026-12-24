@@ -24,10 +24,11 @@ import { toastManager } from "@/components/ui/toast";
 import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
+import type { Person } from "@/lib/people";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
-import { useCan, useMe } from "./access";
+import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
 import { jobsHref } from "./job-view";
 import type { PanelRepo } from "./live-panel";
@@ -195,7 +196,7 @@ export function TaskDetail({
   jobs: Feed<JobRow>;
   machines: Feed<MachineRow>;
   registry: readonly PanelRepo[];
-  people: readonly string[];
+  people: readonly Person[];
 }) {
   const { rows: taskRows, status } = useFeed(taskFeed, `/api/live/tasks/${id}`);
   const { rows: comments } = useFeed(commentFeed, `/api/live/tasks/${id}/comments`);
@@ -203,10 +204,10 @@ export function TaskDetail({
   const { rows: machineRows } = useFeed(machines, "/api/live/machines");
   const harnesses = useMemo(() => (reportedHarnesses(machineRows, 0) ?? []).filter((h) => h.enabled), [machineRows]);
   const { pending, run } = useTaskAction();
-  const work = useCan("work");
-  const admin = useCan("admin");
-  const me = useMe();
   const task = taskRows[0];
+  const work = useCanIn("work", task?.project);
+  const manage = useCanIn("manage", task?.project);
+  const me = useMe();
   if (!task) {
     return (
       <>
@@ -275,7 +276,7 @@ export function TaskDetail({
                   Move to backlog
                 </Button>
               )}
-              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: admin || ownsTask(me, task.created_by) ? people : [] }} />}
+              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: manage || ownsTask(me, task.created_by) ? people : [] }} />}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
             </div>}
             {problems.length > 0 && (

@@ -7,7 +7,7 @@ import { redact } from "@/lib/slack";
 /** Slack signs each request; one older than this is a replay. */
 export const MAX_SKEW_SECONDS = 5 * 60;
 
-export const NOT_OWNER = "Only the factory owner can act from Slack.";
+export const NOT_OWNER = "Only the factory's admin can act from Slack.";
 export const NO_TOKEN = "The panel has no SLACK_BOT_TOKEN, so it can't act from Slack.";
 
 /** Checks `X-Slack-Signature`: v0, HMAC-SHA256 of `v0:<timestamp>:<raw body>` with the signing secret. */

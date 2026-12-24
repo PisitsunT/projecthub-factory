@@ -204,7 +204,6 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
     async file(draft, by): Promise<FiledJob> {
       const db = await database();
       const assignee = (draft.assignee ?? by)?.trim().toLowerCase() ?? null;
-      await (by ? checkPick(db, draft.machineId, by.trim().toLowerCase()) : checkMachine(db, draft.machineId));
       return db.transaction(async (tx) => {
         const [added] = await tx
           .insert(tasks)
@@ -223,6 +222,8 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
           })
           .onConflictDoNothing()
           .returning();
+        // The insert says which project the task is in; a machine that can't run it takes the insert back.
+        if (added) await (by ? checkPick(tx, draft.machineId, by.trim().toLowerCase(), added.project) : checkMachine(tx, draft.machineId, added.project));
         if (added?.status === "ready") await tx.insert(intents).values(await claimIntent(tx, added));
         const task = added ?? (await tx.select().from(tasks).where(eq(tasks.id, draft.requestId)))[0]!;
         const key = taskKey(task.number);

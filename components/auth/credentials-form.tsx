@@ -26,7 +26,7 @@ const MODES = {
     call: (credentials: Credentials) => authClient.signIn.email(credentials),
   },
   "sign-up": {
-    description: "Create an account with the email an owner added to the team. You confirm the email with a code next.",
+    description: "Create an account with the email that was added to a project. You confirm the email with a code next.",
     submit: "Create account",
     pending: "Creating account",
     passwordAutoComplete: "new-password",

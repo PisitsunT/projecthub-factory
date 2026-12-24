@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { STAGES } from "../lib/events";
 import type { AssessmentInput } from "../lib/assessment";
-import type { MemberRole } from "../lib/auth/roles";
+import type { ProjectRole } from "../lib/auth/roles";
 import type { CheckSource, EvidenceCheck, EvidenceSummary, Producer } from "../lib/evidence";
 import { DEFAULT_EXECUTION, type Execution } from "../lib/execution";
 import type { Autonomy, MergeDecision } from "../lib/merge-decision";
@@ -92,9 +92,10 @@ export const runs = pgTable(
     started_at: ts("started_at").notNull(),
     last_event_at: ts("last_event_at").notNull(),
     model: text("model"),
-    /** Whose job it works on and who filed it; triggers (migrations 0045 and 0046) copy both from the job. Null for a run of no job. */
+    /** Whose job it works on, who filed it and its project; triggers (migrations 0045 to 0047) copy them from the job. Null for a run of no job. */
     person: text("person"),
     created_by: text("created_by"),
+    project: text("project"),
     ...tokens(),
   },
   (t) => [index("runs_last_event_at_idx").on(t.last_event_at), index("runs_job_key_idx").on(t.job_key)],
@@ -116,6 +117,7 @@ export const agents = pgTable(
     /** Its run's, kept by the same triggers. */
     person: text("person"),
     created_by: text("created_by"),
+    project: text("project"),
     ...tokens(),
   },
   (t) => [index("agents_session_idx").on(t.session_id)],
@@ -181,6 +183,8 @@ export const jobs = pgTable(
     person: text("person"),
     /** Who filed its Board task, who sees it too; set by a trigger when the job is inserted. */
     created_by: text("created_by"),
+    /** Its repository's project, kept by triggers from migration 0047, so no writer has to. */
+    project: text("project"),
     /** What kind of work it is, which picks its playbook; null when its source doesn't say. */
     kind: text("kind").$type<TaskKind>(),
     /** The T3 provider instance and model this attempt's thread was launched with; null before a launch. */
@@ -245,6 +249,8 @@ export const tasks = pgTable(
     /** The GitHub issue it was imported from (lib/issue-intake.ts); null for one written on the Board. */
     issue_url: text("issue_url").unique(),
     created_by: text("created_by").notNull(),
+    /** The project of its job, or of the repository it would go to while it has none; kept by triggers from migration 0047. */
+    project: text("project"),
     created_at: ts("created_at").notNull().defaultNow(),
     updated_at: ts("updated_at").notNull().defaultNow(),
   },
@@ -421,9 +427,18 @@ export const machines = pgTable("machines", {
   inventory_at: ts("inventory_at"),
   /** Whose machine it is, by email; it then runs their jobs and those nobody has. Set on the Machines page, never by the runner; see lib/machine-owner.ts. */
   person: text("person"),
-  /** Everyone sees it, and it runs the jobs of whoever has no machine. An owner says so on the Machines page. */
+  /** Its person is an admin, so it also runs jobs of projects they have no role in. The runner can't read that from FACTORY_ADMIN_EMAILS. */
+  any_project: boolean("any_project").notNull().default(true),
+  /** Everyone sees it, and it runs the jobs of whoever has no machine. An admin says so on the Machines page. */
   shared: boolean("shared").notNull().default(false),
-}, (t) => [check("machines_shared_check", sql`not (${t.shared} and ${t.person} is not null)`)]);
+  /** The project it is shared with: its people see it, and it runs that project's jobs of whoever has no machine. */
+  project: text("project").references(() => projects.id, { onDelete: "set null" }),
+  /** Whose machine it was when it was shared with the project, for them alone to take back; null for one that was nobody's. */
+  lent_by: text("lent_by"),
+}, (t) => [
+  check("machines_shared_check", sql`not (${t.shared} and ${t.person} is not null)`),
+  check("machines_project_check", sql`${t.project} is null or (${t.person} is null and not ${t.shared})`),
+]);
 
 /** Factory-wide settings the panel edits; the one row has id "factory". */
 export const settings = pgTable("settings", {
@@ -515,27 +530,73 @@ export const repoSettings = pgTable(
     onboarding_started_at: ts("onboarding_started_at"),
     /** When onboarding_state last changed. */
     onboarding_at: ts("onboarding_at"),
+    /** The project it belongs to, set by an admin; null leaves it to the admins. Triggers of migration 0047 copy it to its jobs and tasks. */
+    project_id: text("project_id").references(() => projects.id, { onDelete: "set null" }),
     updated_at: ts("updated_at").notNull(),
     updated_by: text("updated_by").notNull(),
   },
   (t) => [
+    index("repo_settings_project_idx").on(t.project_id),
     uniqueIndex("repo_settings_one_default_idx").on(t.is_default).where(sql`${t.is_default}`),
     check("repo_settings_default_enabled_check", sql`not ${t.is_default} or ${t.enabled}`),
   ],
 );
 
-/** The team besides the owners, whose addresses are in FACTORY_OWNER_EMAILS. See lib/auth/roles.ts. */
+/**
+ * Repositories that belong together and the people on them; see lib/projects.ts. A repository is in at
+ * most one (repo_settings.project_id); one in none is the admins' alone.
+ */
+export const projects = pgTable(
+  "projects",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    created_at: ts("created_at").notNull().defaultNow(),
+    updated_at: ts("updated_at").notNull().defaultNow(),
+    updated_by: text("updated_by").notNull(),
+  },
+  (t) => [uniqueIndex("projects_name_idx").on(sql`lower(${t.name})`)],
+);
+
+/** What each person may do in each project; see lib/auth/roles.ts. */
+export const projectMembers = pgTable(
+  "project_members",
+  {
+    project_id: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** In lower case, as the session's address is compared. */
+    email: text("email").notNull(),
+    role: text("role").$type<ProjectRole>().notNull(),
+    /** Whether a member may approve a merge; false for an owner, who always may, and a viewer, who never does. */
+    can_merge: boolean("can_merge").notNull().default(false),
+    created_at: ts("created_at").notNull().defaultNow(),
+    updated_at: ts("updated_at").notNull().defaultNow(),
+    /** The email of whoever saved it, from the session. */
+    updated_by: text("updated_by").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.project_id, t.email] }),
+    index("project_members_email_idx").on(t.email),
+    check("project_members_email_lower_check", sql`${t.email} = lower(${t.email})`),
+    check("project_members_role_check", sql`${t.role} in ('owner', 'member', 'viewer')`),
+    check("project_members_merge_check", sql`${t.role} = 'member' or not ${t.can_merge}`),
+  ],
+);
+
+/** The admins added on the Team page; those in FACTORY_ADMIN_EMAILS have no row. See lib/members.ts. */
 export const members = pgTable(
   "members",
   {
     /** In lower case, as the session's address is compared. */
     email: text("email").primaryKey(),
-    role: text("role").$type<MemberRole>().notNull(),
-    /** Whether a member may approve a merge; never true for a viewer. */
+    /** Only admins since migration 0047, which moved everyone else to project_members. */
+    role: text("role").$type<"admin">().notNull(),
+    /** Unused since migration 0047. Kept, with a default, for a panel deployed before that. */
     can_merge: boolean("can_merge").notNull().default(false),
     created_at: ts("created_at").notNull().defaultNow(),
     updated_at: ts("updated_at").notNull().defaultNow(),
-    /** The owner's email from the session. */
+    /** The email of the admin who saved it, from the session. */
     updated_by: text("updated_by").notNull(),
   },
   (t) => [

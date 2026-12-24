@@ -25,7 +25,7 @@ import { followUpHint, INBOX_ACTIONS, MAX_FEEDBACK_CHARS, MAX_FOLLOW_UP_CHARS, M
 import type { InboxOutcome, IntentOutcome } from "@/lib/inbox-actions";
 import type { MergeDecision } from "@/lib/merge-decision";
 import { mergeOnGithub } from "@/lib/trusted-checks";
-import { useCan } from "./access";
+import { useCanIn } from "./access";
 import { MergeOnGithub } from "./merge-on-github";
 
 const POLL_MS = 1_500;
@@ -276,8 +276,8 @@ export function InboxActions({
   const loading = (a: InboxAction) => busy?.action === a;
   const requestId = () => crypto.randomUUID();
   const onGithub = mergeOnGithub(files);
-  const work = useCan("work");
-  const merge = useCan("merge");
+  const work = useCanIn("work", job.project);
+  const merge = useCanIn("merge", job.project);
   if (!work) return <p className="text-sm text-muted-foreground">You can view this, not act on it.</p>;
 
   const buttons = (

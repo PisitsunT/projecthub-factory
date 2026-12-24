@@ -2,13 +2,13 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { auditLog, jobs } from "@/db/schema";
 import { archiveRefusal, FINISHED_STAGES, isArchived } from "@/lib/archive";
-import { can } from "@/lib/auth/owner";
+import { can, canIn } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import type { InboxDeps } from "@/lib/inbox-actions";
 import { scoped, scopeOf } from "@/lib/scope";
 import type { JobId } from "@/lib/sources/shapes";
 
-// The panel's Archive and Unarchive, for owners and members. Each sets or clears jobs.archived_at and audits the
+// The panel's Archive and Unarchive, for whoever works in the job's project. Each sets or clears jobs.archived_at and audits the
 // change per job; nothing else changes, so the runner, the source and GitHub never see it. Both are
 // idempotent: a job already in the asked state is left alone and not audited again.
 
@@ -30,6 +30,7 @@ async function ownerJobs(deps: ArchiveDeps, raw: unknown) {
   const rows = await deps.db.select().from(jobs).where(and(inArray(jobs.id, ids), scoped(scopeOf(user)!, jobs)));
   const missing = ids.find((id) => !rows.some((r) => r.id === id));
   if (missing) return { ok: false, message: `No job ${missing}.` } as const;
+  if (rows.some((r) => !canIn(user, "work", r.project))) return { ok: false, message: REFUSED.work } as const;
   return { ok: true, actor: user!.email, rows } as const;
 }
 

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { intents, jobs, slackMessages, type IntentKind, type JobRow, type SlackMessageRow } from "@/db/schema";
-import type { SessionUser } from "@/lib/auth/owner";
+import { adminAllowlist, type SessionUser } from "@/lib/auth/owner";
 import { attemptBranch } from "@/lib/factory";
 import { followUpHint, MAX_FEEDBACK_CHARS, MAX_FOLLOW_UP_CHARS, MAX_RETRY_NOTE_CHARS, type InboxAction } from "@/lib/inbox";
 import {
@@ -36,8 +36,8 @@ export { MAX_SKEW_SECONDS, NOT_OWNER, verifySignature } from "@/lib/slack-reques
 
 export const ALREADY_RESOLVED = "This is already resolved; nothing was done.";
 
-/** The owner as the inbox actions check it: the first address in FACTORY_OWNER_EMAILS, which a Slack click by SLACK_OWNER_USER_ID stands for. */
-export function ownerFromAllowlist(allowlist = process.env.FACTORY_OWNER_EMAILS): SessionUser | null {
+/** The factory's owner as the inbox actions check it: the first address in FACTORY_ADMIN_EMAILS, which a Slack click by SLACK_OWNER_USER_ID stands for. */
+export function ownerFromAllowlist(allowlist = adminAllowlist()): SessionUser | null {
   const email = allowlist?.split(",")[0]?.trim();
   return email ? { email, emailVerified: true } : null;
 }

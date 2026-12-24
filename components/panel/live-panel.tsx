@@ -14,6 +14,7 @@ import { sandboxState } from "@/lib/execution";
 import { attemptBranch } from "@/lib/factory";
 import { inboxItems } from "@/lib/inbox";
 import { reportedHarnesses } from "@/lib/machine";
+import type { Person } from "@/lib/people";
 import { taskKey, taskRepo, unclaimedTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { groupBy, spendOf } from "./format";
@@ -59,7 +60,7 @@ function LoadedRunDetail({ data, ...props }: LoadedDetailProps) {
 export type PanelView = "inbox" | "jobs" | "activity";
 
 /** What the jobs page and the inbox need of each registered repo. */
-export type PanelRepo = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default"> & { hidden?: boolean };
+export type PanelRepo = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default" | "project_id"> & { hidden?: boolean };
 
 const LIST_KEYS: readonly KeyHint[] = [
   { keys: ["J", "K"], label: "move" },
@@ -173,8 +174,8 @@ export function LivePanel({
   registry: readonly PanelRepo[];
   /** The inbox item open on the right, by job key. */
   inboxKey: string | undefined;
-  /** Whom a task can be assigned to, by email. */
-  people: readonly string[];
+  /** Whom a task can be assigned to, and in which projects. */
+  people: readonly Person[];
   jobs: Feed<JobRow>;
   tasks: Feed<TaskRow>;
   runs: Feed<RunRow>;

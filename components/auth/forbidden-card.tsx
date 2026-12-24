@@ -9,7 +9,7 @@ import { authClient } from "@/lib/auth/client";
 const COPY = {
   "not-on-team": {
     title: "Not on the team",
-    description: "This account is signed in but is not on the factory's team. Ask an owner to add its email.",
+    description: "This account is signed in but is not on the factory's team. Ask an admin, or an owner of your project, to add its email.",
     action: "Sign in with another account",
   },
   unverified: {

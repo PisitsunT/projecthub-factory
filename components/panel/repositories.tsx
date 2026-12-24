@@ -27,7 +27,7 @@ import { displayName } from "@/lib/repo-name";
 import type { RepoStats } from "@/lib/repositories";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
-import { useCan } from "./access";
+import { useCan, useCanIn } from "./access";
 import { MyRepository } from "./personal-settings";
 import { useRowKeys } from "./row-keys";
 import { useFeed, type Feed } from "./sealed";
@@ -50,6 +50,7 @@ const LIST_KEYS: readonly KeyHint[] = [
 ];
 
 const SETTINGS_DEFAULT = "settings-default";
+const NO_PROJECT = "No project";
 
 const itemHref = (repo: string) => `/repositories?${new URLSearchParams({ repo })}`;
 const githubUrl = (repo: string) => `https://github.com/${repo}`;
@@ -91,10 +92,10 @@ function placesLine({ modal, modalNote, machines, rebuild }: Places) {
 }
 
 /** `row` as the team set it, `mine` as the viewer's own forms have it. */
-type Entry = { row: RepoSettingsRow; mine: PersonalRepo; stats: RepoStats | undefined; places: Places };
+type Entry = { row: RepoSettingsRow; mine: PersonalRepo; stats: RepoStats | undefined; places: Places; project: string | undefined };
 
 function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cursor: boolean; onFocus: () => void }) {
-  const { row, mine, stats, places } = entry;
+  const { row, mine, stats, places, project } = entry;
   const nowhere = !places.modal && places.machines.length === 0;
   return (
     <div
@@ -124,9 +125,10 @@ function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cu
         )}
         {row.is_default && !mine.is_default && (
           <Badge variant="outline" size="sm">
-            Team default
+            Factory default
           </Badge>
         )}
+        <span className={cn("hidden shrink-0 text-xs @md:block", project ? "text-muted-foreground" : "text-warning")}>{project ?? NO_PROJECT}</span>
         {mine.hidden && (
           <Badge variant="outline" size="sm">
             Not used by you
@@ -166,8 +168,9 @@ function Row({ entry, open, cursor, onFocus }: { entry: Entry; open: boolean; cu
 }
 
 function Detail({ entry, prefs, harnesses, panelTakesSecrets }: { entry: Entry; prefs: PersonPrefs; harnesses: readonly Harness[]; panelTakesSecrets: boolean }) {
-  const { row, mine, stats, places } = entry;
-  const admin = useCan("admin");
+  const { row, mine, stats, places, project } = entry;
+  const manage = useCanIn("manage", row.project_id);
+  const work = useCanIn("work", row.project_id);
   const saved = prefs.repos.find((r) => r.repo === row.repo);
   return (
     <aside aria-label={`${displayName(row)} details`} className="flex min-h-0 flex-col border-l bg-card">
@@ -181,7 +184,8 @@ function Detail({ entry, prefs, harnesses, panelTakesSecrets }: { entry: Entry; 
           </div>
           <h2 className="text-base font-semibold">{displayName(row)}</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {row.is_default && <Badge variant="secondary">Team default</Badge>}
+            <Badge variant="outline">{project ?? `${NO_PROJECT}: only admins see it`}</Badge>
+            {row.is_default && <Badge variant="secondary">Factory default</Badge>}
             {!row.enabled && <Badge variant="outline">Disabled</Badge>}
             <span className="text-muted-foreground">
               {stats?.open ?? 0} open {stats?.open === 1 ? "job" : "jobs"}
@@ -197,26 +201,31 @@ function Detail({ entry, prefs, harnesses, panelTakesSecrets }: { entry: Entry; 
           </p>
         </div>
         <Separator />
-        <MyRepository
-          key={`${saved?.updated_at.toISOString()}-${mine.is_default}`}
-          row={row}
-          mine={saved}
-          isDefault={mine.is_default}
-          ownDefault={mine.is_default && prefs.settings?.default_repo === row.repo}
-          harnesses={harnesses}
-        />
-        <Separator />
+        {work && (
+          <>
+            <MyRepository
+              key={`${saved?.updated_at.toISOString()}-${mine.is_default}`}
+              row={row}
+              mine={saved}
+              isDefault={mine.is_default}
+              ownDefault={mine.is_default && prefs.settings?.default_repo === row.repo}
+              harnesses={harnesses}
+            />
+            <Separator />
+          </>
+        )}
         <OnboardingSection key={`${row.onboarding_state}-${row.onboarding_at?.toISOString()}`} row={row} panelTakesSecrets={panelTakesSecrets} />
-        {admin && <Separator />}
-        {admin && <TeamRules row={row} harnesses={harnesses} />}
+        {manage && <Separator />}
+        {manage && <TeamRules row={row} harnesses={harnesses} />}
       </ScrollArea>
     </aside>
   );
 }
 
-/** What the repository does for everyone, which only an owner changes. */
+/** What the repository does for everyone, which an owner of its project changes. */
 function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readonly Harness[] }) {
   const router = useRouter();
+  const admin = useCan("admin");
   const [name, setName] = useState(displayName(row));
   const [base, setBase] = useState(row.base_branch ?? "");
   const [enabled, setEnabled] = useState(row.enabled);
@@ -271,9 +280,9 @@ function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readon
         <div className="flex flex-col gap-5 px-4.5 py-4">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-medium">For the team</h3>
-            {!row.is_default && (
+            {admin && !row.is_default && (
               <Button variant="outline" size="sm" className="ml-auto" disabled={pending || !row.enabled} onClick={() => run(() => makeDefaultRepository({ repo: row.repo }))}>
-                Make team default
+                Make factory default
               </Button>
             )}
           </div>
@@ -398,6 +407,7 @@ function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readon
 /** Every repository in the registry as one dense row; Enter opens its settings on the right. */
 export function Repositories({
   registry,
+  projects,
   stats,
   machines,
   prefs,
@@ -405,6 +415,8 @@ export function Repositories({
   panelTakesSecrets,
 }: {
   registry: readonly RepoSettingsRow[];
+  /** The projects the viewer sees, and whether they run them. */
+  projects: readonly { id: string; name: string; runs: boolean }[];
   stats: readonly RepoStats[];
   machines: Feed<MachineRow>;
   /** What the viewer set for their own jobs. */
@@ -420,26 +432,32 @@ export function Repositories({
   const entries = useMemo(
     () => {
       const mine = personalRegistry(registry, prefs);
-      return registry.map((row, i): Entry => ({ row, mine: mine[i]!, stats: stats.find((s) => s.repo === row.repo), places: placesOf(rows, now, row) }));
+      return registry.map((row, i): Entry => ({ row, mine: mine[i]!, stats: stats.find((s) => s.repo === row.repo), places: placesOf(rows, now, row), project: projects.find((p) => p.id === row.project_id)?.name }));
     },
-    [registry, prefs, stats, rows, now],
+    [registry, projects, prefs, stats, rows, now],
   );
   const listRef = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState<string | null>(selected ?? null);
   useRowKeys(listRef, { cursor, setCursor, hrefOf: itemHref, closeHref: selected ? "/repositories" : null });
   const open = entries.find((e) => e.row.repo === selected);
   const enabledCount = registry.filter((r) => r.enabled).length;
+  const lead = useCan("lead");
+  const admin = useCan("admin");
 
   return (
     <>
-      <PanelHeader title="Repositories" actions={<AddRepository />} />
+      <PanelHeader title="Repositories" actions={lead && <AddRepository projects={projects.filter((p) => p.runs)} />} />
       {entries.length === 0 ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>No repository is registered yet</EmptyTitle>
+              <EmptyTitle>{admin ? "No repository is registered yet" : "No repositories in your projects yet"}</EmptyTitle>
               <EmptyDescription>
-                Add one the GitHub App can reach, or start a runner: it registers the checkouts in its config, and the first one becomes the default.
+                {admin
+                  ? "Add one the GitHub App can reach, or start a runner: it registers the checkouts in its config, and the first one becomes the default."
+                  : lead
+                    ? "Add one the GitHub App can reach, or ask an admin to put one in your project."
+                    : "Ask an owner of the project to add one."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>

@@ -4,7 +4,7 @@ import { ArchiveIcon, ArchiveRestoreIcon, ChevronRightIcon } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import type React from "react";
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { archiveJobs, unarchiveJobs } from "@/app/actions/archive";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -13,10 +13,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { AgentRow, MachineRow, TaskRow } from "@/db/schema";
 import { isFinished } from "@/lib/archive";
+import { allowsIn } from "@/lib/auth/roles";
 import { STAGES, type Stage } from "@/lib/events";
 import { stopLine } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import { useCan } from "./access";
+import { useAccess } from "./access";
 import { cardHref, harnessLine, HIDDEN_MACHINE, showsDecision, whereLine, type BoardCard } from "./cards";
 import { EvidenceLine } from "./evidence";
 import { formatUsd, spendOf } from "./format";
@@ -139,8 +140,9 @@ export function JobList({
     closeHref: selected ? jobsHref("list", undefined, archived) : null,
   });
   // A job archived elsewhere, or moved on, drops out of the selection with its row.
-  const mayWork = useCan("work");
-  const chosen = useMemo(() => cards.filter((c) => mayWork && pickable(c) && picked.has(c.id)), [cards, picked, mayWork]);
+  const access = useAccess();
+  const mayPick = (c: BoardCard) => pickable(c) && allowsIn(access, "work", c.project);
+  const chosen = cards.filter((c) => picked.has(c.id) && mayPick(c));
   const pick = (ids: readonly string[], on: boolean) =>
     setPicked((current) => {
       const next = new Set(current);
@@ -193,7 +195,7 @@ export function JobList({
           const rows = cards.filter((c) => c.stage === stage);
           if (rows.length === 0) return null;
           const open = !closed.includes(stage);
-          const pickableIds = rows.filter((c) => mayWork && pickable(c)).map((c) => c.id);
+          const pickableIds = rows.filter(mayPick).map((c) => c.id);
           const pickedHere = pickableIds.filter((id) => picked.has(id)).length;
           return (
             <section key={stage} aria-label={STAGE_META[stage].label}>
@@ -238,7 +240,7 @@ export function JobList({
                         >
                           {cursor === card.id && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-foreground" />}
                           <PickCell>
-                            {mayWork && pickable(card) && (
+                            {mayPick(card) && (
                               <Checkbox aria-label={`Select ${card.jobKey}`} checked={picked.has(card.id)} onCheckedChange={(on) => pick([card.id], on)} />
                             )}
                           </PickCell>

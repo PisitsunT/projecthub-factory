@@ -3,7 +3,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { auditLog, intents, jobs, type IntentKind, type JobRow } from "@/db/schema";
-import { can, type SessionUser } from "@/lib/auth/owner";
+import { can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import { DEFAULT_BASE } from "@/lib/base-branch";
 import type { RepoName } from "@/lib/github/app";
@@ -65,16 +65,22 @@ async function visibleJob(db: InboxDeps["db"], user: SessionUser | null | undefi
   return job && inScope(scopeOf(user), job) ? job : undefined;
 }
 
-async function jobFor(deps: InboxDeps, jobId: JobId, action: InboxAction) {
+/** The job, for someone who may do `needs` in its project. */
+async function jobWith(deps: Pick<InboxDeps, "db" | "user">, jobId: JobId, needs: "work" | "merge") {
   const user = await deps.user();
-  const needs = action === "approve" ? "merge" : "work";
-  // Whoever may only view hears that first: asking to merge would not be enough for them.
   if (!can(user, "work")) return { ok: false, message: REFUSED.work } as const;
-  if (!can(user, needs)) return { ok: false, message: REFUSED[needs] } as const;
   const job = await visibleJob(deps.db, user, jobId);
   if (!job) return { ok: false, message: `No job ${jobId}.` } as const;
-  if (!allows(inboxKind(job), action)) return { ok: false, message: NOT_OFFERED[action] } as const;
+  // Whoever may only view hears that first: asking to merge would not be enough for them.
+  if (!canIn(user, "work", job.project)) return { ok: false, message: REFUSED.work } as const;
+  if (!canIn(user, needs, job.project)) return { ok: false, message: REFUSED[needs] } as const;
   return { ok: true, actor: user!.email, job } as const;
+}
+
+async function jobFor(deps: InboxDeps, jobId: JobId, action: InboxAction) {
+  const found = await jobWith(deps, jobId, action === "approve" ? "merge" : "work");
+  if (found.ok && !allows(inboxKind(found.job), action)) return { ok: false, message: NOT_OFFERED[action] } as const;
+  return found;
 }
 
 async function record(deps: InboxDeps, job: JobRow, kind: IntentKind, requestId: string, detail: object): Promise<InboxOutcome> {
@@ -112,14 +118,11 @@ function notMergeable(job: JobRow): string | null {
  */
 export async function approveFromRunDetail(deps: InboxDeps, jobId: JobId, requestId: string, headSha: string): Promise<InboxOutcome> {
   if (badRequest(requestId) || !headSha) return { ok: false, message: "The request is not valid." };
-  const user = await deps.user();
-  if (!can(user, "work")) return { ok: false, message: REFUSED.work };
-  if (!can(user, "merge")) return { ok: false, message: REFUSED.merge };
-  const job = await visibleJob(deps.db, user, jobId);
-  if (!job) return { ok: false, message: `No job ${jobId}.` };
-  const refused = notMergeable(job);
+  const found = await jobWith(deps, jobId, "merge");
+  if (!found.ok) return found;
+  const refused = notMergeable(found.job);
   if (refused) return { ok: false, message: refused };
-  return record(deps, job, "approve_merge", requestId, { actor: user!.email, headSha, via: "run_detail" } satisfies ApproveDetail);
+  return record(deps, found.job, "approve_merge", requestId, { actor: found.actor, headSha, via: "run_detail" } satisfies ApproveDetail);
 }
 
 /** `onGithub`: why only a person can merge it, at `prUrl`; null when the factory can. */
@@ -127,10 +130,9 @@ export type MergeTarget = { title: string; headSha: string; repo: string; mergea
 
 /** What run detail's merge dialog shows, read on the server through the App: null for someone who may not merge or a job with nothing to merge. */
 export async function mergeTarget(deps: Pick<InboxDeps, "db" | "user"> & { pulls: Pick<PullsClient, "pullRequest" | "pullFiles"> }, jobId: JobId): Promise<MergeTarget | null> {
-  const user = await deps.user();
-  if (!can(user, "merge")) return null;
-  const job = await visibleJob(deps.db, user, jobId);
-  if (!job || notMergeable(job)) return null;
+  const found = await jobWith(deps, jobId, "merge");
+  if (!found.ok || notMergeable(found.job)) return null;
+  const { job } = found;
   const prUrl = job.pr_url!;
   // Without its files the dialog still opens: the runner reads them again before it merges.
   const [pull, files] = await Promise.all([deps.pulls.pullRequest(prUrl), deps.pulls.pullFiles(prUrl).catch(() => [])]);
@@ -170,8 +172,8 @@ export async function fileFollowUp(deps: InboxDeps, jobId: JobId, requestId: str
   const issue = followUpIssue(job, decision, text.data);
   const overrides = job.ticket_overrides;
   const user = await deps.user();
-  // The fix stays with whoever has the job; one who left the team can't take it, so it goes to whoever files it.
-  const assignee = job.person && (await jobPeople(deps.newJob, user, { assignee: job.person })).ok ? job.person : undefined;
+  // The fix stays with whoever has the job; one who left the project can't take it, so it goes to whoever files it.
+  const assignee = job.person && (await jobPeople(deps.newJob, user, { assignee: job.person }, job.project)).ok ? job.person : undefined;
   // A harness turned off since the original ran falls back to Settings rather than blocking the fix.
   const provider = overrides?.provider && (await deps.newJob.harnesses(user))?.some((h) => h.id === overrides.provider && h.enabled) ? overrides.provider : undefined;
   // The fix goes to the base branch of the same repo; a repo disabled since then sends it to the default.

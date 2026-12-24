@@ -1,4 +1,4 @@
-import { can, ownerEmails, type SessionUser } from "@/lib/auth/owner";
+import { adminEmails, can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import type { Harness } from "@/lib/harness";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, newJobSchema, type ImageUploadOutcome, type NewJob, type NewJobOutcome } from "@/lib/new-job-schema";
@@ -17,10 +17,10 @@ export type NewJobDeps = {
   file: (draft: FileDraft, by: string) => Promise<FiledJob>;
   /** What the machines `user` can use report; null when none has reported its harnesses yet. */
   harnesses: (user: Asker) => Promise<Harness[] | null>;
-  /** The registry with `user`'s own default repository. */
+  /** The repositories `user` works in, with their own default one. */
   registry: (user: Asker) => Promise<Registry>;
-  /** Who `user` can give a task to, in lower case; the owners alone when left out. */
-  people?: (user: Asker) => Promise<string[]>;
+  /** Who `user` can give a task of `project` to, in lower case; the configured admins alone when left out. */
+  people?: (user: Asker, project: string | null) => Promise<string[]>;
 };
 
 /** Whoever the form is for: what it offers depends on them. */
@@ -28,16 +28,19 @@ export type Asker = SessionUser | null | undefined;
 
 type Refused = { ok: false; message: string };
 
-/** The override labels the form's repository, harness and place stand for. */
+/** The override labels the form's repository, harness and place stand for, and the project the repository is in. */
 export async function jobLabels(
   deps: Pick<NewJobDeps, "harnesses" | "registry">,
   user: Asker,
   { provider, execution, repo }: Pick<NewJob, "provider" | "execution" | "repo">,
-): Promise<{ ok: true; labels: NonNullable<FileDraft["labels"]> } | Refused> {
+): Promise<{ ok: true; labels: NonNullable<FileDraft["labels"]>; project: string | null } | Refused> {
   const labels: NonNullable<FileDraft["labels"]> = [];
   const registry = await deps.registry(user);
   const target = repo ? registry.find((r) => r.repo === repo) : defaultRepo(registry);
   if (repo && !target?.enabled) return { ok: false, message: `${repo} is not an enabled repository.` };
+  // Left to the factory's default it could land in a project they aren't in.
+  if (!target && !can(user, "admin")) return { ok: false, message: "Pick a repository." };
+  if (target && !canIn(user, "work", target.project_id)) return { ok: false, message: REFUSED.work };
   if (target) labels.push({ group: REPOSITORY_GROUP, name: repoLabel(registry, target) });
   if (provider) {
     const harness = (await deps.harnesses(user))?.find((h) => h.id === provider && h.enabled);
@@ -45,13 +48,18 @@ export async function jobLabels(
     labels.push({ group: HARNESS_GROUP, name: harness.name });
   }
   if (execution) labels.push({ group: RUNS_ON_GROUP, name: RUNS_ON_LABELS[execution] });
-  return { ok: true, labels };
+  return { ok: true, labels, project: target?.project_id ?? null };
 }
 
-/** Only someone who can work on a task can have it, and a member gives none to anyone else. */
-export async function jobPeople(deps: Pick<NewJobDeps, "people">, user: Asker, { assignee }: Pick<NewJob, "assignee">): Promise<{ ok: true } | Refused> {
+/** Only someone who works in a task's project can have it. */
+export async function jobPeople(
+  deps: Pick<NewJobDeps, "people">,
+  user: Asker,
+  { assignee }: Pick<NewJob, "assignee">,
+  project: string | null,
+): Promise<{ ok: true } | Refused> {
   if (!assignee) return { ok: true };
-  const people = deps.people ? await deps.people(user) : ownerEmails();
+  const people = deps.people ? await deps.people(user, project) : adminEmails();
   return people.includes(assignee.trim().toLowerCase()) ? { ok: true } : { ok: false, message: `${assignee} can't be assigned tasks here.` };
 }
 
@@ -61,10 +69,10 @@ export async function createJob(deps: NewJobDeps, input: unknown): Promise<NewJo
   const parsed = newJobSchema.safeParse(input);
   if (!parsed.success) return { ok: false, status: 400, message: parsed.error.issues[0]?.message ?? "The job is not valid." };
   const { provider, execution, repo, ...draft } = parsed.data;
-  const people = await jobPeople(deps, user, draft);
-  if (!people.ok) return { ...people, status: 400 };
   const asked = await jobLabels(deps, user, { provider, execution, repo });
   if (!asked.ok) return { ...asked, status: 400 };
+  const people = await jobPeople(deps, user, draft, asked.project);
+  if (!people.ok) return { ...people, status: 400 };
   const { labels } = asked;
   // Kept rather than refused, so nothing written in a form that can't show what is missing is lost.
   const missing = draft.backlog ? [] : missingToStart({ ...draft, done_when: draft.doneWhen });

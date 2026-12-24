@@ -2,7 +2,7 @@
 
 import { db } from "@/db/client";
 import { machines } from "@/db/schema";
-import { auth } from "@/lib/auth/server";
+import { panelUser } from "@/lib/auth/server";
 import { reportedSlack } from "@/lib/machine";
 import {
   requestSlackTest,
@@ -12,11 +12,9 @@ import {
   type NotificationInput,
 } from "@/lib/notifications";
 
-const user = async () => (await auth.getSession()).data?.user;
-
 const deps: NotificationDeps = {
   db,
-  user,
+  user: panelUser,
   slackConfigured: async () => reportedSlack(await db.select().from(machines), Date.now())?.configured ?? false,
 };
 

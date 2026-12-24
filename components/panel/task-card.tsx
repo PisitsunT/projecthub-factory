@@ -15,7 +15,7 @@ import type { TaskOutcome } from "@/lib/task-actions";
 import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
 import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
-import { useCan, useMe } from "./access";
+import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
 import { useNow } from "./time";
 
@@ -40,7 +40,7 @@ export function Assignee({ email }: { email: string }) {
   );
 }
 
-type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when" | "assignee" | "machine_id">;
+type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when" | "assignee" | "machine_id" | "project">;
 
 const CLOCK_TICK_MS = 30_000;
 
@@ -54,7 +54,7 @@ function StartOn({ task, machines, size }: { task: Startable; machines: readonly
   const { pending, run } = useTaskAction();
   const me = useMe();
   const now = useNow(CLOCK_TICK_MS);
-  const { any, options } = machineChoices(machines, me, task.assignee);
+  const { any, options } = machineChoices(machines, me, task.assignee, task.project);
   const key = taskKey(task.number);
   const variant = size === "xs" ? "outline" : "default";
   // One of someone else's isn't in the list, and Start doesn't keep it on a task of the viewer's.
@@ -96,7 +96,7 @@ function StartOn({ task, machines, size }: { task: Startable; machines: readonly
 
 /** Start, or that the task doesn't say enough yet; its page says what is missing. Nothing for a viewer. */
 export function StartButton({ task, machines, size = "xs" }: { task: Startable; machines: readonly PickableMachine[]; size?: "xs" | "sm" }) {
-  const work = useCan("work");
+  const work = useCanIn("work", task.project);
   if (!work) return null;
   const missing = missingToStart(task);
   if (missing.length > 0) {
