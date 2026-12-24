@@ -98,7 +98,7 @@ try {
   pairingReply = undefined;
 
   // The panel: only the owner asks, and only for a running sandbox.
-  assert.deepEqual(await requestPairing(deps(null), RUN), { ok: false, message: "Only the factory owner can open a sandbox in T3." });
+  assert.deepEqual(await requestPairing(deps(null), RUN), { ok: false, message: "Only an admin can open a sandbox in T3." });
   assert.deepEqual(await requestPairing(deps(), HIB), { ok: false, message: HIBERNATED_MESSAGE });
   assert.equal((await requestPairing(deps(), LOCAL)).ok, false);
   const asked = await requestPairing(deps(), RUN);
@@ -109,7 +109,7 @@ try {
 
   // Taken once: the stored link is replaced in the same read, and a second read gets nothing.
   await answer(asked.intentId, minted);
-  assert.deepEqual(await takePairing(deps(null), asked.intentId), { status: "failed", message: "Only the factory owner can open a sandbox in T3." });
+  assert.deepEqual(await takePairing(deps(null), asked.intentId), { status: "failed", message: "Only an admin can open a sandbox in T3." });
   assert.ok((await stored(asked.intentId)).includes(TOKEN), "a non-owner's read leaves the link for the owner");
   assert.deepEqual(await takePairing(deps(), asked.intentId), { status: "ready", pairUrl: minted.pairUrl, expiresAt: minted.expiresAt });
   assert.ok(!(await stored(asked.intentId)).includes(TOKEN), "the link is gone from the row once shown");

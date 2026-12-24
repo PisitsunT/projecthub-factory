@@ -2,10 +2,11 @@
 
 import { ChevronDownIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
 import { useState, useTransition, type ReactNode } from "react";
-import { claimMachine, releaseMachine, shareMachine } from "@/app/actions/personal";
+import { claimMachine, releaseMachine, shareMachine, shareWithProject } from "@/app/actions/personal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { toastManager } from "@/components/ui/toast";
 import type { MachineRow } from "@/db/schema";
 import {
@@ -19,7 +20,7 @@ import {
 } from "@/lib/machine";
 import type { MachineOutcome } from "@/lib/machine-owner";
 import { cn } from "@/lib/utils";
-import { useCan } from "./access";
+import { useAccess, useCan } from "./access";
 import { AddMachine } from "./add-machine";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader } from "./panel-header";
@@ -210,13 +211,25 @@ function Facts({ machine, inventory }: { machine: MachineRow; inventory: Invento
   );
 }
 
+/** A project the viewer runs, so they can share a machine with it. */
+export type ShareTarget = { id: string; name: string };
+
+function ownerText(machine: MachineRow, mine: boolean, project: string | undefined) {
+  if (mine) return "Yours: runs your jobs";
+  if (machine.project) return `Shared with ${project ?? "a project"}: runs its jobs of anyone without a machine`;
+  return machine.shared ? "Shared: runs the jobs of anyone without a machine" : "New: not set up yet";
+}
+
 /** Whose the machine is, with what the viewer can do about it. The live feed brings the change back. */
-function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
+function MachineOwner({ machine, me, projects }: { machine: MachineRow; me: string; projects: readonly ShareTarget[] }) {
   const mayWork = useCan("work");
   const admin = useCan("admin");
+  const access = useAccess();
   const [pending, startTransition] = useTransition();
   const mine = machine.person === me;
-  const isNew = machine.person === null && !machine.shared;
+  const isNew = machine.person === null && !machine.shared && machine.project === null;
+  const mayShareIn = projects.length > 0 && (mine || (admin && isNew));
+  const name = [...projects, ...(access?.projects ?? [])].find((p) => p.id === machine.project)?.name;
   const run = (send: (id: string) => Promise<MachineOutcome>) =>
     startTransition(async () => {
       const outcome = await send(machine.id).catch((e: unknown): MachineOutcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
@@ -225,7 +238,7 @@ function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
   return (
     <span className="ml-auto flex items-center gap-2">
       <Badge variant={mine ? "secondary" : "outline"} className="rounded-md font-normal">
-        {mine ? "Yours: runs your jobs" : machine.shared ? "Shared: runs the jobs of anyone without a machine" : "New: not set up yet"}
+        {ownerText(machine, mine, name)}
       </Badge>
       {mayWork && isNew && (
         <Button variant="outline" size="sm" disabled={pending} onClick={() => run(claimMachine)}>
@@ -235,6 +248,26 @@ function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
       {admin && isNew && (
         <Button variant="outline" size="sm" disabled={pending} onClick={() => run((id) => shareMachine(id, true))}>
           Share with everyone
+        </Button>
+      )}
+      {mayShareIn && (
+        <Menu>
+          <MenuTrigger render={<Button variant="outline" size="sm" disabled={pending} />}>
+            Share with a project
+            <ChevronDownIcon data-icon="inline-end" />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            {projects.map((project) => (
+              <MenuItem key={project.id} onClick={() => run((id) => shareWithProject(id, project.id))}>
+                {project.name}
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
+      )}
+      {projects.some((p) => p.id === machine.project) && (
+        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run((id) => shareWithProject(id, null))}>
+          Stop sharing
         </Button>
       )}
       {admin && machine.shared && (
@@ -251,7 +284,7 @@ function MachineOwner({ machine, me }: { machine: MachineRow; me: string }) {
   );
 }
 
-function MachineSection({ machine, me, now }: { machine: MachineRow; me: string; now: number | null }) {
+function MachineSection({ machine, me, projects, now }: { machine: MachineRow; me: string; projects: readonly ShareTarget[]; now: number | null }) {
   const heartbeat = parseHeartbeat(machine.heartbeat);
   const inventory = parseInventory(machine.inventory);
   const online = now === null ? null : isOnline(machine.last_seen_at, now);
@@ -273,7 +306,7 @@ function MachineSection({ machine, me, now }: { machine: MachineRow; me: string;
             Last heartbeat <Time date={machine.last_seen_at} />
             {now !== null && ` · ${ago(now - machine.last_seen_at.getTime())}`}
           </span>
-          <MachineOwner machine={machine} me={me} />
+          <MachineOwner machine={machine} me={me} projects={projects} />
         </div>
         <Facts machine={machine} inventory={inventory} />
       </header>
@@ -286,7 +319,7 @@ function MachineSection({ machine, me, now }: { machine: MachineRow; me: string;
   );
 }
 
-export function Machines({ machines, me, repoUrl }: { machines: Feed<MachineRow>; me: string; repoUrl: string }) {
+export function Machines({ machines, me, projects, repoUrl }: { machines: Feed<MachineRow>; me: string; projects: readonly ShareTarget[]; repoUrl: string }) {
   const { rows, status } = useFeed(machines, "/api/live/machines");
   const mayWork = useCan("work");
   const now = useNow(CLOCK_TICK_MS);
@@ -302,8 +335,9 @@ export function Machines({ machines, me, repoUrl }: { machines: Feed<MachineRow>
         );
   const groups = [
     { title: "Yours", of: sorted.filter((m) => m.person === me) },
-    { title: "Shared with the team", of: sorted.filter((m) => m.shared) },
-    { title: "New", of: sorted.filter((m) => m.person === null && !m.shared) },
+    { title: "Shared with everyone", of: sorted.filter((m) => m.shared) },
+    { title: "Shared with a project", of: sorted.filter((m) => m.project !== null) },
+    { title: "New", of: sorted.filter((m) => m.person === null && !m.shared && m.project === null) },
   ].filter(({ of }) => of.length > 0);
 
   return (
@@ -327,7 +361,7 @@ export function Machines({ machines, me, repoUrl }: { machines: Feed<MachineRow>
                   </h2>
                   <div className="flex flex-col divide-y">
                     {of.map((machine) => (
-                      <MachineSection key={machine.id} machine={machine} me={me} now={now} />
+                      <MachineSection key={machine.id} machine={machine} me={me} projects={projects} now={now} />
                     ))}
                   </div>
                 </section>

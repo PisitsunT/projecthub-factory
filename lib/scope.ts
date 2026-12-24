@@ -1,37 +1,52 @@
-import { eq, isNull, like, or, type SQL } from "drizzle-orm";
+import { and, eq, isNull, like, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
-import { accessOf, isOwner, type SessionUser } from "./auth/owner";
+import { accessOf, can, type SessionUser } from "./auth/owner";
 import { GITHUB_FILER, ownsTask } from "./tasks";
 
-// Whose work someone sees. Members and viewers see the tasks they filed, the ones assigned to them
-// and the ones from GitHub issues, which are everyone's, with their jobs and runs, and nobody
-// else's; owners, who approve and hand out work, see everyone's. Machines are narrower: nobody, an
-// owner included, sees another person's. Each list is filtered in its query, before it is sealed,
-// and each lookup by id answers for someone else's row as it does for a missing one.
+// Whose work someone sees. An admin sees everyone's, and a project's owner all of that project's. In
+// a project they are a member or viewer of, people see the tasks they filed, the ones assigned to
+// them and the ones from GitHub issues, which are everyone's there, with their jobs and runs; in any
+// other project nothing, whoever filed it. Machines are narrower: nobody, an admin included, sees
+// another person's. Each list is filtered in its query, before it is sealed, and each lookup by id
+// answers for a row out of reach as it does for a missing one.
 
-/** "all", or the one person whose rows count, by email in lower case. */
-export type Scope = "all" | { person: string };
+/** "all", or one person by email in lower case: every row of the projects in `all`, and in those in `own` only what is theirs. */
+export type Scope = "all" | { person: string; all: readonly string[]; own: readonly string[] };
 
-/** Null for someone not on the team, who sees nothing. */
+/** Null for someone in no project, who sees nothing. */
 export function scopeOf(user: SessionUser | null | undefined): Scope | null {
   const access = accessOf(user);
   if (!access) return null;
-  return access.role === "owner" ? "all" : { person: user!.email.trim().toLowerCase() };
+  if (access.admin) return "all";
+  const ids = (owned: boolean) => access.projects.filter((p) => (p.role === "owner") === owned).map((p) => p.id);
+  return { person: user!.email.trim().toLowerCase(), all: ids(true), own: ids(false) };
 }
 
-/** Whether a row is in the scope, by who has it and who filed it; one that is nobody's is only in "all". */
-export const inScope = (scope: Scope | null, row: { person: string | null; created_by: string | null }) =>
-  scope === "all" || (scope !== null && (row.person === scope.person || ownsTask(scope.person, row.created_by)));
+export type Whose = { person: string | null; created_by: string | null; project: string | null };
 
-/** `inScope` as a query's condition, given a table that has both columns; undefined when nothing is left out. */
-export const scoped = (scope: Scope, of: { person: PgColumn; created_by: PgColumn }): SQL | undefined =>
-  scope === "all" ? undefined : or(eq(of.person, scope.person), eq(of.created_by, scope.person), like(of.created_by, `${GITHUB_FILER}%`));
+/** Whether a row is in the scope, by its project, who has it and who filed it; one of no project is only in "all". */
+export function inScope(scope: Scope | null, row: Whose): boolean {
+  if (scope === "all") return true;
+  if (!scope || !row.project) return false;
+  return scope.all.includes(row.project) || (scope.own.includes(row.project) && (row.person === scope.person || ownsTask(scope.person, row.created_by)));
+}
 
-/** Whose machines someone sees: their own and the shared ones, and for an owner the new ones nobody has set up yet. */
-export type MachineScope = { person: string; setsUp: boolean };
+/** `inScope` as a query's condition, given a table that has the columns; undefined when nothing is left out. */
+export function scoped(scope: Scope, of: Record<keyof Whose, PgColumn>): SQL | undefined {
+  if (scope === "all") return undefined;
+  const within = (ids: readonly string[]) => or(...ids.map((id) => eq(of.project, id)));
+  const theirs = or(eq(of.person, scope.person), eq(of.created_by, scope.person), like(of.created_by, `${GITHUB_FILER}%`));
+  // A scope of no project finds nothing: undefined would leave nothing out.
+  return or(within(scope.all), scope.own.length > 0 ? and(within(scope.own), theirs) : undefined) ?? sql`false`;
+}
 
-export const machineScopeOf = (user: SessionUser | null | undefined): MachineScope | null =>
-  accessOf(user) ? { person: user!.email.trim().toLowerCase(), setsUp: isOwner(user) } : null;
+/** Whose machines someone sees: their own, those shared with everyone or with a project of theirs, and for an admin every one that is nobody's. */
+export type MachineScope = { person: string; projects: readonly string[]; setsUp: boolean };
 
-export const scopedMachines = (scope: MachineScope, of: { person: PgColumn; shared: PgColumn }): SQL =>
-  or(eq(of.person, scope.person), eq(of.shared, true), scope.setsUp ? isNull(of.person) : undefined)!;
+export function machineScopeOf(user: SessionUser | null | undefined): MachineScope | null {
+  const access = accessOf(user);
+  return access && { person: user!.email.trim().toLowerCase(), projects: access.projects.map((p) => p.id), setsUp: can(user, "admin") };
+}
+
+export const scopedMachines = (scope: MachineScope, of: { person: PgColumn; shared: PgColumn; project: PgColumn }): SQL =>
+  or(eq(of.person, scope.person), eq(of.shared, true), ...scope.projects.map((id) => eq(of.project, id)), scope.setsUp ? isNull(of.person) : undefined)!;

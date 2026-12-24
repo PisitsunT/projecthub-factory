@@ -13,6 +13,7 @@ import type { RepoSettingsRow } from "@/db/schema";
 import { EXECUTIONS, executionSchema } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { machineChoices, type PickableMachine } from "@/lib/machine-choices";
+import { inProject, type Person } from "@/lib/people";
 import { displayName } from "@/lib/repo-name";
 import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
@@ -28,10 +29,10 @@ const CLOCK_TICK_MS = 30_000;
 /** What a task's form offers to pick from. */
 export type TaskChoices = {
   harnesses: readonly Harness[];
-  repos: readonly (Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default"> & { hidden?: boolean })[];
+  repos: readonly (Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default" | "project_id"> & { hidden?: boolean })[];
   machines: readonly PickableMachine[];
-  /** The emails the viewer can give a task to; with only one the form doesn't ask. */
-  people: readonly string[];
+  /** Whom the viewer can give a task to; with only one in the task's project the form doesn't ask. */
+  people: readonly Person[];
 };
 
 type TaskForm = UseFormReturn<NewJob>;
@@ -157,16 +158,20 @@ export function TaskFields({
   // A repo they hid still shows on a task that already goes to it.
   const repoItems = repos.filter((r) => r.enabled && (!r.hidden || r.repo === picked)).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
   const defaultRepo = repos.find((r) => r.is_default)?.repo ?? null;
+  const project = repos.find((r) => r.repo === (picked ?? defaultRepo))?.project_id ?? null;
   const harnessItems = [{ value: UNSET, label: "Settings default" }, ...harnesses.map((h) => ({ value: h.id, label: h.name }))];
   const me = useMe();
   const now = useNow(CLOCK_TICK_MS);
   const assignee = useWatch({ control: form.control, name: "assignee" });
   const pinned = useWatch({ control: form.control, name: "machineId" });
-  const { any, options } = machineChoices(machines, me, assignee ?? null);
+  const { any, options } = machineChoices(machines, me, assignee ?? null, project);
   const machineItems: Item[] = [{ value: UNSET, label: any }, ...options.map((o) => ({ value: o.id, label: o.name, detail: machineNote(o, now) }))];
   // One the task already names stays in the list, or saving would show another.
   if (pinned && !options.some((o) => o.id === pinned)) machineItems.push({ value: pinned, label: machines.find((m) => m.id === pinned)?.name ?? HIDDEN_MACHINE });
-  const peopleItems = [{ value: UNSET, label: unassigned }, ...people.map((email) => ({ value: email, label: email }))];
+  const theirs = inProject(people, project);
+  const peopleItems = [{ value: UNSET, label: unassigned }, ...theirs.map((email) => ({ value: email, label: email }))];
+  // Someone picked before the repository changed, or who left the project; hiding them would save them unseen.
+  if (people.length > 0 && assignee && !theirs.includes(assignee)) peopleItems.push({ value: assignee, label: `${assignee} (not in this project)` });
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = imagesIn(event.clipboardData.files);
@@ -275,7 +280,7 @@ export function TaskFields({
             <Choice id="new-job-runs-on" label="Runs on" items={runsOnItems} value={field.value ?? UNSET} onChange={(v) => field.onChange(v && executionSchema.parse(v))} />
           )}
         />
-        {people.length > 1 && (
+        {peopleItems.length > 2 && (
           <Controller
             name="assignee"
             control={form.control}

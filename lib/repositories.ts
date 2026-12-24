@@ -4,10 +4,12 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
 import { intents, jobs, repoSettings, type RepoSettingsRow } from "@/db/schema";
-import { isOwner, type SessionUser } from "@/lib/auth/owner";
+import { can, canIn, type SessionUser } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import { baseBranch, baseBranchSchema } from "@/lib/base-branch";
 import { executionSchema, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
+import { lockClaims, unpinStrays } from "@/lib/machine-owner";
 import { autonomySchema } from "@/lib/merge-decision";
 import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import { scoped, type Scope } from "@/lib/scope";
@@ -141,6 +143,8 @@ export async function registerRepos(database: Db, repos: readonly string[], by: 
 /** Moves the default to `repo` in one transaction, so there is never a moment with two. */
 export async function writeDefaultRepo(database: Db, repo: string, by: string, at: Date) {
   await database.transaction(async (tx) => {
+    // Tasks that name no repository change project with it.
+    await lockClaims(tx);
     await tx.update(repoSettings).set({ is_default: false }).where(sql`${repoSettings.is_default} and ${repoSettings.repo} <> ${repo}`);
     const [moved] = await tx
       .update(repoSettings)
@@ -148,9 +152,9 @@ export async function writeDefaultRepo(database: Db, repo: string, by: string, a
       .where(sql`${repoSettings.repo} = ${repo} and ${repoSettings.enabled}`)
       .returning({ repo: repoSettings.repo });
     if (!moved) throw new Error(`${repo} is not an enabled repository`);
+    await unpinStrays(tx);
   });
 }
-
 
 export const repositoryInputSchema = z.object({
   repo: z.string().regex(REPO_NAME, "Name the repo as owner/name."),
@@ -181,6 +185,8 @@ export type DefaultRepoInput = z.input<typeof defaultRepoInputSchema>;
  */
 export async function writeRepository(database: Db, choice: RepositoryChoice, by: string, at: Date) {
   await database.transaction(async (tx) => {
+    // A new name or a disabled repository can change which project a task is in.
+    await lockClaims(tx);
     const [row] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, choice.repo)).for("update");
     if (!row) throw new Error(`${choice.repo} is not in the registry`);
     await tx
@@ -197,6 +203,7 @@ export async function writeRepository(database: Db, choice: RepositoryChoice, by
         updated_by: by,
       })
       .where(eq(repoSettings.repo, choice.repo));
+    await unpinStrays(tx);
     if (row.onboarding_state && baseBranch(row) !== baseBranch({ base_branch: choice.baseBranch })) {
       const detail: RepoPushDetail = { repo: choice.repo, files: [], truncated: true };
       await tx.insert(intents).values({ id: `panel:repo_push:${choice.repo}:${randomUUID()}`, kind: "repo_push", detail: JSON.stringify(detail), created_at: at });
@@ -214,7 +221,8 @@ export type RepositoryDeps = {
   save: (choice: RepositoryChoice, by: string) => Promise<void>;
 };
 
-const FORBIDDEN = { ok: false, status: 403, message: "Only the factory owner can change repositories." } as const;
+const FORBIDDEN = { ok: false, status: 403, message: REFUSED.manage } as const;
+const ADMIN_ONLY = { ok: false, status: 403, message: "Only an admin can change the factory's default repository." } as const;
 const invalid = (message: string): SettingsOutcome => ({ ok: false, status: 400, message });
 const failed = (error: unknown): SettingsOutcome => ({
   ok: false,
@@ -225,12 +233,14 @@ const failed = (error: unknown): SettingsOutcome => ({
 /** Edits one registered repo. The default stays enabled, and display names stay unique, since labels match by them. */
 export async function saveRepository(deps: RepositoryDeps, input: unknown): Promise<SettingsOutcome> {
   const user = await deps.user();
-  if (!user || !isOwner(user)) return FORBIDDEN;
+  if (!user || !can(user, "lead")) return FORBIDDEN;
   const parsed = repositoryInputSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? "The repository is not valid.");
   const choice = parsed.data;
   const registry = await deps.registry();
   const row = registry.find((r) => r.repo === choice.repo);
+  // Another project's repository and an unknown one are refused alike.
+  if (!canIn(user, "manage", row?.project_id ?? null)) return FORBIDDEN;
   if (!row) return invalid(`${choice.repo} is not a registered repository.`);
   if (row.is_default && !choice.enabled) return invalid("The default repository can't be disabled. Make another one the default first.");
   const taken = registry.find((r) => r.repo !== choice.repo && (same(displayName(r), choice.displayName) || same(r.repo, choice.displayName)));
@@ -264,7 +274,7 @@ export type DefaultRepoDeps = {
 
 export async function makeDefaultRepo(deps: DefaultRepoDeps, input: unknown): Promise<SettingsOutcome> {
   const user = await deps.user();
-  if (!user || !isOwner(user)) return FORBIDDEN;
+  if (!user || !can(user, "admin")) return ADMIN_ONLY;
   const parsed = defaultRepoInputSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? "The repository is not valid.");
   const row = (await deps.registry()).find((r) => r.repo === parsed.data.repo);

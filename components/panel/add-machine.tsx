@@ -79,7 +79,7 @@ export function AddMachine({ repoUrl }: { repoUrl: string }) {
             </Step>
             <Step title="3. Copy the factory's keys to it">
               <p className={note}>
-                From the factory folder of a machine that already runs it; ask an owner if you have none. Put the new machine&apos;s sign-in in place of <code className="font-mono">you@host</code>, or carry the three files over another safe way. They open the whole factory, so use only machines you trust.
+                From the factory folder of a machine that already runs it; ask an admin if you have none. Put the new machine&apos;s sign-in in place of <code className="font-mono">you@host</code>, or carry the three files over another safe way. They open the whole factory, so use only machines you trust.
               </p>
               <Commands label="copy the keys">
                 {`ssh you@host 'mkdir -p ${CONFIG_DIR}'

@@ -22,6 +22,8 @@ export type BoardCard = {
   title: string;
   /** The GitHub repo the job runs in; for a run the factory never claimed, whatever the run reported. */
   repo: string | null;
+  /** The project the repo is in, which says what the viewer may do with the card. */
+  project: string | null;
   stage: Stage;
   summary: string | null;
   question: string | null;
@@ -153,6 +155,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
       jobKey: job.key,
       title: job.title,
       repo: job.repo,
+      project: job.project,
       stage: job.stage,
       summary: job.stage_summary,
       question: job.question,
@@ -189,6 +192,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
         jobKey: latest.job_key,
         title: latest.title ?? latest.job_key ?? "Factory run",
         repo: latest.repo,
+        project: latest.project,
         stage: latest.stage,
         summary: latest.stage_summary,
         question: latest.question,

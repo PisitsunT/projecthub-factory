@@ -2,12 +2,12 @@ import "./test-guard";
 import assert from "node:assert/strict";
 import { NextRequest, NextResponse } from "next/server";
 
-const OWNER = "owner@example.com";
-process.env.FACTORY_OWNER_EMAILS = OWNER;
+const CONFIGURED = "admin@example.com";
+process.env.FACTORY_ADMIN_EMAILS = CONFIGURED;
 process.env.NEON_AUTH_BASE_URL ??= "https://auth.invalid/neondb/auth";
 process.env.NEON_AUTH_COOKIE_SECRET ??= "x".repeat(32);
 
-const { auth, assertOwner } = await import("../lib/auth/server");
+const { auth, assertAdmin } = await import("../lib/auth/server");
 const REFRESHED = "x-session-refreshed";
 Object.assign(auth, {
   middleware: () => async () => NextResponse.next({ headers: { [REFRESHED]: "1" } }),
@@ -15,25 +15,39 @@ Object.assign(auth, {
 const { proxy, config } = await import("../proxy");
 
 const { db } = await import("../db/client");
-const { members } = await import("../db/schema");
-const { inArray } = await import("drizzle-orm");
-const TEAM = ["proxy-member@example.com", "proxy-viewer@example.com"];
-await db.delete(members).where(inArray(members.email, TEAM));
-await db.insert(members).values([
-  { email: TEAM[0]!, role: "member", updated_by: OWNER },
-  { email: TEAM[1]!, role: "viewer", updated_by: OWNER },
+const { members, projectMembers, projects } = await import("../db/schema");
+const { eq } = await import("drizzle-orm");
+const PROJECT = "proxy-project";
+const ADDED = "proxy-added@example.com";
+const OWNER = "proxy-owner@example.com";
+const MEMBER = "proxy-member@example.com";
+const VIEWER = "proxy-viewer@example.com";
+const clean = async () => {
+  await db.delete(projects).where(eq(projects.id, PROJECT));
+  await db.delete(members).where(eq(members.email, ADDED));
+};
+await clean();
+await db.insert(members).values({ email: ADDED, role: "admin", updated_by: CONFIGURED });
+await db.insert(projects).values({ id: PROJECT, name: "Proxy", updated_by: CONFIGURED });
+await db.insert(projectMembers).values([
+  { project_id: PROJECT, email: OWNER, role: "owner", updated_by: CONFIGURED },
+  { project_id: PROJECT, email: MEMBER, role: "member", updated_by: CONFIGURED },
+  { project_id: PROJECT, email: VIEWER, role: "viewer", updated_by: CONFIGURED },
 ]);
 
-type Who = "anonymous" | "stranger" | "unverified" | "unverifiedMember" | "member" | "viewer" | "owner";
-const SESSIONS: Record<Who, { user: { email: string; emailVerified: boolean } } | null> = {
+type Session = { user: { email: string; emailVerified: boolean } };
+type Who = "anonymous" | "stranger" | "unverified" | "unverifiedMember" | "owner" | "member" | "viewer" | "added" | "admin";
+const SESSIONS: Record<Who, Session | null> = {
   anonymous: null,
   // What a session says of its own access counts for nothing.
-  stranger: { user: { email: "stranger@example.com", emailVerified: true, access: { role: "owner", canMerge: true }, role: "owner" } as { email: string; emailVerified: boolean } },
-  unverified: { user: { email: OWNER, emailVerified: false } },
-  unverifiedMember: { user: { email: TEAM[0]!, emailVerified: false } },
+  stranger: { user: { email: "stranger@example.com", emailVerified: true, access: { admin: true, projects: [] }, role: "admin" } } as Session,
+  unverified: { user: { email: CONFIGURED, emailVerified: false } },
+  unverifiedMember: { user: { email: MEMBER, emailVerified: false } },
+  owner: { user: { email: OWNER, emailVerified: true } },
   member: { user: { email: "Proxy-Member@Example.com", emailVerified: true } },
-  viewer: { user: { email: TEAM[1]!, emailVerified: true } },
-  owner: { user: { email: OWNER.toUpperCase(), emailVerified: true } },
+  viewer: { user: { email: VIEWER, emailVerified: true } },
+  added: { user: { email: ADDED, emailVerified: true } },
+  admin: { user: { email: CONFIGURED.toUpperCase(), emailVerified: true } },
 };
 function signInAs(who: Who) {
   Object.assign(auth, { getSession: async () => ({ data: SESSIONS[who], error: null }) });
@@ -64,7 +78,7 @@ for (const who of ["stranger", "unverified", "unverifiedMember"] as const) {
   assert.deepEqual(await seal.json(), { error: "Forbidden" });
 }
 
-for (const who of ["owner", "member", "viewer"] as const) {
+for (const who of ["admin", "added", "owner", "member", "viewer"] as const) {
   for (const path of ["/", "/api/live/runs"]) {
     const response = await request(who, path, path.startsWith("/api/") ? "POST" : "GET");
     assert.equal(response.status, 200, `the ${who} passes through ${path}`);
@@ -73,41 +87,44 @@ for (const who of ["owner", "member", "viewer"] as const) {
 }
 
 const matcher = new RegExp(`^${config.matcher[0]}$`);
-for (const path of ["/", "/api/live/runs", "/api/live/jobs/FAC-7/stages", "/machines", "/authors", "/auth/settings", "/auth/sign-in-evil", "/auth/sign-upx", "/auth/forbiddenx", "/favicon.icox", "/faviconxico", "/api/authx", "/api/slackx", "/_next/staticx", "/auth/sign-in.evil"]) {
+for (const path of ["/", "/api/live/runs", "/api/live/jobs/FAC-7/stages", "/machines", "/projects", "/authors", "/auth/settings", "/auth/sign-in-evil", "/auth/sign-upx", "/auth/forbiddenx", "/favicon.icox", "/faviconxico", "/api/authx", "/api/slackx", "/_next/staticx", "/auth/sign-in.evil"]) {
   assert.ok(matcher.test(path), `the proxy guards ${path}`);
 }
 for (const path of ["/auth/sign-in", "/auth/sign-in/", "/auth/sign-in.rsc", "/auth/sign-in.segments/_tree.segment.rsc", "/auth/sign-up", "/auth/forbidden", "/api/auth/sign-in/email", "/api/slack/interactions", "/api/slack/commands", "/_next/static/chunk.js", "/_next/image", "/favicon.ico"]) {
   assert.ok(!matcher.test(path), `the proxy lets ${path} through without a session`);
 }
 
-for (const who of ["anonymous", "stranger", "unverified", "member", "viewer"] as const) {
+for (const who of ["anonymous", "stranger", "unverified", "owner", "member", "viewer"] as const) {
   signInAs(who);
-  await assert.rejects(assertOwner(), /owner session is required/, `the seal refuses ${who}`);
+  await assert.rejects(assertAdmin(), /an admin session is required/, `the seal refuses ${who}`);
 }
 const { load, runJob, runsQuery, sealedResponse } = await import("../lib/live-queries");
 signInAs("unverified");
-await assert.rejects(sealedResponse(runsQuery("all")), /panel session is required/, "an unverified owner gets no sealed query");
-await assert.rejects(load(runsQuery("all")), /panel session is required/, "an unverified owner gets no rows or sealed query");
+await assert.rejects(sealedResponse(runsQuery("all")), /panel session is required/, "an unverified admin gets no sealed query");
+await assert.rejects(load(runsQuery("all")), /panel session is required/, "an unverified admin gets no rows or sealed query");
 for (const who of ["anonymous", "stranger", "unverified", "unverifiedMember"] as const) {
   signInAs(who);
   await assert.rejects(runJob("no-such-session"), /panel session is required/, `the job lookup refuses ${who}`);
 }
-for (const who of ["member", "viewer"] as const) {
+for (const who of ["owner", "member", "viewer"] as const) {
   signInAs(who);
   assert.equal((await sealedResponse(runsQuery("all"))).status, 200, `the ${who} gets a sealed query`);
 }
-signInAs("owner");
-await assertOwner();
-assert.deepEqual(await runJob("no-such-session"), { jobKey: undefined, jobId: undefined }, "the owner can look up a run's job");
+for (const who of ["added", "admin"] as const) {
+  signInAs(who);
+  await assertAdmin();
+  assert.deepEqual(await runJob("no-such-session"), { jobKey: undefined, jobId: undefined }, `the ${who} can look up a run's job`);
+}
 const sealed = await sealedResponse(runsQuery("all"));
-assert.equal(sealed.status, 200, "the verified owner gets a sealed query");
+assert.equal(sealed.status, 200, "the verified admin gets a sealed query");
 assert.equal(sealed.headers.get("cache-control"), "no-store");
 
-// Someone taken off the team is out at their next request.
-await db.delete(members).where(inArray(members.email, TEAM));
-assert.equal((await request("member", "/")).status, 403, "a removed member is forbidden");
-signInAs("member");
-await assert.rejects(sealedResponse(runsQuery("all")), /panel session is required/, "and gets no sealed query");
+// Someone off their last project, or no admin any more, is out at their next request.
+await clean();
+for (const who of ["owner", "member", "viewer", "added"] as const) {
+  assert.equal((await request(who, "/")).status, 403, `the removed ${who} is forbidden`);
+  await assert.rejects(sealedResponse(runsQuery("all")), /panel session is required/, "and gets no sealed query");
+}
 
 console.log("proxy regressions passed");
 process.exit(0);

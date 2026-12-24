@@ -55,8 +55,8 @@ export async function addableRepositories() {
   return listAddable({ user, registry, installable });
 }
 
-export async function addRepository(input: { repo: string }) {
-  return add({ user, registry, installable, create: (repo, by) => writeNewRepository(db, repo, by, new Date()), syncLabels: syncPanelLabels }, input);
+export async function addRepository(input: { repo: string; project?: string }) {
+  return add({ user, registry, installable, create: (repo, by, project) => writeNewRepository(db, repo, by, new Date(), project), syncLabels: syncPanelLabels }, input);
 }
 
 export async function saveRepositorySecrets(input: SecretsInput) {

@@ -237,7 +237,7 @@ function Current({ saved, harnesses }: { saved: SettingsRow | null; harnesses: r
   );
 }
 
-/** Everyone who works sets what their own jobs start on; an owner also sets the team's defaults and the notifications. */
+/** Everyone who works sets what their own jobs start on; an admin also sets the factory's defaults and the notifications. */
 export function SettingsForm({
   machines,
   saved,

@@ -6,14 +6,14 @@ import { archiveJobs, unarchiveJobs } from "@/app/actions/archive";
 import { toastManager } from "@/components/ui/toast";
 import type { JobRow } from "@/db/schema";
 import { archiveRefusal, isArchived } from "@/lib/archive";
-import { useCan } from "./access";
+import { useCanIn } from "./access";
 
 export type ArchiveAction = NonNullable<ReturnType<typeof useArchiveAction>>;
 
 /** Archive for a finished job, and Unarchive once it is archived; null while the job can be neither. */
 export function useArchiveAction(job: JobRow) {
   const [pending, startTransition] = useTransition();
-  const mayWork = useCan("work");
+  const mayWork = useCanIn("work", job.project);
   const archived = isArchived(job);
   const act = () =>
     startTransition(async () => {

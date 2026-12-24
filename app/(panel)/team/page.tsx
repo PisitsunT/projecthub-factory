@@ -4,17 +4,18 @@ import { Suspense } from "react";
 import { FormSkeleton, PageSkeleton } from "@/components/panel/skeletons";
 import { Team } from "@/components/panel/team";
 import { db } from "@/db/client";
-import { ownerEmails } from "@/lib/auth/owner";
-import { assertAccess } from "@/lib/auth/server";
-import { readMembers } from "@/lib/members";
+import { adminEmails, can } from "@/lib/auth/owner";
+import { assertUser } from "@/lib/auth/server";
+import { readAdmins } from "@/lib/members";
+import { readProjects } from "@/lib/projects";
 
 async function Panel() {
   await connection();
-  if ((await assertAccess()).role !== "owner") notFound();
-  const owners = ownerEmails();
-  // An owner's row from before they were one says nothing any more.
-  const members = (await readMembers(db)).filter((m) => !owners.includes(m.email));
-  return <Team owners={owners} members={members.map((m) => ({ email: m.email, role: m.role, canMerge: m.can_merge }))} />;
+  const user = await assertUser();
+  if (!can(user, "admin")) notFound();
+  const configured = adminEmails();
+  const [added, projects] = await Promise.all([readAdmins(db), readProjects(db, user)]);
+  return <Team configured={configured} added={added.map((m) => m.email).filter((email) => !configured.includes(email))} projects={projects} />;
 }
 
 export default function TeamPage() {

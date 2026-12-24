@@ -26,6 +26,7 @@ const OFF = `${OWNER_NS}/legacy`;
 
 const row = (repo: string, over: Partial<RepoRow> = {}): RepoRow => ({
   repo,
+  project_id: null,
   display_name: null,
   is_default: false,
   enabled: true,
@@ -120,7 +121,7 @@ assert.equal(repoFilter("not a repo", A), A, "an invalid param falls back to the
 assert.equal(repoFilter(["a/b", "c/d"], undefined), null, "a repeated param is ignored");
 assert.equal(repoFilter(undefined, undefined), null);
 
-// Owner-only saves with validation.
+// Saves with validation; who else may save is in roles-regressions.ts.
 const saved: unknown[] = [];
 const deps = (user: typeof owner | null = owner) => ({
   user: async () => user,
@@ -135,7 +136,7 @@ for (const user of [null, { email: "x@example.com", emailVerified: true }, { ema
   assert.deepEqual(await repos.makeDefaultRepo({ ...deps(user), save: async () => void saved.push("default") }, { repo: B }), {
     ok: false,
     status: 403,
-    message: "Only the factory owner can change repositories.",
+    message: "Only an admin can change the factory's default repository.",
   });
 }
 assert.equal(saved.length, 0, "and nothing is saved");

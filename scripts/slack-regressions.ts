@@ -446,7 +446,7 @@ try {
   await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify({ error: "channel_not_found" }) }).where(eq(intents.id, requested.intentId));
   assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "failed", message: "The runner could not send it: channel_not_found" }, "and is once it is closed");
   await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify(sent) }).where(eq(intents.id, requested.intentId));
-  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "done", message: "Sent to your Slack DMs." });
+  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "done", message: "Sent to the admin's Slack DMs." });
   await writeConfig({ target: "channel", channelId: "C0FACTORY" });
   assert.deepEqual(await sendSlackTest({ actor: OWNER }, slack), { sent: { to: "channel", channel: "C0FACTORY" } });
   await writeConfig({ target: "channel", channelId: "C0GONE00" });

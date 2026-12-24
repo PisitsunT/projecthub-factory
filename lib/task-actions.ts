@@ -4,20 +4,20 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
 import { intents, jobs, tasks, type TaskRow } from "@/db/schema";
-import { can, type SessionUser } from "@/lib/auth/owner";
+import { can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import { jobLabels, jobPeople, type NewJobDeps } from "@/lib/new-job";
 import { taskEditSchema } from "@/lib/new-job-schema";
 import { jobId } from "@/lib/sources/shapes";
 import { checkMachine, checkPick, lacksMachine } from "@/lib/machine-owner";
-import { scoped, scopeOf, type Scope } from "@/lib/scope";
+import { scoped, scopeOf } from "@/lib/scope";
 import { claimIntent, TASK_WHOSE } from "@/lib/task-claims";
 import { missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, ownsTask, taskKey, type TaskStatus } from "@/lib/tasks";
 import { overridesOf } from "@/lib/ticket-overrides";
 
 // What the team does to a Board task besides filing it: start, move back, change, cancel or stop.
-// Each checks that the person may work and moves the task only from a status that allows it, so a click on a stale
+// Each checks that the person works in its project and moves the task only from a status that allows it, so a click on a stale
 // page changes nothing. A task with a job is also stopped through the runner, by the same stop
 // intent a source's webhook records.
 
@@ -56,10 +56,13 @@ async function worker(deps: Pick<TaskDeps, "user">) {
   return can(user, "work") ? { user: user!, scope: scopeOf(user)! } : null;
 }
 
-/** The task, locked; undefined for one that is gone and for someone else's, so neither tells them apart. */
-async function lockTask(tx: Tx, id: string, scope: Scope): Promise<TaskRow | undefined> {
-  const [task] = await tx.select().from(tasks).where(and(eq(tasks.id, id), scoped(scope, TASK_WHOSE))).for("update");
-  return task;
+type Me = NonNullable<Awaited<ReturnType<typeof worker>>>;
+
+/** The task, locked, for someone who works in its project; one that is gone and one they don't see are refused alike. */
+async function lockTask(tx: Tx, id: string, me: Me): Promise<{ ok: true; task: TaskRow } | { ok: false; message: string }> {
+  const [task] = await tx.select().from(tasks).where(and(eq(tasks.id, id), scoped(me.scope, TASK_WHOSE))).for("update");
+  if (!task) return refuse(STALE);
+  return canIn(me.user, "work", task.project) ? { ok: true, task } : refuse(REFUSED.work);
 }
 
 /**
@@ -76,14 +79,15 @@ export async function startTask(deps: TaskDeps, id: string, machine?: unknown): 
   const picked = chosen.data;
   const registry = await deps.newJob.registry(me.user);
   return deps.db.transaction(async (tx) => {
-    const asked = await lockTask(tx, id, me.scope);
-    if (!asked) return refuse(STALE);
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    const asked = found.task;
     if (asked.status !== "backlog") return refuse(STALE);
     const starter = me.user.email.trim().toLowerCase();
     const assignee = asked.assignee ?? starter;
     const problems = [...missingToStart(asked), ...[repoProblem(asked, registry) ?? []].flat()];
     if (problems.length > 0) return refuse(`${taskKey(asked.number)} can't start yet. ${problems.join(" ")}`);
-    const pin = await pinOf(picked === undefined ? checkMachine(tx, asked.machine_id, [starter, assignee]) : checkPick(tx, picked, starter));
+    const pin = await pinOf(picked === undefined ? checkMachine(tx, asked.machine_id, asked.project, [starter, assignee]) : checkPick(tx, picked, starter, asked.project));
     if (!pin.ok) return pin;
     const { machine_id } = pin;
     const moved = await move(tx, id, ["backlog"], "ready");
@@ -91,13 +95,13 @@ export async function startTask(deps: TaskDeps, id: string, machine?: unknown): 
     if (moved.assignee !== assignee || moved.machine_id !== machine_id) await tx.update(tasks).set({ assignee, machine_id }).where(eq(tasks.id, id));
     await tx.insert(intents).values(await claimIntent(tx, { ...moved, assignee, machine_id }));
     const waits = `${taskKey(moved.number)} is waiting for a runner.${picked === undefined && machine_id !== moved.machine_id ? DROPPED : ""}`;
-    return { ok: true, message: !machine_id && (await lacksMachine(tx, assignee)) ? `${waits} No machine can take it yet: ${assignee} has none and none is shared.` : waits };
+    return { ok: true, message: !machine_id && (await lacksMachine(tx, assignee, asked.project)) ? `${waits} No machine can take it yet: ${assignee} has none and none is shared.` : waits };
   });
 }
 
 const pickSchema = z.string().trim().min(1).nullable().optional();
 
-const DROPPED = " The machine it named is someone else's, so it no longer waits for that one.";
+const DROPPED = " The machine it named is someone else's or another project's, so it no longer waits for that one.";
 
 /** The machine a check settled on, or the refusal it threw. */
 const pinOf = (check: Promise<string | null>) =>
@@ -111,7 +115,9 @@ export async function backlogTask(deps: TaskDeps, id: string): Promise<TaskOutco
   const me = await worker(deps);
   if (!me) return refuse(REFUSED.work);
   return deps.db.transaction(async (tx) => {
-    const task = (await lockTask(tx, id, me.scope)) && (await move(tx, id, ["ready", "failed", "canceled"], "backlog"));
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    const task = await move(tx, id, ["ready", "failed", "canceled"], "backlog");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
     return { ok: true, message: `${taskKey(task.number)} is back in the backlog.` };
@@ -123,7 +129,9 @@ export async function cancelTask(deps: TaskDeps, id: string): Promise<TaskOutcom
   const me = await worker(deps);
   if (!me) return refuse(REFUSED.work);
   return deps.db.transaction(async (tx) => {
-    const task = (await lockTask(tx, id, me.scope)) && (await move(tx, id, ["backlog", "ready", "in_progress", "in_review", "failed"], "canceled"));
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    const task = await move(tx, id, ["backlog", "ready", "in_progress", "in_review", "failed"], "canceled");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
     const [job] = await tx.select({ id: jobs.id, stage: jobs.stage }).from(jobs).where(eq(jobs.id, jobId("board", id)));
@@ -144,22 +152,26 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
   const parsed = taskEditSchema.safeParse(input);
   if (!parsed.success) return refuse(parsed.error.issues[0]?.message ?? "The task is not valid.");
   // Before anything that says more, so someone else's task answers as a missing one does.
-  const [kept] = await deps.db.select({ assignee: tasks.assignee, created_by: tasks.created_by, machine_id: tasks.machine_id }).from(tasks).where(and(eq(tasks.id, id), scoped(me.scope, TASK_WHOSE)));
+  const [kept] = await deps.db.select({ assignee: tasks.assignee, created_by: tasks.created_by, machine_id: tasks.machine_id, project: tasks.project }).from(tasks).where(and(eq(tasks.id, id), scoped(me.scope, TASK_WHOSE)));
   if (!kept) return refuse(STALE);
+  if (!canIn(me.user, "work", kept.project)) return refuse(REFUSED.work);
+  const editor = me.user.email.trim().toLowerCase();
   const labels = await jobLabels(deps.newJob, me.user, parsed.data);
   if (!labels.ok) return refuse(labels.message);
-  const owns = me.scope === "all" || ownsTask(me.scope.person, kept.created_by);
+  const { project } = labels;
+  const owns = canIn(me.user, "manage", kept.project) || ownsTask(editor, kept.created_by);
   const asked = parsed.data.assignee?.trim().toLowerCase() ?? null;
-  if (!owns && asked && asked !== kept.assignee) return refuse("Only whoever filed the task can change who has it.");
+  if (!owns && asked && asked !== kept.assignee) return refuse("Only whoever filed the task or an owner of its project can change who has it.");
   const assignee = owns ? asked : kept.assignee;
-  // Someone who left the team keeps their tasks, so saving one with its assignee unchanged is fine.
-  const people = assignee === kept.assignee ? ({ ok: true } as const) : await jobPeople(deps.newJob, me.user, parsed.data);
+  // Someone who left the project keeps their tasks, so saving one with its assignee unchanged is fine, but not taking it to another project.
+  const people = assignee === kept.assignee && project === kept.project ? ({ ok: true } as const) : await jobPeople(deps.newJob, me.user, { assignee: assignee ?? undefined }, project);
   if (!people.ok) return refuse(people.message);
   // A machine it already names may be one the viewer doesn't see, so only another choice is held to
   // theirs. It doesn't go along to a new assignee unless it is one of the two's.
   const picked = parsed.data.machineId ?? null;
-  const editor = me.user.email.trim().toLowerCase();
-  const pin = await pinOf(picked === kept.machine_id ? checkMachine(deps.db, picked, assignee === kept.assignee ? undefined : [assignee, editor]) : checkPick(deps.db, picked, editor));
+  const pin = await pinOf(
+    picked === kept.machine_id ? checkMachine(deps.db, picked, project, assignee === kept.assignee && project === kept.project ? undefined : [assignee, editor]) : checkPick(deps.db, picked, editor, project),
+  );
   if (!pin.ok) return pin;
   const target = pin.machine_id;
   return deps.db.transaction(async (tx) => {
@@ -167,9 +179,11 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
     const [running] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, jobId("board", id)), ne(jobs.stage, "failed")));
     if (running) return refuse("A runner is working on this task. Stop it first.");
-    const before = await lockTask(tx, id, me.scope);
-    // Someone else assigned or pinned it since `kept` was read, which the checks above went by.
-    if (!before || before.assignee !== kept.assignee || before.machine_id !== kept.machine_id) return refuse(STALE);
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    const before = found.task;
+    // Someone else assigned, pinned or moved it since `kept` was read, which the checks above went by.
+    if (before.assignee !== kept.assignee || before.machine_id !== kept.machine_id || before.project !== kept.project) return refuse(STALE);
     const missing = before.status === "ready" ? missingToStart({ ...parsed.data, done_when: parsed.data.doneWhen }) : [];
     if (missing.length > 0) return refuse(`It is waiting for a runner, so it has to say enough to start. ${missing.join(" ")}`);
     const [task] = await tx

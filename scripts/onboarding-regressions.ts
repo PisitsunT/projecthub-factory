@@ -107,6 +107,7 @@ const base = { versions: pinnedVersions(pins), builtAt: baseImage.builtAt };
 const warmImage = { id: "im-warm-1", builtAt: "2026-10-27T11:00:00.000Z", commit: "c0ffee0", base, recipeHash: recipeHash(recipe), warmKeyHash: "w" };
 const repoRow = (repo: string, state: RepoRow["onboarding_state"], detail: OnboardingDetail = {}): RepoRow => ({
   repo,
+  project_id: null,
   display_name: null,
   is_default: false,
   enabled: true,
@@ -219,7 +220,7 @@ const realLog = console.log;
 const realError = console.error;
 
 try {
-  // Add repository: whoever can work, only what the App reaches and nothing registered, then the row, its intent and its label.
+  // Add repository: whoever runs a project, only what the App reaches and nothing registered, then the row, its intent and its label.
   await insert(`${NS}/taken`, null);
   const installable = { repos: [{ repo: `${NS}/taken`, private: false, description: null }, { repo: `${NS}/fresh`, private: true, description: "d" }], manageUrl: "https://github.com/settings/installations/1" };
   const labels: unknown[] = [];
@@ -230,13 +231,13 @@ try {
     create: (repo: string, by: string) => actions.writeNewRepository(db, repo, by, new Date()),
     syncLabels: async (groups: unknown) => (labels.push(groups), { created: [], problems: [] }),
   });
-  const member = { email: "x@example.com", emailVerified: true, access: { role: "member" as const, canMerge: false } };
-  for (const user of [null, { email: "x@example.com", emailVerified: true }, { ...member, access: { role: "viewer" as const, canMerge: false } }]) {
-    assert.equal((await actions.listAddable(addDeps(user))).ok, false, "only someone who can work lists");
+  const as = (role: "owner" | "member" | "viewer") => ({ email: "x@example.com", emailVerified: true, access: { admin: false, projects: [{ id: "p", name: "P", role, canMerge: false }] } });
+  for (const user of [null, { email: "x@example.com", emailVerified: true }, as("viewer"), as("member")]) {
+    assert.equal((await actions.listAddable(addDeps(user))).ok, false, "only someone who runs a project lists");
     assert.equal((await actions.addRepository(addDeps(user), { repo: `${NS}/fresh` })).ok, false, "or adds");
   }
-  assert.equal((await actions.listAddable(addDeps(member))).ok, true, "a member lists");
-  assert.match(JSON.stringify(await actions.addRepository(addDeps(member), { repo: `${NS}/taken` })), /already registered/, "and may add");
+  assert.equal((await actions.listAddable(addDeps(as("owner")))).ok, true, "an owner of a project lists");
+  assert.match(JSON.stringify(await actions.addRepository(addDeps(as("owner")), { repo: `${NS}/taken` })), /already registered/, "and may add");
   const listed = await actions.listAddable(addDeps());
   assert.deepEqual(listed.ok && listed.repos.map((r) => r.repo), [`${NS}/fresh`], "registered repos are left out");
   assert.equal(listed.ok && listed.manageUrl, "https://github.com/settings/installations/1");

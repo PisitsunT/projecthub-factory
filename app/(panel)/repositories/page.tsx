@@ -9,6 +9,7 @@ import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
 import { load, machinesQuery } from "@/lib/live-queries";
 import { modalEnvConfigured } from "@/lib/modal-secrets";
 import { readPrefs } from "@/lib/person-settings";
+import { projectNames, registryFor } from "@/lib/projects";
 import { REPO_NAME } from "@/lib/repo-name";
 import { readRegistry, readRepoStats } from "@/lib/repositories";
 
@@ -17,15 +18,16 @@ async function Panel({ searchParams }: { searchParams: Promise<Record<string, st
   const user = await assertUser();
   if (!can(user, "work")) notFound();
   const scope = await assertScope();
-  const [machines, registry, stats, prefs, { repo }] = await Promise.all([
+  const [machines, registry, stats, prefs, projects, { repo }] = await Promise.all([
     load(machinesQuery(await assertMachineScope())),
     readRegistry(db),
     readRepoStats(db, scope),
     readPrefs(db, user.email),
+    projectNames(db, user),
     searchParams,
   ]);
   const selected = typeof repo === "string" && REPO_NAME.test(repo) ? repo : undefined;
-  return <Repositories registry={registry} stats={stats} machines={machines} prefs={prefs} selected={selected} panelTakesSecrets={modalEnvConfigured()} />;
+  return <Repositories registry={registryFor(user, registry)} projects={projects} stats={stats} machines={machines} prefs={prefs} selected={selected} panelTakesSecrets={modalEnvConfigured()} />;
 }
 
 export default function RepositoriesPage(props: PageProps<"/repositories">) {

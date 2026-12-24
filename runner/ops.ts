@@ -50,8 +50,8 @@ hosts.sandbox = modalHost;
 
 const mine = async () => eq(jobs.machine_id, (await thisMachine()).id);
 
-/** The job is pinned to no other machine, and its person's jobs may run here. */
-const launchableOn = (machineId: string) => mayRun(machineId, sql`${jobs.person}`, sql`${jobs.target_machine_id}`);
+/** The job is pinned to no other machine, and its person's jobs in its project may run here. */
+const launchableOn = (machineId: string) => mayRun(machineId, sql`${jobs.person}`, sql`${jobs.target_machine_id}`, sql`${jobs.project}`);
 
 /** Stages where a thread is working; waiting, pr, merged and failed free the slot. */
 export const IN_FLIGHT: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
@@ -548,11 +548,12 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
     let inFlight = count;
     const claimed: string[] = [];
     const asked = new Map<string, boolean>();
-    const runsHere = async ({ person, machineId: pinned }: JobDraft) => {
+    const runsHere = async ({ person, machineId: pinned }: JobDraft, repo: string) => {
       if (!person) return true;
-      const key = `${person} ${pinned ?? ""}`;
+      const project = known.find((r) => r.repo === repo)?.project_id ?? null;
+      const key = `${person} ${pinned ?? ""} ${project ?? ""}`;
       if (!asked.has(key)) {
-        const { rows } = await tx.execute<{ ok: boolean }>(sql`select ${mayRun(machineId, sql`${person}::text`, sql`${pinned ?? null}::text`)} as ok`);
+        const { rows } = await tx.execute<{ ok: boolean }>(sql`select ${mayRun(machineId, sql`${person}::text`, sql`${pinned ?? null}::text`, sql`${project}::text`)} as ok`);
         asked.set(key, rows[0]!.ok === true);
       }
       return asked.get(key)!;
@@ -560,9 +561,9 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
     for (const { source, draft } of ready) {
       if (inFlight >= config.factory.maxInFlight) break;
       if (draft.machineId && draft.machineId !== machineId) continue;
-      if (!(await runsHere(draft))) continue;
-      const now = new Date();
       const target = targetOf(source, draft);
+      if (!(await runsHere(draft, target))) continue;
+      const now = new Date();
       const inserted = await tx
         .insert(jobs)
         .values({
