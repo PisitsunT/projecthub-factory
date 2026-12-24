@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { MachineRow, TaskRow } from "@/db/schema";
 import type { TaskOutcome } from "@/lib/task-actions";
+import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
 import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
 
 /** Runs one task action at a time and says how it went. */
@@ -32,8 +33,19 @@ export function Assignee({ email }: { email: string }) {
   );
 }
 
-export function StartButton({ task, size = "xs" }: { task: Pick<TaskRow, "id" | "number">; size?: "xs" | "sm" }) {
+type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when">;
+
+/** Start, or that the task doesn't say enough yet; its page says what is missing. */
+export function StartButton({ task, size = "xs" }: { task: Startable; size?: "xs" | "sm" }) {
   const { pending, run } = useTaskAction();
+  const missing = missingToStart(task);
+  if (missing.length > 0) {
+    return (
+      <span className="text-xs text-warning" title={missing.join(" ")}>
+        Needs details
+      </span>
+    );
+  }
   return (
     <Button size={size} variant={size === "xs" ? "outline" : "default"} loading={pending} aria-label={`Start ${taskKey(task.number)}`} onClick={() => run(() => startTask(task.id))}>
       <PlayIcon data-icon="inline-start" />
@@ -64,6 +76,7 @@ export function TaskCard({ task, machines }: { task: TaskRow; machines: Readonly
             #{issue.number}
           </span>
         )}
+        {task.kind && <span className="shrink-0">{KIND_LABELS[task.kind]}</span>}
         {task.assignee && <Assignee email={task.assignee} />}
         <span className="ms-auto flex shrink-0 items-center gap-2">
           {machine && task.status !== "ready" && (

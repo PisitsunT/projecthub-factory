@@ -8,6 +8,7 @@ import { defaultRepo, type Registry } from "@/lib/repositories";
 import { SLACK_COMMAND, SLACK_SHORTCUT_CALLBACK_ID, type SlackMessage } from "@/lib/slack";
 import type { InteractionDeps } from "@/lib/slack-interactions";
 import { ephemeral, invalidSignature, NO_TOKEN, NOT_OWNER, parseJson, safeMessage, signedBody, uuidFrom } from "@/lib/slack-request";
+import { KIND_LABELS, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 
 // Filing jobs from Slack: `/factory` (app/api/slack/commands) and the "Send to factory" message
@@ -18,7 +19,7 @@ import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 export const NEW_JOB_CALLBACK_ID = "factory:new_job";
 
 /** The modal's inputs; each element's action id is VALUE. */
-export const NEW_JOB_BLOCKS = { title: "title", description: "description", repo: "repo", harness: "harness", runsOn: "runs_on" } as const;
+export const NEW_JOB_BLOCKS = { title: "title", description: "description", kind: "kind", doneWhen: "done_when", repo: "repo", harness: "harness", runsOn: "runs_on" } as const;
 const VALUE = "value";
 /** The select option that adds no override label, as the panel's "Settings default". */
 export const SETTINGS_DEFAULT = "settings-default";
@@ -146,6 +147,18 @@ export function renderNewJobModal(prefill: Prefill, options: ModalOptions, meta:
         hint: plain("The agent reads this as the spec. Markdown works."),
         element: { type: "plain_text_input", action_id: VALUE, multiline: true, max_length: SLACK_INPUT_MAX, ...(prefill.description && { initial_value: prefill.description }) },
       },
+      {
+        ...select(NEW_JOB_BLOCKS.kind, "Kind of work", TASK_KINDS.map((k) => option(k, KIND_LABELS[k])), undefined, "Without one the task waits in the backlog."),
+        optional: true,
+      },
+      {
+        type: "input",
+        block_id: NEW_JOB_BLOCKS.doneWhen,
+        optional: true,
+        label: plain("Done when"),
+        hint: plain("What someone can check to see that it works. A bug or a feature waits in the backlog without it."),
+        element: { type: "plain_text_input", action_id: VALUE, multiline: true, max_length: SLACK_INPUT_MAX },
+      },
       ...(repos.length > 0 ? [select(NEW_JOB_BLOCKS.repo, "Repository", repos, initialRepo, "Goes on the issue as its Repository label, the default one included.")] : []),
       select(NEW_JOB_BLOCKS.harness, "Harness", [settingsDefault, ...options.harnesses.map((h) => option(h.id, h.name))], settingsDefault),
       select(NEW_JOB_BLOCKS.runsOn, "Runs on", [settingsDefault, ...EXECUTIONS.map((e) => option(e, RUNS_ON_LABELS[e]))], settingsDefault),
@@ -244,6 +257,8 @@ export function newJobInput(viewId: string, values: z.infer<typeof stateSchema>)
   return {
     title: input(NEW_JOB_BLOCKS.title)?.value ?? "",
     description: input(NEW_JOB_BLOCKS.description)?.value ?? "",
+    kind: pick(NEW_JOB_BLOCKS.kind),
+    doneWhen: input(NEW_JOB_BLOCKS.doneWhen)?.value ?? undefined,
     requestId: newJobRequestId(viewId),
     repo: pick(NEW_JOB_BLOCKS.repo),
     provider: pick(NEW_JOB_BLOCKS.harness),
@@ -255,6 +270,8 @@ export function newJobInput(viewId: string, values: z.infer<typeof stateSchema>)
 const BLOCK_OF: Partial<Record<keyof NewJob, string>> = {
   title: NEW_JOB_BLOCKS.title,
   description: NEW_JOB_BLOCKS.description,
+  kind: NEW_JOB_BLOCKS.kind,
+  doneWhen: NEW_JOB_BLOCKS.doneWhen,
   requestId: NEW_JOB_BLOCKS.title,
   repo: NEW_JOB_BLOCKS.repo,
   provider: NEW_JOB_BLOCKS.harness,
@@ -302,8 +319,9 @@ async function fileJob(deps: InteractionDeps, input: NewJob, meta: Meta) {
     return notify(deps, meta, safeMessage(deps.secrets, error));
   }
   if (!outcome.ok) return notify(deps, meta, outcome.message);
-  const { identifier, url } = outcome;
-  await notify(deps, meta, `Filed *${escape(identifier)}* · ${escape(input.title)}\nThe factory picks it up within a few seconds. <${url}|Open the issue> · <${deps.panelUrl}/|Open the board>`);
+  const { identifier, url, missing } = outcome;
+  const next = missing ? `It waits in the backlog. Before it can start: ${escape(missing.join(" "))}` : "The factory picks it up within a few seconds.";
+  await notify(deps, meta, `Filed *${escape(identifier)}* · ${escape(input.title)}\n${next} <${url}|Open the issue> · <${deps.panelUrl}/|Open the board>`);
   if (!meta.channel || !meta.threadTs || !deps.slack) return;
   try {
     await deps.slack.postMessage(meta.channel, message(`Filed as <${url}|${escape(identifier)}>`), meta.threadTs);

@@ -4,6 +4,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "../db/schema";
 import { repoSettings, tasks } from "../db/schema";
+import { kindFromLabels } from "./task-kinds";
 import { NO_OVERRIDES } from "./ticket-overrides";
 
 // GitHub issues become Board tasks. An open issue with the factory label, in a registered and
@@ -24,7 +25,7 @@ const CUT_NOTE = "\n\n(Cut here. The rest is in the GitHub issue.)";
 
 type Db = Pick<NodePgDatabase<typeof schema>, "select" | "insert" | "update">;
 
-export type LabeledIssue = { repo: string; url: string; title: string; body: string; author: string };
+export type LabeledIssue = { repo: string; url: string; title: string; body: string; author: string; labels?: string[] };
 /** `relabeled`: a person just asked for it, which also brings back a canceled task. */
 export type IssueChange = { kind: "import"; issue: LabeledIssue; relabeled: boolean } | { kind: "withdraw"; url: string };
 
@@ -70,7 +71,7 @@ export function issueChange(event: string, body: unknown): IssueChange | null {
   if (issue.state !== "open") return null;
   return {
     kind: "import",
-    issue: { repo: repository.full_name, url: issue.html_url, title: issue.title, body: issue.body ?? "", author: issue.user?.login ?? "ghost" },
+    issue: { repo: repository.full_name, url: issue.html_url, title: issue.title, body: issue.body ?? "", author: issue.user?.login ?? "ghost", labels: issue.labels.map((l) => l.name) },
     relabeled: true,
   };
 }
@@ -95,7 +96,9 @@ export async function applyIssueChange(db: Db, change: IssueChange): Promise<Iss
     .from(repoSettings)
     .where(and(eq(sql`lower(${repoSettings.repo})`, issue.repo.toLowerCase()), eq(repoSettings.enabled, true)));
   if (!repo) return null;
-  const text = { title: cut(issue.title, TITLE_MAX, "..."), description: cut(issue.body, DESCRIPTION_MAX, CUT_NOTE) };
+  const kind = kindFromLabels(issue.labels ?? []);
+  // A restored task keeps the kind a person chose unless a label names one now.
+  const text = { title: cut(issue.title, TITLE_MAX, "..."), description: cut(issue.body, DESCRIPTION_MAX, CUT_NOTE), ...(kind && { kind }) };
   const added = await db
     .insert(tasks)
     .values({

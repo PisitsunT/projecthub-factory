@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { executionSchema } from "./execution";
+import { TASK_KINDS } from "./task-kinds";
 
 // Shared by the new-job form and the server action; kept apart from lib/new-job.ts so the form
 // does not bundle the Linear client.
@@ -7,6 +8,9 @@ import { executionSchema } from "./execution";
 export const newJobSchema = z.object({
   title: z.string().trim().min(3, "Give the job a title of at least 3 characters.").max(200, "Keep the title under 200 characters."),
   description: z.string().trim().max(10_000, "Keep the description under 10,000 characters."),
+  /** What the work is and how to tell it is done; Start needs them (lib/task-kinds.ts), the backlog doesn't. */
+  kind: z.enum(TASK_KINDS).optional(),
+  doneWhen: z.string().trim().max(5_000, "Keep Done when under 5,000 characters.").optional(),
   /** Chosen when the form opens, so a double submit or a retried request creates one issue. */
   requestId: z.uuid(),
   /** A harness's provider instance id; unset files the issue without a Harness label, so Settings decide. */
@@ -28,7 +32,8 @@ export const taskEditSchema = newJobSchema.omit({ requestId: true, backlog: true
 export type TaskEdit = z.infer<typeof taskEditSchema>;
 
 export type NewJobOutcome =
-  | { ok: true; identifier: string; url: string }
+  /** `missing`: it was to start at once but doesn't say enough yet, so it waits in the backlog. */
+  | { ok: true; identifier: string; url: string; missing?: string[] }
   | { ok: false; status: 400 | 403 | 502; message: string };
 
 /** Images a job can carry. Vercel takes at most 4.5 MB per request, so one upload stays under it. */

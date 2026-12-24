@@ -2,7 +2,7 @@
 
 import { ImagePlusIcon, XIcon } from "lucide-react";
 import { useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
-import { Controller, type UseFormReturn } from "react-hook-form";
+import { Controller, useWatch, type UseFormReturn } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,7 @@ import type { MachineRow, RepoSettingsRow } from "@/db/schema";
 import { EXECUTIONS, executionSchema } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { displayName } from "@/lib/repo-name";
+import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, type ImageUploadOutcome, type NewJob } from "@/lib/new-job-schema";
@@ -127,6 +128,7 @@ function Choice({
   );
 }
 
+const kindItems: readonly Item[] = TASK_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }));
 const runsOnItems: readonly Item[] = [{ value: UNSET, label: "Settings default" }, ...EXECUTIONS.map((e) => ({ value: e, label: RUNS_ON_LABELS[e] }))];
 
 /** The fields New job and Edit share. `unassigned` names what leaving the assignee out means. */
@@ -142,6 +144,7 @@ export function TaskFields({
   unassigned: string;
 }) {
   const [dragging, setDragging] = useState(false);
+  const kind = useWatch({ control: form.control, name: "kind" });
   const picker = useRef<HTMLInputElement>(null);
   const repoItems = repos.filter((r) => r.enabled).map((r) => ({ value: r.repo, label: displayName(r), detail: r.repo }));
   const defaultRepo = repos.find((r) => r.is_default)?.repo ?? null;
@@ -199,6 +202,37 @@ export function TaskFields({
               onDrop={onDrop}
             />
             <FieldDescription>The agent reads this as the spec. Markdown works; paste or drop screenshots in.</FieldDescription>
+            {fieldState.error && <FieldError match>{fieldState.error.message}</FieldError>}
+          </Field>
+        )}
+      />
+      <Controller
+        name="kind"
+        control={form.control}
+        render={({ field }) => (
+          <Choice
+            id="new-job-kind"
+            label="Kind of work"
+            items={kindItems}
+            value={field.value ?? null}
+            onChange={field.onChange}
+            placeholder="Pick a kind"
+            description={field.value ? KIND_HINTS[field.value] : "The agent follows this kind's playbook. Needed to start."}
+          />
+        )}
+      />
+      <Controller
+        name="doneWhen"
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field invalid={fieldState.invalid}>
+            <FieldLabel htmlFor="new-job-done-when">Done when</FieldLabel>
+            <Textarea {...field} value={field.value ?? ""} id="new-job-done-when" aria-invalid={fieldState.invalid} rows={3} placeholder={"The button shows the count\nAn empty list shows 0"} />
+            <FieldDescription>
+              {needsDoneWhen(kind)
+                ? "What someone can check to see that it works. Needed to start, here or under a heading such as Done when in the description."
+                : "What someone can check to see that it works."}
+            </FieldDescription>
             {fieldState.error && <FieldError match>{fieldState.error.message}</FieldError>}
           </Field>
         )}

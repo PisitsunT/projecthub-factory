@@ -19,6 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { MergeTarget } from "@/lib/inbox-actions";
 import type { JobId } from "@/lib/sources/shapes";
 import { useInboxAction, Waiting } from "./inbox-actions";
+import { MergeOnGithub } from "./merge-on-github";
 
 type Loaded = { kind: "loading" } | { kind: "ready"; target: MergeTarget } | { kind: "none" };
 
@@ -48,6 +49,8 @@ export function MergeButton({ jobId, jobKey }: { jobId: JobId; jobKey: string })
     if (!target) return;
     void run("approve", () => approveFromRunDetail(jobId, crypto.randomUUID(), target.headSha), "Merged.", () => setOpen(false));
   };
+
+  if (target?.onGithub) return <MergeOnGithub reason={target.onGithub} prUrl={target.prUrl} />;
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => merging || setOpen(next)}>

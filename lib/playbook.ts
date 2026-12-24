@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_BASE } from "./base-branch";
 import type { Execution } from "./execution";
 import type { JobHost } from "./host";
 import { slashed } from "./platform";
 import { checkoutPlaybooks, SANDBOX_PLAYBOOKS } from "./sandbox";
+import { KIND_LABELS, type TaskKind } from "./task-kinds";
 
 // The factory playbook ships with the factory, not with the target repo: a sandbox image holds it
 // under SANDBOX_PLAYBOOKS, and a local thread runs on the runner's machine next to its checkout.
@@ -52,6 +54,20 @@ export function playbookSection(execution: Execution, repoCopy: boolean) {
           `This repository also has ${REPO_PLAYBOOK}. The factory playbook at ${path} is authoritative: where they differ, follow it. Take the repository copy only for notes specific to this repository.`,
         ]
       : []),
+  ].join("\n");
+}
+
+/**
+ * What the job's kind of work asks for, from playbooks/kinds. Its text goes in the launch message
+ * rather than by path, so an edit reaches the next job without a new sandbox image.
+ */
+export function kindSection(kind: TaskKind) {
+  return [
+    `## Kind of work: ${KIND_LABELS[kind]}`,
+    "",
+    "The owner chose this kind, so triage doesn't decide it again. It adds to the factory playbook, whose standing rules still hold. When the issue plainly asks for another kind of work, do what the issue says and name that in your assumptions.",
+    "",
+    readFileSync(join(checkoutPlaybooks(), "kinds", `${kind}.md`), "utf8").trim(),
   ].join("\n");
 }
 

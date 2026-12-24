@@ -367,7 +367,13 @@ try {
   assert.equal((await intentRows(DETAIL)).length, 0, "a non-owner records nothing from run detail");
   assert.deepEqual(await inbox.approveFromRunDetail(deps(), detailId, "not-a-uuid", "h20"), { ok: false, message: "The request is not valid." });
   assert.deepEqual(await inbox.approveFromRunDetail(deps(), detailId, id5, ""), { ok: false, message: "The request is not valid." }, "run detail always pins a head");
-  assert.deepEqual(await inbox.mergeTarget({ ...deps(), pulls: github }, detailId), { title: "Title 20", headSha: "h20", repo: REPO, mergeable: "mergeable" }, "the dialog gets the head it pins");
+  assert.deepEqual(await inbox.mergeTarget({ ...deps(), pulls: github }, detailId), { title: "Title 20", headSha: "h20", repo: REPO, mergeable: "mergeable", prUrl: (await row(DETAIL)).pr_url, onGithub: null }, "the dialog gets the head it pins");
+  const CIEDIT = await job("CIEDIT", {}, { number: 43, files: [{ filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] });
+  const ciId = (await row(CIEDIT)).id;
+  const onGithub = (await inbox.mergeTarget({ ...deps(), pulls: github }, ciId))!.onGithub;
+  assert.match(onGithub ?? "", /merge it on GitHub/, "a PR that edits a workflow is a person's to merge, said before the click");
+  assert.deepEqual(await approveMerge(ciId, { actor: OWNER, headSha: "h43", via: "inbox" }), { blocked: onGithub }, "and an approval from Slack is told the same");
+  assert.equal(putsTo(43).length, 0, "without asking GitHub");
   const detailApproval = await inbox.approveFromRunDetail(deps(), detailId, id5, "h20");
   assert.deepEqual(detailApproval, { ok: true, intentId: `panel:approve_merge:${id5}` }, "the same intent kind as the inbox's Approve");
   assert.deepEqual(await inbox.approveFromRunDetail(deps(), detailId, id5, "h20"), detailApproval, "a double submit records one intent");

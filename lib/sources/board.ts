@@ -81,6 +81,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
         url: `${panelUrl()}${taskPath(taskKey(t.number))}`,
         description: taskBrief(t),
         machineId: t.machine_id,
+        kind: t.kind,
         writeback: { kind: "board" as const, taskId: t.id },
         sourceState: { announced: false, overrides: t.overrides },
       }));
@@ -209,6 +210,8 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
             title: draft.title,
             description: draft.description,
             status: draft.backlog ? "backlog" : "ready",
+            kind: draft.kind ?? null,
+            done_when: draft.doneWhen || null,
             overrides: overridesOf(draft.labels),
             tags: draft.tags ?? [],
             assignee: draft.assignee ?? by ?? null,

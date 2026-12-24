@@ -115,7 +115,8 @@ assert.equal(issueChange("issues", delivery("unlabeled", 1, { label: "bug" })), 
 
   // Start, then the claim
   const task = (await byIssue(1))!;
-  assert.ok((await editTask(deps, task.id, { title: "Better title", description: task.description, repo: REPO })).ok);
+  assert.equal((await startTask(deps, task.id)).ok, false, "an issue without a kind waits for a person to pick one");
+  assert.ok((await editTask(deps, task.id, { title: "Better title", description: task.description, repo: REPO, kind: "bug", doneWhen: "It works" })).ok);
   assert.equal((await byIssue(1))!.issue_url, urlOf(1), "an edit keeps the link to the issue");
   assert.ok((await startTask(deps, task.id)).ok);
   assert.equal((await post(delivery("unlabeled", 1, { label: "factory", labels: [] }))).task, undefined, "a started task is stopped on the Board only");
@@ -135,7 +136,7 @@ assert.equal(issueChange("issues", delivery("unlabeled", 1, { label: "bug" })), 
 
 assert.deepEqual(issueRef(urlOf(12)), { repo: REPO, number: 12, text: "o/my_app#12" });
 assert.equal(issueRef("https://github.com/o/a/pull/12"), undefined);
-assert.equal(taskBrief({ description: "As written", issue_url: null }), "As written");
+assert.equal(taskBrief({ description: "As written", done_when: null, issue_url: null }), "As written");
 
 // The runner's read of GitHub
 const listed = new Map<string, object[]>([
