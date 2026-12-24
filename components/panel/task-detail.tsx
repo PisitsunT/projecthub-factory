@@ -24,6 +24,7 @@ import { toastManager } from "@/components/ui/toast";
 import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
+import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, issueRef, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
 import { jobsHref } from "./job-view";
@@ -66,6 +67,8 @@ function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) 
       requestId: task.id,
       title: task.title,
       description: task.description,
+      kind: task.kind ?? undefined,
+      doneWhen: task.done_when ?? "",
       repo: taskRepo(task, choices.repos),
       provider,
       execution,
@@ -214,6 +217,8 @@ export function TaskDetail({
   const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? task.machine_id);
   const choices: TaskChoices = { harnesses, repos: registry, machines: machineRows, owners };
   const asked = [...task.overrides.harness, ...task.overrides.runsOn].join(" · ");
+  const wrongRepo = repoProblem(task, registry);
+  const problems = task.status === "backlog" ? [...missingToStart(task), ...(wrongRepo ? [wrongRepo] : [])] : [];
 
   return (
     <>
@@ -252,7 +257,7 @@ export function TaskDetail({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {task.status === "backlog" && <StartButton task={task} size="sm" />}
+              {task.status === "backlog" && problems.length === 0 && <StartButton task={task} size="sm" />}
               {job && (job.stage === "waiting" || job.stage === "failed") && !job.dismissed_at && (
                 <Button size="sm" render={<Link href={`/inbox?job=${key}`} />}>
                   <InboxIcon data-icon="inline-start" />
@@ -268,14 +273,31 @@ export function TaskDetail({
               {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={choices} />}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
             </div>
+            {problems.length > 0 && (
+              <div className="text-sm text-warning">
+                <p>Before it can start:</p>
+                <ul className="list-disc ps-5">
+                  {problems.map((problem) => (
+                    <li key={problem}>{problem}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-          <dl className="grid grid-cols-2 gap-4 border-y py-4 sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-4 border-y py-4 sm:grid-cols-5">
+            <Fact label="Kind of work">{task.kind ? KIND_LABELS[task.kind] : "Not said"}</Fact>
             <Fact label="Assignee">{task.assignee ?? "Nobody"}</Fact>
             <Fact label="Machine">{machine ?? "Any"}</Fact>
             <Fact label="Repository">{task.overrides.repository.join(", ") || "Default"}</Fact>
             <Fact label="Harness and place">{asked || "Settings default"}</Fact>
           </dl>
           <section aria-label="Description">{task.description.trim() ? <TaskText text={task.description} /> : <p className="text-sm text-muted-foreground">No description.</p>}</section>
+          {task.done_when && (
+            <section aria-label="Done when" className="flex flex-col gap-3">
+              <h3 className="font-medium">Done when</h3>
+              <TaskText text={task.done_when} />
+            </section>
+          )}
           <section aria-label="Activity" className="flex flex-col gap-3">
             <h3 className="font-medium">Activity</h3>
             <p className="text-xs text-muted-foreground">

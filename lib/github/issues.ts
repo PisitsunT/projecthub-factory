@@ -15,6 +15,8 @@ const listedSchema = z.array(
     title: z.string(),
     body: z.string().nullable().optional(),
     user: z.object({ login: z.string() }).nullable(),
+    /** GitHub documents a label as an object or, rarely, its bare name. */
+    labels: z.array(z.union([z.string(), z.object({ name: z.string().nullish() })])).default([]),
     /** GitHub lists pull requests as issues too; only those carry this. */
     pull_request: z.unknown().optional(),
   }),
@@ -31,7 +33,9 @@ export async function labeledIssues(repo: RepoName, { api = GITHUB_API, tokens =
     const { json } = await githubRequest(api, token, "GET", `/repos/${repo}/issues?state=open&labels=${encodeURIComponent(ISSUE_LABEL)}&sort=created&direction=asc&per_page=${PER_PAGE}&page=${page}`);
     const listed = listedSchema.parse(json);
     for (const i of listed) {
-      if (i.pull_request === undefined) issues.push({ repo, url: i.html_url, title: i.title, body: i.body ?? "", author: i.user?.login ?? "ghost" });
+      if (i.pull_request !== undefined) continue;
+      const labels = i.labels.flatMap((label) => (typeof label === "string" ? label : label.name) ?? []);
+      issues.push({ repo, url: i.html_url, title: i.title, body: i.body ?? "", author: i.user?.login ?? "ghost", labels });
     }
     if (listed.length < PER_PAGE) return { issues, complete: true };
   }

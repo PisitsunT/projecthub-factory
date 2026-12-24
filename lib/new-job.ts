@@ -3,6 +3,7 @@ import type { Harness } from "@/lib/harness";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, newJobSchema, type ImageUploadOutcome, type NewJob, type NewJobOutcome } from "@/lib/new-job-schema";
 import type { FileDraft, FiledJob, ImageFile } from "@/lib/sources/types";
 import { defaultRepo, repoLabel, REPOSITORY_GROUP, type Registry } from "@/lib/repositories";
+import { missingToStart } from "@/lib/task-kinds";
 import { HARNESS_GROUP, RUNS_ON_GROUP, RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 
 // A job started from the panel is filed in its source like any other: on the Board, as a task the
@@ -55,9 +56,11 @@ export async function createJob(deps: NewJobDeps, input: unknown): Promise<NewJo
   const asked = await jobLabels(deps, { provider, execution, repo });
   if (!asked.ok) return { ...asked, status: 400 };
   const { labels } = asked;
+  // Kept rather than refused, so nothing written in a form that can't show what is missing is lost.
+  const missing = draft.backlog ? [] : missingToStart({ ...draft, done_when: draft.doneWhen });
   try {
-    const filed = await deps.file({ ...draft, ...(labels.length > 0 && { labels }) }, user!.email);
-    return { ok: true, identifier: filed.key, url: filed.url };
+    const filed = await deps.file({ ...draft, ...(missing.length > 0 && { backlog: true }), ...(labels.length > 0 && { labels }) }, user!.email);
+    return { ok: true, identifier: filed.key, url: filed.url, ...(missing.length > 0 && { missing }) };
   } catch (error) {
     return { ok: false, status: 502, message: `Could not file the job: ${error instanceof Error ? error.message : String(error)}` };
   }

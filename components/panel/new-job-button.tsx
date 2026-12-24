@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
+import { missingToStart } from "@/lib/task-kinds";
 import { taskPath } from "@/lib/tasks";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
 
@@ -44,10 +45,12 @@ export function NewJobButton({ choices }: { choices: TaskChoices }) {
 
   const submit = (backlog: boolean) =>
     form.handleSubmit((values) => {
-      setFailure(null);
+      const missing = backlog ? [] : missingToStart({ ...values, done_when: values.doneWhen });
+      setFailure(missing.length > 0 ? `${missing.join(" ")} Or add it to the backlog for now.` : null);
+      if (missing.length > 0) return;
       startTransition(async () => {
         const outcome = await createJob({ ...values, ...(backlog && { backlog }) });
-        if (outcome.ok) setCreated({ key: outcome.identifier, backlog });
+        if (outcome.ok) setCreated({ key: outcome.identifier, backlog: backlog || outcome.missing !== undefined });
         else setFailure(outcome.message);
       });
     });

@@ -159,7 +159,7 @@ const block = (view: View, id: string) => view.blocks.find((b) => b.block_id ===
 const repliesTo = (url: string) => responses.filter((r) => url.endsWith(r.path)).map((r) => r.body.text ?? "");
 const opens = () => calls.filter((c) => c.method === "views.open").length;
 
-type Values = { title: string; description?: string; repo?: string; harness?: string; runsOn?: string };
+type Values = { title: string; description?: string; kind?: string; doneWhen?: string; repo?: string; harness?: string; runsOn?: string };
 const submit = (viewId: string, view: View, values: Values, user = OWNER_SLACK) => {
   const select = (value: string | undefined) => ({ type: "static_select", selected_option: value ? { value } : null });
   return interact({
@@ -173,6 +173,8 @@ const submit = (viewId: string, view: View, values: Values, user = OWNER_SLACK) 
         values: {
           [NEW_JOB_BLOCKS.title]: { value: { type: "plain_text_input", value: values.title } },
           [NEW_JOB_BLOCKS.description]: { value: { type: "plain_text_input", value: values.description ?? null } },
+          [NEW_JOB_BLOCKS.kind]: { value: select(values.kind) },
+          [NEW_JOB_BLOCKS.doneWhen]: { value: { type: "plain_text_input", value: values.doneWhen ?? null } },
           [NEW_JOB_BLOCKS.repo]: { value: select(values.repo) },
           [NEW_JOB_BLOCKS.harness]: { value: select(values.harness ?? SETTINGS_DEFAULT) },
           [NEW_JOB_BLOCKS.runsOn]: { value: select(values.runsOn ?? SETTINGS_DEFAULT) },
@@ -297,7 +299,7 @@ try {
   assert.equal(filings, 0, "nothing filed for a refused form");
 
   // --- a valid submission files one job through the panel's createJob, a retry the same one
-  const values = { title: "Cart total is wrong", description, repo: "acme/api", harness: "claude-1", runsOn: "modal" };
+  const values = { title: "Cart total is wrong", description, kind: "bug", doneWhen: "The total is 3", repo: "acme/api", harness: "claude-1", runsOn: "modal" };
   const accepted = await submit("V0SHARED", sharedView, values);
   assert.equal(accepted.status, 200);
   assert.equal(await accepted.text(), "", "an empty ack closes the modal");
@@ -320,7 +322,8 @@ try {
     "the panel's override labels",
   );
   const [confirmation] = repliesTo(shared.response_url);
-  assert.match(confirmation!, /Filed \*FAC-700\* · Cart total is wrong/);
+  assert.deepEqual([issue!.kind, issue!.doneWhen, issue!.backlog], ["bug", "The total is 3", undefined], "it says enough to start");
+  assert.match(confirmation!, /Filed \*FAC-700\* · Cart total is wrong\nThe factory picks it up/);
   assert.match(confirmation!, /<https:\/\/linear\.app\/x\/issue\/FAC-700\|Open the issue> · <https:\/\/panel\.test\/\|Open the board>/);
   assert.equal(responses.find((r) => shared.response_url.endsWith(r.path))!.body.response_type, "ephemeral");
   const threadReplies = calls.filter((c) => c.method === "chat.postMessage" && c.params.thread_ts);
@@ -334,7 +337,8 @@ try {
   await drain();
   const plainIssue = issues.get(newJobRequestId("V0BLANK"))!;
   assert.deepEqual(plainIssue.labels, [{ group: REPOSITORY_GROUP, name: "Shop" }], "only the Repository label, as the panel files it");
-  assert.match(repliesTo(empty.response_url)[0]!, /Filed \*FAC-701\*/);
+  assert.match(repliesTo(empty.response_url)[0]!, /Filed \*FAC-701\*.*\nIt waits in the backlog\. Before it can start: Pick what kind of work it is\. Describe the work\./, "it says what is missing");
+  assert.equal(plainIssue.backlog, true);
   assert.equal(calls.filter((c) => c.method === "chat.postMessage").length, threadsBefore, "no thread to answer in");
 
   // --- a thread the bot can't post in doesn't fail the filing

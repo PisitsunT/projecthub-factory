@@ -12,7 +12,7 @@ const owner = { email: OWNER, emailVerified: true };
 const requestId = "6f0c3f8e-1f4b-4a52-9f0e-2d7c5a8b9c10";
 const harnesses = async () => null;
 const registry = async () => [];
-const draft = { title: "Show the item count", description: "On the weight sort button.", requestId };
+const draft = { title: "Show the item count", description: "On the weight sort button.", kind: "feature" as const, doneWhen: "It shows 3", requestId };
 
 {
   const filed: FileDraft[] = [];
@@ -32,6 +32,11 @@ const draft = { title: "Show the item count", description: "On the weight sort b
   const ok = await createJob({ user: async () => owner, file, harnesses, registry }, { ...draft, title: "  Show the item count  " });
   assert.deepEqual(ok, { ok: true, identifier: "FAC-99", url: "https://linear.app/x/issue/FAC-99" }, "the owner files a job");
   assert.equal(filed[0]!.title, "Show the item count", "with the title trimmed");
+  assert.equal(filed[0]!.backlog, undefined, "to start now");
+  const vague = await createJob({ user: async () => owner, file, harnesses, registry }, { ...draft, kind: undefined });
+  assert.deepEqual([vague.ok && vague.missing, filed[1]!.backlog], [["Pick what kind of work it is."], true], "one that doesn't say enough is kept in the backlog, and says why");
+  const later = await createJob({ user: async () => owner, file, harnesses, registry }, { ...draft, kind: undefined, backlog: true });
+  assert.ok(later.ok && later.missing === undefined, "the backlog asks for nothing");
 
   const down = await createJob({ user: async () => owner, file: async () => Promise.reject(new Error("Linear is down")), harnesses, registry }, draft);
   assert.equal(!down.ok && down.status, 502, "a Linear failure is reported");

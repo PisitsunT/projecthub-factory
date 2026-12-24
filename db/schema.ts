@@ -25,6 +25,7 @@ import { ONBOARDING_STATES, type OnboardingDetail } from "../lib/onboarding";
 import type { NotifyKind, SlackMessageState } from "../lib/slack";
 import type { JobId, JobSource } from "../lib/sources/shapes";
 import type { StopRecord } from "../lib/stop";
+import type { TaskKind } from "../lib/task-kinds";
 import { TASK_STATUSES, type TaskStatus } from "../lib/tasks";
 import type { SourceOverrides, TicketRecord } from "../lib/ticket-overrides";
 
@@ -166,6 +167,8 @@ export const jobs = pgTable(
     machine_id: text("machine_id"),
     /** The only machine that may launch the job; null lets any. machine_id says which one holds it. */
     target_machine_id: text("target_machine_id"),
+    /** What kind of work it is, which picks its playbook; null when its source doesn't say. */
+    kind: text("kind").$type<TaskKind>(),
     /** The T3 provider instance and model this attempt's thread was launched with; null before a launch. */
     provider: text("provider"),
     model: text("model"),
@@ -215,6 +218,9 @@ export const tasks = pgTable(
     title: text("title").notNull(),
     description: text("description").notNull(),
     status: text("status").$type<TaskStatus>().notNull(),
+    /** What a task needs before it can start; see lib/task-kinds.ts. Null until someone says. */
+    kind: text("kind").$type<TaskKind>(),
+    done_when: text("done_when"),
     /** The harness, place and repository asked for, by the names lib/ticket-overrides.ts matches. */
     overrides: jsonb("overrides").$type<SourceOverrides>().notNull(),
     tags: jsonb("tags").$type<string[]>().notNull().default([]),

@@ -22,6 +22,7 @@ import {
 } from "@/lib/inbox";
 import { mergeDecisionSchema, reviewSummary, type ReviewSummary } from "@/lib/merge-decision";
 import { createJob, type NewJobDeps } from "@/lib/new-job";
+import { mergeOnGithub } from "@/lib/trusted-checks";
 import { parseJob } from "@/lib/sources";
 import type { Job, JobId } from "@/lib/sources/types";
 
@@ -110,16 +111,19 @@ export async function approveFromRunDetail(deps: InboxDeps, jobId: JobId, reques
   return record(deps, job, "approve_merge", requestId, { actor: user!.email, headSha, via: "run_detail" } satisfies ApproveDetail);
 }
 
-export type MergeTarget = { title: string; headSha: string; repo: string; mergeable: Mergeable };
+/** `onGithub`: why only a person can merge it, at `prUrl`; null when the factory can. */
+export type MergeTarget = { title: string; headSha: string; repo: string; mergeable: Mergeable; prUrl: string; onGithub: string | null };
 
 /** What run detail's merge dialog shows, read on the server through the App: null for a non-owner or a job with nothing to merge. */
-export async function mergeTarget(deps: Pick<InboxDeps, "db" | "user"> & { pulls: Pick<PullsClient, "pullRequest"> }, jobId: JobId): Promise<MergeTarget | null> {
+export async function mergeTarget(deps: Pick<InboxDeps, "db" | "user"> & { pulls: Pick<PullsClient, "pullRequest" | "pullFiles"> }, jobId: JobId): Promise<MergeTarget | null> {
   if (!isOwner(await deps.user())) return null;
   const [job] = await deps.db.select().from(jobs).where(eq(jobs.id, jobId));
   if (!job || notMergeable(job)) return null;
-  const pull = await deps.pulls.pullRequest(job.pr_url!);
+  const prUrl = job.pr_url!;
+  // Without its files the dialog still opens: the runner reads them again before it merges.
+  const [pull, files] = await Promise.all([deps.pulls.pullRequest(prUrl), deps.pulls.pullFiles(prUrl).catch(() => [])]);
   if (pull.state !== "open") return null;
-  return { title: pull.title, headSha: pull.headSha, repo: job.repo, mergeable: pull.mergeable };
+  return { title: pull.title, headSha: pull.headSha, repo: job.repo, mergeable: pull.mergeable, prUrl, onGithub: mergeOnGithub(files.map((f) => f.path)) };
 }
 
 const feedbackSchema = z.string().trim().min(1, "Write what should change.").max(MAX_FEEDBACK_CHARS, "The feedback is too long.");
@@ -157,7 +161,9 @@ export async function fileFollowUp(deps: InboxDeps, jobId: JobId, requestId: str
   const provider = overrides?.provider && (await deps.newJob.harnesses())?.some((h) => h.id === overrides.provider && h.enabled) ? overrides.provider : undefined;
   // The fix goes to the base branch of the same repo; a repo disabled since then sends it to the default.
   const repo = (await deps.newJob.registry()).some((r) => r.repo === job.repo && r.enabled) ? job.repo : undefined;
-  const filed = await createJob(deps.newJob, { ...issue, requestId, provider, execution: overrides?.execution, repo });
+  // Its kind and end are known, so it starts at once.
+  const known = { kind: "bug", doneWhen: "The failed checks named above pass again on the base branch." } as const;
+  const filed = await createJob(deps.newJob, { ...issue, ...known, requestId, provider, execution: overrides?.execution, repo });
   if (!filed.ok) return { ok: false, message: filed.message };
   const now = (deps.now ?? (() => new Date()))();
   await deps.db.update(jobs).set({ dismissed_at: now }).where(eq(jobs.id, job.id));

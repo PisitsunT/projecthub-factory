@@ -8,6 +8,7 @@ import { jobLabels, jobPeople, type NewJobDeps } from "@/lib/new-job";
 import { taskEditSchema } from "@/lib/new-job-schema";
 import { jobId } from "@/lib/sources/shapes";
 import { checkMachine, claimIntent } from "@/lib/task-claims";
+import { missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, taskKey, type TaskStatus } from "@/lib/tasks";
 import { overridesOf } from "@/lib/ticket-overrides";
 
@@ -46,10 +47,16 @@ const closeClaims = (tx: Tx, id: string) =>
     .set({ handled_at: new Date(), result: "the task changed" })
     .where(and(eq(intents.kind, "claim"), eq(intents.job_id, jobId("board", id)), isNull(intents.handled_at)));
 
-/** The backlog task a runner should work now. A failed one starts again with Retry in the inbox. */
+/** The backlog task a runner should work now, once it says enough to work from. A failed one starts again with Retry in the inbox. */
 export async function startTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
   if (!isOwner(await deps.user())) return refuse(OWNER_ONLY);
+  const registry = await deps.newJob.registry();
   return deps.db.transaction(async (tx) => {
+    const [asked] = await tx.select().from(tasks).where(eq(tasks.id, id)).for("update");
+    if (asked?.status === "backlog") {
+      const problems = [...missingToStart(asked), ...[repoProblem(asked, registry) ?? []].flat()];
+      if (problems.length > 0) return refuse(`${taskKey(asked.number)} can't start yet. ${problems.join(" ")}`);
+    }
     const task = await move(tx, id, ["backlog"], "ready");
     if (!task) return refuse(STALE);
     await tx.insert(intents).values(claimIntent(task));
@@ -104,9 +111,12 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
     const [running] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, jobId("board", id)), ne(jobs.stage, "failed")));
     if (running) return refuse("A runner is working on this task. Stop it first.");
+    const [before] = await tx.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, id)).for("update");
+    const missing = before?.status === "ready" ? missingToStart({ ...parsed.data, done_when: parsed.data.doneWhen }) : [];
+    if (missing.length > 0) return refuse(`It is waiting for a runner, so it has to say enough to start. ${missing.join(" ")}`);
     const [task] = await tx
       .update(tasks)
-      .set({ title: parsed.data.title, description: parsed.data.description, overrides: overridesOf(labels.labels), assignee: parsed.data.assignee ?? null, machine_id: target, updated_at: sql`now()` })
+      .set({ title: parsed.data.title, description: parsed.data.description, kind: parsed.data.kind ?? null, done_when: parsed.data.doneWhen || null, overrides: overridesOf(labels.labels), assignee: parsed.data.assignee ?? null, machine_id: target, updated_at: sql`now()` })
       .where(and(eq(tasks.id, id), inArray(tasks.status, [...EDITABLE])))
       .returning();
     if (!task) return refuse(STALE);

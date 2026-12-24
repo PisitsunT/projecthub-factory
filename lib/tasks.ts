@@ -42,11 +42,12 @@ export function issueRef(url: string) {
   return repo && number ? { repo, number: Number(number), text: `${repo}#${number}` } : undefined;
 }
 
-/** The task's text as the agent gets it: one from a GitHub issue also says how its pull request closes that issue. */
-export function taskBrief(task: Pick<TaskRow, "description" | "issue_url">) {
+/** The task's text as the agent gets it: with when it is done, and for one from a GitHub issue how its pull request closes that issue. */
+export function taskBrief(task: Pick<TaskRow, "description" | "issue_url" | "done_when">) {
   const issue = task.issue_url && issueRef(task.issue_url);
-  if (!issue) return task.description;
-  return [task.description.trim(), `This task came from the GitHub issue ${task.issue_url}. Put \`Fixes ${issue.text}\` on a line of its own in the pull request body.`].filter(Boolean).join("\n\n");
+  const doneWhen = task.done_when?.trim();
+  if (!issue && !doneWhen) return task.description;
+  return [task.description.trim(), doneWhen && `## Done when\n\n${doneWhen}`, issue && `This task came from the GitHub issue ${task.issue_url}. Put \`Fixes ${issue.text}\` on a line of its own in the pull request body.`].filter(Boolean).join("\n\n");
 }
 
 /** No runner has started an attempt that is still going, so the task may still be changed. */
@@ -61,8 +62,10 @@ export const taskImages = () => /!\[([^\]]*)\]\((\/api\/tasks\/images\/([0-9a-f-
 export const unclaimedTasks = <T extends Pick<TaskRow, "number" | "status">>(tasks: readonly T[], working: ReadonlySet<string>) =>
   tasks.filter((t) => (t.status === "backlog" || t.status === "ready") && !working.has(taskKey(t.number)));
 
+export type RepoRef = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">;
+
 /** The registered repo a task asks for, else the default one, as the claim routes it (routeRepo in ./repositories). */
-export function taskRepo(task: Pick<TaskRow, "overrides">, registry: readonly Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">[]) {
+export function taskRepo(task: Pick<TaskRow, "overrides">, registry: readonly RepoRef[]) {
   const asked = task.overrides.repository;
   const matches = asked.length === 1 ? labelMatches(registry, asked[0]!) : [];
   if (matches.length === 1 && matches[0]!.enabled) return matches[0]!.repo;

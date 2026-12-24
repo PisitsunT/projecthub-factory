@@ -24,6 +24,8 @@ import type { JobRow } from "@/db/schema";
 import { followUpHint, INBOX_ACTIONS, MAX_FEEDBACK_CHARS, MAX_FOLLOW_UP_CHARS, MAX_RETRY_NOTE_CHARS, type InboxAction, type InboxKind } from "@/lib/inbox";
 import type { InboxOutcome, IntentOutcome } from "@/lib/inbox-actions";
 import type { MergeDecision } from "@/lib/merge-decision";
+import { mergeOnGithub } from "@/lib/trusted-checks";
+import { MergeOnGithub } from "./merge-on-github";
 
 const POLL_MS = 1_500;
 /** The runner works one step at a time, so a busy queue can hold a request for a few minutes. */
@@ -255,12 +257,15 @@ export function InboxActions({
   kind,
   decision,
   headSha,
+  files,
   reviewReady,
 }: {
   job: JobRow;
   kind: InboxKind;
   decision: MergeDecision | null;
   headSha: string | null;
+  /** The changed files the review lists; empty until it loads. */
+  files: readonly string[];
   reviewReady: boolean;
 }) {
   const { busy, error, run } = useInboxAction();
@@ -269,10 +274,12 @@ export function InboxActions({
   const disabled = busy !== null;
   const loading = (a: InboxAction) => busy?.action === a;
   const requestId = () => crypto.randomUUID();
+  const onGithub = mergeOnGithub(files);
 
   const buttons = (
     <div className="flex flex-wrap items-center gap-2">
-      {has("approve") && (
+      {has("approve") && onGithub && job.pr_url && <MergeOnGithub reason={onGithub} prUrl={job.pr_url} />}
+      {has("approve") && !(onGithub && job.pr_url) && (
         <ApproveButton
           job={job}
           headSha={headSha}

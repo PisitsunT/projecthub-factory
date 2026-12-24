@@ -1,5 +1,6 @@
 import type { JobRow } from "../../db/schema";
 import type { Stage } from "../events";
+import type { TaskKind } from "../task-kinds";
 import type { SourceOverrides } from "../ticket-overrides";
 import type { IntentDraft, Verdict } from "../webhooks";
 import type { JobId, JobSource, SourceStateDraftOf, SourceStateOf, WritebackOf } from "./shapes";
@@ -22,6 +23,8 @@ export type JobDraft<S extends JobSource = JobSource> = {
   description: string | null;
   /** The only machine that may claim and launch it; unset lets any. */
   machineId?: string | null;
+  /** Unset leaves it to the agent's triage. */
+  kind?: TaskKind | null;
   writeback: WritebackOf<S>;
   /** Merged over the stored state on a reclaim, so state the adapter accumulated survives. */
   sourceState: SourceStateDraftOf<S>;
@@ -106,7 +109,9 @@ export type FileDraft = {
   labels?: { group: string; name: string }[];
   /** Plain labels by name, outside any group, such as `review`; created on the team when missing. */
   tags?: string[];
-  /** Board only: who is responsible for it, the one machine that may run it, and whether it waits in the backlog. */
+  /** Board only: what kind of work it is and when it is done, who is responsible for it, the one machine that may run it, and whether it waits in the backlog. */
+  kind?: TaskKind;
+  doneWhen?: string;
   assignee?: string;
   machineId?: string;
   backlog?: boolean;

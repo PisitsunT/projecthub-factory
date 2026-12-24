@@ -350,7 +350,7 @@ function Detail({ item, card, fullView }: { item: Item; card: BoardCard | undefi
       </ScrollArea>
       <div className="shrink-0 border-t">
         <div className={cn("px-4.5 py-3.5", fullView.full && "mx-auto w-full max-w-3xl")}>
-          <InboxActions job={job} kind={kind} decision={item.decision} headSha={review?.headSha ?? null} reviewReady={!wantsReview || loaded.kind !== "loading"} />
+          <InboxActions job={job} kind={kind} decision={item.decision} headSha={review?.headSha ?? null} files={review?.files.map((f) => f.path) ?? []} reviewReady={!wantsReview || loaded.kind !== "loading"} />
         </div>
       </div>
     </aside>

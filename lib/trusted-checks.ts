@@ -10,6 +10,18 @@ import { CHECKS, RECIPE_PATH } from "./recipe";
 const WORKFLOWS = [".github/workflows/**"];
 const PACKAGE_JSON = "package.json";
 
+const workflowsIn = (files: readonly string[]) => files.filter((file) => matchesAny(file, WORKFLOWS));
+
+/**
+ * Why only a person can merge this PR; null when the factory can. GitHub lets an App without the
+ * `workflows` permission merge no change to a workflow, and the factory's App doesn't ask for it: a
+ * PR that edits CI edits what checks it.
+ */
+export function mergeOnGithub(files: readonly string[]): string | null {
+  const workflows = workflowsIn(files);
+  return workflows.length > 0 ? `The pull request edits CI workflows (${workflows.slice(0, 3).join(", ")}), which the factory may not merge. Review it and merge it on GitHub; the factory then finishes the job as usual.` : null;
+}
+
 export type Scripts = Readonly<Record<string, string>>;
 
 /** The string-valued `scripts` of a package.json text; null when it is missing or not JSON. */
@@ -52,7 +64,7 @@ export function usedScripts(commands: readonly string[], ...versions: readonly S
 export function trustedEdits({ files, required, base, head }: { files: readonly string[]; required: readonly PlannedCheck[] | null; base: Scripts | null; head: Scripts | null }): string[] {
   const reasons: string[] = [];
   if (files.includes(RECIPE_PATH)) reasons.push(`The pull request edits the recipe the factory trusts: ${RECIPE_PATH}.`);
-  const workflows = files.filter((file) => matchesAny(file, WORKFLOWS));
+  const workflows = workflowsIn(files);
   if (workflows.length > 0) reasons.push(`The pull request edits CI workflows (${workflows.slice(0, 3).join(", ")}${workflows.length > 3 ? ` and ${workflows.length - 3} more` : ""}).`);
   if (files.includes(PACKAGE_JSON)) {
     if (!base || !head) reasons.push("The pull request edits package.json, and its scripts couldn't be compared with the base branch's.");

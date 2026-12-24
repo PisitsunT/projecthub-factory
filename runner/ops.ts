@@ -14,7 +14,7 @@ import { attemptBranch, isJobKey, isMcpSession } from "../lib/factory";
 import { ownerNoteSection } from "../lib/inbox";
 import { attemptBranchSql } from "../lib/branch-sql";
 import { nudgeMessage, watch } from "../lib/watchdog";
-import { factoryPlaybook, jobExecution } from "../lib/playbook";
+import { factoryPlaybook, jobExecution, kindSection } from "../lib/playbook";
 import { isTracked } from "../lib/harness";
 import { readHarnesses } from "../lib/t3-state";
 import { readSettings, resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
@@ -561,6 +561,7 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
           description: draft.description,
           repo: target,
           target_machine_id: draft.machineId ?? null,
+          kind: draft.kind ?? null,
           writeback: draft.writeback,
           source_state: draft.sourceState,
           // Unused, but NOT NULL without a default until migration 0034 has run.
@@ -604,6 +605,7 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
             description: draft.description,
             repo: target,
             target_machine_id: draft.machineId ?? null,
+            kind: draft.kind ?? null,
             writeback: draft.writeback,
             source_state: sql`${jobs.source_state} || excluded.source_state`,
             claimed_at: now,
@@ -644,6 +646,7 @@ export function launchMessage(job: Job) {
     "## Issue",
     "",
     job.description?.trim() || "(The issue has no description.)",
+    ...(job.kind ? ["", kindSection(job.kind)] : []),
     ...(job.previous_failure
       ? [
           "",

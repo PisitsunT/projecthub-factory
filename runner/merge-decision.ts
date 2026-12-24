@@ -7,7 +7,7 @@ import { wrongBase } from "../lib/base-branch";
 import { headEvidence, type EvidenceRow, type HeadEvidence, type PlannedCheck } from "../lib/evidence";
 import { parseDetail } from "../lib/onboarding";
 import { CHECKS, type Recipe } from "../lib/recipe";
-import { scriptsOf, trustedEdits } from "../lib/trusted-checks";
+import { mergeOnGithub, scriptsOf, trustedEdits } from "../lib/trusted-checks";
 import type { ApproveDetail } from "../lib/inbox";
 import type { RepoName } from "../lib/github/app";
 import { github } from "../lib/github/pulls";
@@ -225,7 +225,8 @@ export async function approveMerge(id: JobId, { actor, headSha, via }: ApproveDe
   const seenAt = previous?.headSha === detail.headSha && previous.headSeenAt ? Date.parse(previous.headSeenAt) : undefined;
   const pr = await prFacts(job.pr_url, job.repo as RepoName, detail.headSha, detail.baseRef, detail.mergeable, seenAt);
   const target = wrongBase(job.base_branch, detail.baseRef);
-  const blockers = [...(target ? [target] : []), ...approvalBlockers(pr)];
+  const person = mergeOnGithub(pr.files.map((f) => f.path));
+  const blockers = [...(target ? [target] : []), ...(person ? [person] : []), ...approvalBlockers(pr)];
   if (blockers.length > 0) return stop("not_mergeable", detail.headSha, { blocked: blockers.join(" ") });
   const policy = resolvePolicy(await readRepoSettings(db), job.repo);
   const iso = new Date(now).toISOString();
