@@ -333,11 +333,21 @@ setInterval(() => {
   void openIntents().then(takeIntents);
 }, ops.config.factory.tickSeconds * 1000);
 
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.once(signal, () => {
-    log("stop", { signal });
-    realtime.close();
-    // A rebuild in flight is ended, not waited for: the next start builds again from the tick.
-    void Promise.all([queue.idle(), stopBaseImage()]).finally(() => process.exit(0));
+let stopping = false;
+function shutDown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  log("stop", { signal });
+  realtime.close();
+  // A rebuild in flight is ended, not waited for: the next start builds again from the tick.
+  void Promise.all([queue.idle(), stopBaseImage()]).finally(() => process.exit(0));
+}
+for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => shutDown(signal));
+// Windows has no signal to end a process gently, so runner/supervise.ts asks over IPC. A supervisor
+// that is gone stops the runner too: the next one would start a second runner beside it.
+if (process.send) {
+  process.on("message", (asked) => {
+    if (asked === "stop") shutDown("supervisor");
   });
+  process.once("disconnect", () => shutDown("supervisor gone"));
 }

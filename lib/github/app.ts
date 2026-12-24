@@ -77,7 +77,7 @@ export async function githubRequest(
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${auth}`,
-      "user-agent": "marshal-factory",
+      "user-agent": "projecthub-factory",
       "x-github-api-version": GITHUB_API_VERSION,
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },

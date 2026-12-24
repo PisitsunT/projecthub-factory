@@ -10,12 +10,12 @@ import { SCREENSHOT_DIR } from "./screenshots";
 // Fixed paths inside a job's sandbox. The image puts the factory's hook and MCP bundles and its
 // playbooks under FACTORY_ROOT; each launch clones the job's repo into REPO_DIR.
 
-export const FACTORY_ROOT = "/opt/marshal-factory";
+export const FACTORY_ROOT = "/opt/projecthub-factory";
 export const SANDBOX_PLAYBOOKS = `${FACTORY_ROOT}/playbooks`;
 export const REPO_DIR = "/work/repo";
 export const SANDBOX_HOME = "/root";
-export const GITHUB_TOKEN_PATH = `${SANDBOX_HOME}/.config/marshal-factory/github-token`;
-export const INGEST_CONFIG_PATH = `${SANDBOX_HOME}/.config/marshal-factory/config.json`;
+export const GITHUB_TOKEN_PATH = `${SANDBOX_HOME}/.config/projecthub-factory/github-token`;
+export const INGEST_CONFIG_PATH = `${SANDBOX_HOME}/.config/projecthub-factory/config.json`;
 export const T3_USERDATA = `${SANDBOX_HOME}/.t3/userdata`;
 export const CODEX_HOME = `${SANDBOX_HOME}/.codex`;
 export const CODEX_AUTH = `${CODEX_HOME}/auth.json`;

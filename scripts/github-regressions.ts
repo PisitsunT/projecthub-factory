@@ -202,7 +202,7 @@ async function setupScriptEndToEnd(api: string) {
       ...process.env,
       GITHUB_URL: api,
       GITHUB_API_URL: api,
-      MARSHAL_FACTORY_GITHUB_APP: path,
+      PROJECTHUB_FACTORY_GITHUB_APP: path,
       NEON_FUNCTION_INGEST_BASE_URL: "https://ingest.invalid",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -223,7 +223,7 @@ async function setupScriptEndToEnd(api: string) {
     ) as Record<string, unknown>;
     assert.deepEqual(
       [manifest.name, manifest.public, manifest.hook_attributes, manifest.redirect_url, manifest.setup_url, manifest.default_events],
-      ["marshal-factory-ski043", false, { url: "https://ingest.invalid/webhooks/github", active: true }, `${base}/callback`, `${base}/installed`, ["pull_request", "pull_request_review", "push", "issues"]],
+      ["projecthub-factory-pisitsunt", false, { url: "https://ingest.invalid/webhooks/github", active: true }, `${base}/callback`, `${base}/installed`, ["pull_request", "pull_request_review", "push", "issues"]],
     );
     assert.deepEqual(manifest.default_permissions, { metadata: "read", contents: "write", pull_requests: "write", checks: "write", issues: "write", statuses: "read" });
 

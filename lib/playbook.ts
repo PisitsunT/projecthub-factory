@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { Execution } from "./execution";
 import type { JobHost } from "./host";
+import { slashed } from "./platform";
 import { checkoutPlaybooks, SANDBOX_PLAYBOOKS } from "./sandbox";
 
 // The factory playbook ships with the factory, not with the target repo: a sandbox image holds it
@@ -15,7 +16,7 @@ export function factoryPlaybook(execution: Execution) {
     case "modal":
       return `${SANDBOX_PLAYBOOKS}/factory.md`;
     case "local":
-      return join(checkoutPlaybooks(), "factory.md");
+      return slashed(join(checkoutPlaybooks(), "factory.md"));
     default: {
       const never: never = execution;
       throw new Error(`unknown execution ${String(never)}`);

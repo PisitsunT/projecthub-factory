@@ -278,8 +278,8 @@ try {
   assert.equal(JSON.parse(sbL.files.get("/root/.t3/userdata/settings.json")!).defaultModelSelection.instanceId, "codex");
   assert.ok(sbL.execs.some((e) => e.argv.join(" ").includes(`--provider codex --model ${limits.codexModel}`)));
   const launched = sbL.execs.find((e) => e.argv[0] === "t3" && e.argv[2] === "start")!.input;
-  assert.ok(launched.startsWith(`Work ${L}\n`) && launched.includes("The factory playbook is /opt/marshal-factory/playbooks/factory.md."), "a sandbox thread follows the image's playbook");
-  assert.ok(launched.includes("This repository also has .agents/playbooks/factory.md. The factory playbook at /opt/marshal-factory/playbooks/factory.md is authoritative"), "over the repo's own copy");
+  assert.ok(launched.startsWith(`Work ${L}\n`) && launched.includes("The factory playbook is /opt/projecthub-factory/playbooks/factory.md."), "a sandbox thread follows the image's playbook");
+  assert.ok(launched.includes("This repository also has .agents/playbooks/factory.md. The factory playbook at /opt/projecthub-factory/playbooks/factory.md is authoritative"), "over the repo's own copy");
   assert.ok(events.some((e) => e.event === "sandbox:harness-fallback" && e.detail.key === L));
   claudeOk = true;
   claudeToken = undefined;

@@ -94,7 +94,7 @@ const pullJson = (p: Pull, sha: string) => ({
   mergeable: true,
   title: p.title,
   commits: 1,
-  merged_by: p.merged ? (p.mergedBy ?? { login: "marshal-factory[bot]", type: "Bot" }) : null,
+  merged_by: p.merged ? (p.mergedBy ?? { login: "projecthub-factory[bot]", type: "Bot" }) : null,
   html_url: `https://github.com/${p.repo}/pull/${p.number}`,
 });
 const merged = (sha: string) => (p: Pull) => (Object.assign(p, { state: "closed", merged: sha }), { status: 200, body: { sha } });
@@ -371,13 +371,13 @@ try {
   assert.match(String(created.body.body), /- build\n- ci\/lint/);
   assert.deepEqual(putsTo(MERGE_ONLY, revertPull.number).map((w) => [w.body.sha, w.body.merge_method]), [["revert-head", "merge"]], "the revert merges at once");
 
-  const dir = `/fake/tmp/marshal-factory-revert-${MERGE_ONLY.replace("/", "-")}-5`;
+  const dir = `/fake/tmp/projecthub-factory-revert-${MERGE_ONLY.replace("/", "-")}-5`;
   const argv = gitCalls.map((c) => c.args.filter((a) => !a.startsWith("credential.helper=!")).join(" "));
   const expect = [
     `fetch origin main`,
     `worktree add -B factory/revert-5 ${dir} origin/main`,
     `rev-list --parents -n 1 m5`,
-    `-c user.name=marshal-factory -c user.email=marshal-factory@users.noreply.github.com revert --no-edit -m 1 m5`,
+    `-c user.name=projecthub-factory -c user.email=projecthub-factory@users.noreply.github.com revert --no-edit -m 1 m5`,
     `rev-parse HEAD`,
     `-c credential.helper= -c push --force https://github.com/${MERGE_ONLY}.git HEAD:refs/heads/factory/revert-5`,
   ];

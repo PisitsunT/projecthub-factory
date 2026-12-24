@@ -2,15 +2,19 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { isWindows, runnerLogPath } from "../lib/platform";
+import { installRunnerWindows } from "./install-runner-windows";
+import { writeShims } from "./write-file";
 
 // Installs the runner as a launchd LaunchAgent: started at login, restarted when it exits, logging
-// to ~/Library/Logs/marshal-factory/runner.log. Re-running with nothing changed leaves it alone.
+// to ~/Library/Logs/projecthub-factory/runner.log. Re-running with nothing changed leaves it alone.
+// On Windows scripts/install-runner-windows.ts does the same with Task Scheduler.
 //   bun scripts/install-runner.ts [--uninstall]
 
-export const LABEL = "com.marshal-factory.runner";
+export const LABEL = "com.projecthub-factory.runner";
 const root = join(import.meta.dirname, "..");
 const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
-const logPath = join(homedir(), "Library/Logs/marshal-factory/runner.log");
+const logPath = runnerLogPath();
 const domain = `gui/${userInfo().uid}`;
 
 const which = (bin: string) => execFileSync("/usr/bin/which", [bin], { encoding: "utf8" }).trim();
@@ -24,12 +28,18 @@ const loaded = () => {
   }
 };
 
+if (isWindows) {
+  await installRunnerWindows(process.argv.slice(2));
+  process.exit(0);
+}
+
 if (process.argv.includes("--uninstall")) {
   if (loaded()) launchctl("bootout", `${domain}/${LABEL}`);
   console.log(`unloaded  ${LABEL}; ${plistPath} left in place`);
   process.exit(0);
 }
 
+writeShims(root);
 // launchd starts with a bare PATH, so carry the directories of every tool the runner calls.
 const tools = ["bun", "git"].map(which);
 // T3 exports its CLI path only to sessions it starts; the daemon gets it from here.

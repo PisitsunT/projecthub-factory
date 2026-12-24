@@ -8,14 +8,13 @@ import { stageReportSchema, type FactoryEvent, type Usage } from "../lib/events"
 import { parseBranch, REPORT_STAGE_TOOL } from "../lib/factory";
 import { localHost } from "../lib/host";
 import { readIngestTarget, reportEvents } from "../lib/outbox";
+import { samePath, t3Program } from "../lib/platform";
 import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 import { rememberSessionBranch, sessionBranch } from "../lib/session-branch";
 import { mainTranscript, readTranscript, subagentTranscripts, sumUsage } from "../lib/transcript";
 
 const run = promisify(execFile);
 
-// T3 exports its CLI path to the sessions it starts.
-const T3 = process.env.T3CODE_CLI_PATH ?? "t3";
 /** How long one hook spends delivering its event and the backlog; what is left waits in the outbox. */
 const FLUSH_BUDGET_MS = 4000;
 const SUBPROCESS_TIMEOUT_MS = 3000;
@@ -61,8 +60,8 @@ async function sumTranscriptUsage(path: string | undefined, settle = true): Prom
   return sumUsage(settle ? await readSettled(path) : readTranscript(path));
 }
 
-async function sh(command: string, args: string[]) {
-  const { stdout } = await run(command, args, { timeout: SUBPROCESS_TIMEOUT_MS });
+async function sh(command: string, args: string[], env?: Record<string, string>) {
+  const { stdout } = await run(command, args, { timeout: SUBPROCESS_TIMEOUT_MS, env: { ...process.env, ...env } });
   return stdout.trim();
 }
 
@@ -87,15 +86,17 @@ async function findT3Thread(
   { toplevel, mainRoot }: { toplevel?: string; mainRoot?: string },
 ) {
   try {
+    const program = t3Program();
+    const t3 = (...args: string[]) => sh(program.command, [...program.args, ...args], program.env);
     const list = JSON.parse(
-      await sh(T3, ["thread", "list", "--project", mainRoot ?? cwd, "--json"]),
+      await t3("thread", "list", "--project", mainRoot ?? cwd, "--json"),
     ) as T3Thread[];
     const running = list.filter((thread) => thread.status === "running");
     const shown = await Promise.all(
       running.map(async (thread) => {
         try {
           const detail = JSON.parse(
-            await sh(T3, ["thread", "show", thread.threadId, "--json"]),
+            await t3("thread", "show", thread.threadId, "--json"),
           ) as { thread?: { worktreePath?: string | null } };
           return { thread, worktreePath: detail.thread?.worktreePath ?? undefined };
         } catch {
@@ -106,7 +107,7 @@ async function findT3Thread(
     const withTree = shown.find(
       (entry) =>
         entry?.worktreePath !== undefined &&
-        (entry.worktreePath === cwd || entry.worktreePath === toplevel),
+        (samePath(entry.worktreePath, cwd) || (toplevel !== undefined && samePath(entry.worktreePath, toplevel))),
     );
     // Threads that run in the project folder have no worktree; only an unambiguous one counts.
     const local = shown.filter((entry) => entry && entry.worktreePath === undefined);
@@ -118,7 +119,7 @@ async function findT3Thread(
 }
 
 const USAGE_EVERY_MS = 30_000;
-const USAGE_DIR = join(homedir(), ".cache/marshal-factory/usage");
+const USAGE_DIR = join(homedir(), ".cache/projecthub-factory/usage");
 
 /**
  * A factory session's main usage only lands with turn_stop, and a factory run is one long turn.

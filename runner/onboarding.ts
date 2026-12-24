@@ -215,7 +215,7 @@ async function applyRecipe(repo: string, recipe: Recipe, extra: Partial<Onboardi
 
 function agentMessage(repo: string, detail: OnboardingDetail, committedError: string | undefined) {
   return [
-    `Onboard ${repo} to marshal-factory: write its setup recipe, ${RECIPE_PATH}, prove it, and open a pull request with it.`,
+    `Onboard ${repo} to projecthub-factory: write its setup recipe, ${RECIPE_PATH}, prove it, and open a pull request with it.`,
     "",
     `This is an unattended onboarding run. Follow the playbook below. The repo is cloned at ${REPO_DIR}; your worktree is on branch ${ONBOARDING_BRANCH}. Write the result to ${ONBOARDING_RESULT} last, then end the turn.`,
     ...(committedError ? ["", `main already has a ${RECIPE_PATH}, but the factory cannot use it: ${committedError} Fix it in your recipe.`] : []),

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpus, hostname, loadavg, totalmem } from "node:os";
+import { statfs } from "node:fs/promises";
+import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { eq } from "drizzle-orm";
@@ -8,6 +9,7 @@ import { db } from "../db/client";
 import { machines } from "../db/schema";
 import { loadConfig } from "../lib/config";
 import { UNKNOWN, type Heartbeat, type Inventory } from "../lib/machine";
+import { isWindows } from "../lib/platform";
 import { sandboxReadiness } from "../lib/sandbox";
 import { connectStatus, readHarnesses, readProjects, readT3Runtime } from "../lib/t3-state";
 import { baseImageBuild } from "./base-image";
@@ -18,9 +20,9 @@ const RUNNER_DIR = join(import.meta.dirname, "..");
 const text = async (cmd: string, args: string[], cwd?: string) =>
   (await run(cmd, args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 })).stdout;
 
-export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "hostname" };
+export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "registry" | "hostname" };
 
-/** Falls back to the host name when ioreg fails, so the runner starts instead of crash-looping under launchd. */
+/** Falls back to the host name when the hardware or Windows id can't be read, so the runner starts instead of crash-looping. */
 export async function identify(override?: string): Promise<Machine> {
   const name = (await text("scutil", ["--get", "ComputerName"]).then((out) => out.trim(), () => "")) || hostname();
   if (override) return { id: override, name, idFrom: "config" };
@@ -28,7 +30,14 @@ export async function identify(override?: string): Promise<Machine> {
     (out) => /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1],
     () => undefined,
   );
-  return uuid ? { id: uuid, name, idFrom: "ioreg" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
+  if (uuid) return { id: uuid, name, idFrom: "ioreg" };
+  const guid = isWindows
+    ? await text("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"]).then(
+        (out) => /MachineGuid\s+REG_SZ\s+([\w-]+)/.exec(out)?.[1],
+        () => undefined,
+      )
+    : undefined;
+  return guid ? { id: guid, name, idFrom: "registry" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
 }
 
 let machine: Promise<Machine> | undefined;
@@ -64,7 +73,37 @@ export type InventoryCollectors = { [K in keyof Inventory]-?: () => Promise<Inve
 
 const settle = <T>(collect: () => Promise<T>) => collect().catch((): typeof UNKNOWN => UNKNOWN);
 
+const cpuTimes = () => {
+  const all = cpus().map(({ times }) => ({ idle: times.idle, total: times.user + times.nice + times.sys + times.irq + times.idle }));
+  return { idle: all.reduce((sum, c) => sum + c.idle, 0), total: all.reduce((sum, c) => sum + c.total, 0), cores: all.length };
+};
+
+/** Windows keeps no load average, so this is the cores in use since the last reading; the first has nothing to compare with. */
+export function coresInUse(read = cpuTimes) {
+  let last: ReturnType<typeof cpuTimes> | undefined;
+  return async () => {
+    const before = last;
+    const now = (last = read());
+    if (!before || now.total <= before.total) throw new Error("no earlier CPU reading to compare with");
+    const busy = 1 - (now.idle - before.idle) / (now.total - before.total);
+    return { load1: Math.round(Math.max(0, busy) * now.cores * 100) / 100, cores: now.cores };
+  };
+}
+
+function windowsCollectors(capacity: () => Promise<Heartbeat["capacity"]>): HeartbeatCollectors {
+  return {
+    cpu: coresInUse(),
+    memory: async () => ({ usedBytes: totalmem() - freemem(), totalBytes: totalmem() }),
+    disk: async () => {
+      const { bavail, blocks, bsize } = await statfs(RUNNER_DIR);
+      return { freeBytes: bavail * bsize, totalBytes: blocks * bsize };
+    },
+    capacity,
+  };
+}
+
 export function systemCollectors(capacity: () => Promise<Heartbeat["capacity"]>): HeartbeatCollectors {
+  if (isWindows) return windowsCollectors(capacity);
   return {
     cpu: async () => ({ load1: loadavg()[0]!, cores: cpus().length }),
     memory: async () => parseVmStat(await text("vm_stat", []), totalmem()),

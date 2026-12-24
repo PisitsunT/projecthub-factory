@@ -196,7 +196,7 @@ const writeBackTable = (factoryLabel: string): Partial<Record<Stage, WriteBack>>
     state: "In Review",
     comment: (i) =>
       [
-        `marshal-factory has a pull request ready for review: ${i.pr_url}`,
+        `projecthub-factory has a pull request ready for review: ${i.pr_url}`,
         i.stage_summary ?? "",
         i.merge_assessment?.assumptions.length ? `**Assumptions I made**\n\n${i.merge_assessment.assumptions.map((a) => `- ${a}`).join("\n")}` : "",
       ]
@@ -205,7 +205,7 @@ const writeBackTable = (factoryLabel: string): Partial<Record<Stage, WriteBack>>
   },
   waiting: {
     comment: (i) =>
-      `marshal-factory stopped and needs an answer before it can continue:\n\n${i.question ?? i.stage_summary}`,
+      `projecthub-factory stopped and needs an answer before it can continue:\n\n${i.question ?? i.stage_summary}`,
   },
   // Back to Todo without the factory label, so the runner does not pick it up again in a loop.
   // Adding the label again retries it as a new attempt.
@@ -213,7 +213,7 @@ const writeBackTable = (factoryLabel: string): Partial<Record<Stage, WriteBack>>
     state: "Todo",
     labels: { add: [FAILED_LABEL], remove: [factoryLabel] },
     comment: (i) =>
-      `marshal-factory gave up on this issue (attempt ${i.attempt}): ${i.stage_summary}\n\nAdd the \`${factoryLabel}\` label again to retry.`,
+      `projecthub-factory gave up on this issue (attempt ${i.attempt}): ${i.stage_summary}\n\nAdd the \`${factoryLabel}\` label again to retry.`,
   },
   merged: { state: "Done" },
 });
@@ -293,8 +293,8 @@ export function createLinearAdapter(load: () => LinearDeps | Promise<LinearDeps>
         job,
         claimCommentId(job.writeback.issueId, job.attempt),
         job.attempt > 1
-          ? `Picked up by marshal-factory again (attempt ${job.attempt}, branch ${attemptBranch(job.key, job.attempt)}).`
-          : "Picked up by marshal-factory.",
+          ? `Picked up by projecthub-factory again (attempt ${job.attempt}, branch ${attemptBranch(job.key, job.attempt)}).`
+          : "Picked up by projecthub-factory.",
       );
       await recordState(d, job, ANNOUNCED, { updated_at: new Date() });
     },
@@ -526,7 +526,7 @@ const IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": 
 const MAX_IMAGES = 10;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-export const ATTACHMENTS_DIR = join(/* turbopackIgnore: true */ homedir(), ".cache/marshal-factory/attachments");
+export const ATTACHMENTS_DIR = join(/* turbopackIgnore: true */ homedir(), ".cache/projecthub-factory/attachments");
 
 /**
  * Downloads the Linear uploads that text embeds as images into `dir` and points the text at the

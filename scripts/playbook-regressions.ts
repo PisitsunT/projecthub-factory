@@ -15,7 +15,7 @@ const root = resolve(import.meta.dirname, "..");
 const pins = factorySchema.parse({}).sandbox;
 
 // Where the playbook is: the image's copy in a sandbox, the runner's checkout on its own machine.
-assert.equal(factoryPlaybook("modal"), "/opt/marshal-factory/playbooks/factory.md");
+assert.equal(factoryPlaybook("modal"), "/opt/projecthub-factory/playbooks/factory.md");
 assert.equal(factoryPlaybook("local"), join(root, "playbooks/factory.md"));
 assert.ok(existsSync(factoryPlaybook("local")), "the local path is a file the runner's thread can open");
 const none = { sandbox_id: null, sandbox_snapshot: null };

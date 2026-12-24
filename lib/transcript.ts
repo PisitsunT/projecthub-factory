@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Usage } from "./events";
 import type { JobHost } from "./host";
+import { joinOn, slashed } from "./platform";
 
 type Line = {
   requestId?: string;
@@ -64,32 +65,31 @@ export type SubagentTranscript = { agentId: string; toolUseId: string | undefine
  * as it runs, next to a .meta.json naming the Agent tool_use that spawned it.
  */
 export async function subagentTranscripts(transcriptPath: string, sessionId: string, host: JobHost): Promise<SubagentTranscript[]> {
-  const dir = join(dirname(transcriptPath), sessionId, "subagents");
+  const dir = joinOn(dirname(transcriptPath), sessionId, "subagents");
   if (!(await host.exists(dir))) return [];
   const names = (await host.list(dir)).filter((name) => name.startsWith("agent-") && name.endsWith(".jsonl"));
   const all = await Promise.all(
     names.map(async (name) => {
       const agentId = name.slice("agent-".length, -".jsonl".length);
-      const path = join(dir, name);
+      const path = joinOn(dir, name);
       const text = await host.readFile(path);
       if (text === null) throw new Error(`${path} vanished while it was read`);
-      return { agentId, toolUseId: await toolUseIdFrom(join(dir, `agent-${agentId}.meta.json`), host), usage: sumUsage(text) };
+      return { agentId, toolUseId: await toolUseIdFrom(joinOn(dir, `agent-${agentId}.meta.json`), host), usage: sumUsage(text) };
     }),
   );
   return all.filter((s) => s.usage.model !== "unknown");
 }
 
-/** Where Claude Code keeps a session's transcript: the cwd with every / and . turned into -. */
+/** Where Claude Code keeps a session's transcript: the cwd with every / and . turned into -; of a Windows path, every character but letters and digits. */
 export function transcriptPathFor(run: { session_id: string; cwd: string | null; transcript_path: string | null }) {
   if (run.transcript_path) return run.transcript_path;
   if (!run.cwd) return undefined;
-  return join(homedir(), ".claude/projects", run.cwd.replace(/[/.]/g, "-"), `${run.session_id}.jsonl`);
+  return join(homedir(), ".claude/projects", run.cwd.replace(run.cwd.startsWith("/") ? /[/.]/g : /[^A-Za-z0-9]/g, "-"), `${run.session_id}.jsonl`);
 }
 
 /** Hooks fired inside a subagent may point at its own transcript; usage starts from the session's. */
 export function mainTranscript(path: string | undefined, sessionId: string) {
   if (!path) return undefined;
-  const marker = `/${sessionId}/subagents/`;
-  const at = path.indexOf(marker);
-  return at === -1 ? path : `${path.slice(0, at)}/${sessionId}.jsonl`;
+  const at = slashed(path).indexOf(`/${sessionId}/subagents/`);
+  return at === -1 ? path : `${path.slice(0, at + 1)}${sessionId}.jsonl`;
 }

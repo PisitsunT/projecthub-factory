@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { CONFIG_PATH } from "./config";
 import { MAX_BATCH, type FactoryEvent } from "./events";
+import { joinOn } from "./platform";
 import { inTestMode } from "./test-mode";
 
 // Every event a hook or the factory-report MCP server sends is written here before it is posted,
@@ -12,11 +13,11 @@ import { inTestMode } from "./test-mode";
 // local outbox on each tick and a sandbox's before it hibernates or ends and when it wakes. Ingest
 // stores each eventId once, so delivering an event twice changes nothing.
 
-/** `$FACTORY_STATE_DIR`, else ~/.local/state/marshal-factory; in a sandbox that is under /root, which snapshots keep. */
-export const stateDir = (home = homedir(), env: Readonly<Record<string, string | undefined>> = process.env) => env.FACTORY_STATE_DIR || join(home, ".local/state/marshal-factory");
-export const outboxDir = (state: string) => join(state, "outbox");
+/** `$FACTORY_STATE_DIR`, else ~/.local/state/projecthub-factory; in a sandbox that is under /root, which snapshots keep. */
+export const stateDir = (home = homedir(), env: Readonly<Record<string, string | undefined>> = process.env) => env.FACTORY_STATE_DIR || joinOn(home, ".local/state/projecthub-factory");
+export const outboxDir = (state: string) => joinOn(state, "outbox");
 /** Events ingest refused as invalid; a retry would be refused again, so they wait here for a human. */
-export const rejectedDir = (state: string) => join(state, "outbox-rejected");
+export const rejectedDir = (state: string) => joinOn(state, "outbox-rejected");
 const droppedLog = (state: string) => join(state, "outbox-dropped.log");
 
 /** A batch stops growing past this much JSON, so a few screenshots never make one request too large; one event always goes. */
@@ -83,9 +84,9 @@ export function appendEvent(
       appendFileSync(droppedLog(state), `${new Date().toISOString()} dropped ${kind} ${eventId} (outbox over ${hardCap})\n`);
       rmSync(join(dir, old), { force: true });
     }
-    warn(`marshal-factory outbox: dropped ${dropped.length} undelivered events past ${hardCap}; see ${droppedLog(state)}`);
+    warn(`projecthub-factory outbox: dropped ${dropped.length} undelivered events past ${hardCap}; see ${droppedLog(state)}`);
   } else if (names.length > highWater) {
-    warn(`marshal-factory outbox: ${names.length} undelivered events in ${dir}; ingest has not answered for a while`);
+    warn(`projecthub-factory outbox: ${names.length} undelivered events in ${dir}; ingest has not answered for a while`);
   }
   return { file: name, pending: names.length - dropped.length, dropped };
 }
@@ -144,7 +145,7 @@ export async function flushOutbox(fs: OutboxFs, state: string, send: Send, { bud
   result.left = names.length;
 
   const settle = async (batch: Queued[], delivery: Extract<Delivery, { kind: "delivered" }>) => {
-    for (const { name } of batch) await fs.remove(join(dir, name));
+    for (const { name } of batch) await fs.remove(joinOn(dir, name));
     result.delivered += batch.length;
     result.left -= batch.length;
     Object.assign(result.spend, delivery.spend);
@@ -152,12 +153,12 @@ export async function flushOutbox(fs: OutboxFs, state: string, send: Send, { bud
   // A refused event never delivers, so one that cannot be moved aside stays queued without holding back the events after it.
   const setAside = async ({ name, event }: Queued) => {
     try {
-      await fs.writeFile(join(rejectedDir(state), name), JSON.stringify(event));
+      await fs.writeFile(joinOn(rejectedDir(state), name), JSON.stringify(event));
     } catch {
       result.stuck.push(event.eventId);
       return;
     }
-    await fs.remove(join(dir, name));
+    await fs.remove(joinOn(dir, name));
     result.rejected.push(event.eventId);
     result.left--;
   };
@@ -169,7 +170,7 @@ export async function flushOutbox(fs: OutboxFs, state: string, send: Send, { bud
     let chars = 0;
     for (; at < names.length && batch.length < size; at++) {
       const name = names[at]!;
-      const text = await fs.readFile(join(dir, name));
+      const text = await fs.readFile(joinOn(dir, name));
       // Another flush delivered it in the meantime.
       if (text === null) {
         result.left--;
