@@ -76,13 +76,13 @@ const EXPECTED = {
       [
         "comment",
         "src-pr",
-        "368968ca-5f44-4b9f-8953-4b89e8bcd24c",
+        "c480989a-87f3-472c-becb-ab0eafbdb4b2",
         "projecthub-factory has a pull request ready for review: https://g/pr/1\n\ndone"
       ],
       [
         "comment",
         "src-wait",
-        "4ac8711f-b5ac-4093-b778-86a8e21f9bab",
+        "c57154bb-5765-4b69-a312-c63c34ca8296",
         "projecthub-factory stopped and needs an answer before it can continue:\n\nWhich layout?"
       ],
       [
@@ -110,7 +110,7 @@ const EXPECTED = {
       [
         "comment",
         "src-fail",
-        "b1e0641a-e8ae-43b6-a329-344171e78538",
+        "589ae1c0-ca9d-4620-841b-78ff589874a9",
         "projecthub-factory gave up on this issue (attempt 2): boom\n\nAdd the `factory` label again to retry."
       ],
       [
@@ -130,7 +130,7 @@ const EXPECTED = {
       [
         "comment",
         "src-q1",
-        "e859071b-d221-4990-bacb-cdf002be4667",
+        "ad3fc919-aa85-43d5-b08c-1e58588bfd65",
         "Picked up by projecthub-factory."
       ],
       [
@@ -151,7 +151,7 @@ const EXPECTED = {
       [
         "comment",
         "src-q2",
-        "fbadf7f5-f936-4d2c-ab88-0d811cc8d183",
+        "5eaea339-51ae-4652-b4fc-22f54d5f17bc",
         "Picked up by projecthub-factory again (attempt 2, branch factory/SRC-7-a2)."
       ]
     ],

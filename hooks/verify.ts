@@ -7,7 +7,7 @@ import { eventSchema, type FactoryEvent } from "../lib/events";
 import { combined, CHECK_TIMEOUT_MS, formatDuration, OUTPUT_KEEP_CHARS, planChecks, runChecks, SECRET_ENV, shortSha, type CheckRunner, type EvidenceCheck } from "../lib/evidence";
 import { parseBranch } from "../lib/factory";
 import { readIngestTarget, reportEvents } from "../lib/outbox";
-import { isWindows, shell } from "../lib/platform";
+import { isWindows, scriptShellEnv, shell } from "../lib/platform";
 import { parseRecipe, RECIPE_PATH, UNMERGED_RECIPE_PATH } from "../lib/recipe";
 import { mcpIdentity } from "../lib/report-identity";
 
@@ -51,7 +51,7 @@ const localRunner =
   (command, ms) =>
     new Promise((resolve) => {
       const bash = bashFor(combined(command), ms + WINDOWS_KILL_AFTER_MS);
-      const child = spawn(bash.command, bash.args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(bash.command, bash.args, { cwd, env: { ...process.env, ...scriptShellEnv() }, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       const keep = (chunk: Buffer) => {
         output = (output + chunk.toString("utf8")).slice(-OUTPUT_KEEP_CHARS);
