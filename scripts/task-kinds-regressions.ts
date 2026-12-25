@@ -16,7 +16,7 @@ const { createJob } = await import("../lib/new-job");
 const { kindSection } = await import("../lib/playbook");
 const { repoSettings } = await import("../db/schema");
 const { jobId, panelSource, parseJob, SOURCES } = await import("../lib/sources");
-const { backlogTask, editTask, startTask } = await import("../lib/task-actions");
+const { backlogTask, cancelTask, editTask, finishTask, startTask } = await import("../lib/task-actions");
 const { KIND_LABELS, kindFromLabels, missingToStart, repoProblem, saysDoneWhen, TASK_KINDS } = await import("../lib/task-kinds");
 const { mergeOnGithub } = await import("../lib/trusted-checks");
 const ops = await import("../runner/ops");
@@ -119,6 +119,29 @@ try {
   const again = await jobOf();
   assert.deepEqual([again.attempt, again.kind], [2, "chore"], "a new attempt follows the kind the task has now");
   assert.ok(!ops.launchMessage({ ...again, kind: null } as never).includes("## Kind of work"), "a job without a kind, such as Linear's, gets no section");
+
+  // Mark as done: not while a run is going, and back again unless it was merged
+  assert.deepEqual(await finishTask(deps, bug.id), { ok: false, message: `${bug.key} has a run going. Stop it first.` });
+  assert.notEqual((await taskOf(bug.id)).status, "done");
+  await db.update(jobs).set({ stage: "failed", dismissed_at: null }).where(eq(jobs.id, bug.job));
+  await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, bug.id));
+  assert.deepEqual(await finishTask(deps, bug.id), { ok: true, message: `${bug.key} is done.` });
+  assert.equal((await taskOf(bug.id)).status, "done");
+  assert.ok((await jobOf()).dismissed_at, "the failed attempt leaves the inbox");
+  const said = await db.select().from(taskComments).where(and(eq(taskComments.task_id, bug.id), eq(taskComments.body, "Marked as done.")));
+  assert.deepEqual(said.map((c) => c.author), [OWNER], "the activity says who did");
+  assert.equal((await finishTask(deps, bug.id)).ok, false, "once");
+  assert.ok((await backlogTask(deps, bug.id)).ok, "a wrong click is taken back");
+  // A runner that claimed it at the same moment is told to stop.
+  assert.ok((await startTask(deps, bug.id)).ok);
+  assert.ok((await finishTask(deps, bug.id)).ok, "also one waiting for a runner");
+  assert.equal((await claimsOf(bug.id)).length, 0, "which no runner is asked to take any more");
+  assert.deepEqual((await SOURCES.board.stopWanted!([await jobOf()] as never)).map((s) => s.reason), ["the task was marked done on the Board"]);
+  await db.update(jobs).set({ stage: "merged" }).where(eq(jobs.id, bug.job));
+  assert.match((await backlogTask(deps, bug.id)).message, /was merged/, "merged work doesn't run again");
+  const dropped = await file({ kind: "chore", backlog: true });
+  assert.ok((await cancelTask(deps, dropped.id)).ok);
+  assert.equal((await finishTask(deps, dropped.id)).ok, false, "a canceled task goes back to the backlog first");
 
   // GitHub issues
   await db.insert(repoSettings).values({ repo: "o/kinds", updated_at: new Date(), updated_by: OWNER });

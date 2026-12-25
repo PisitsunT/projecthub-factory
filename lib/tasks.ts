@@ -8,7 +8,7 @@ import { labelMatches } from "./repo-name";
 //   ready        someone asked for an attempt; only New job, Start and Retry put a task here
 //   in_progress  a runner announced the claim
 //   in_review    its pull request is open
-//   done         the pull request merged
+//   done         the pull request merged, or someone marked it done
 //   failed       the attempt failed; Retry makes it ready again
 //   canceled     taken off the Board, or its run was stopped
 
@@ -58,6 +58,9 @@ export function taskBrief(task: Pick<TaskRow, "description" | "issue_url" | "don
 
 /** No runner has started an attempt that is still going, so the task may still be changed. */
 export const EDITABLE: readonly TaskStatus[] = ["backlog", "ready", "failed", "canceled"];
+
+/** Still open with no run going, so someone who did the work themselves may mark it done. */
+export const FINISHABLE: readonly TaskStatus[] = ["backlog", "ready", "failed"];
 
 const IMAGE_PATH = "/api/tasks/images/";
 export const taskImagePath = (id: string) => `${IMAGE_PATH}${id}`;

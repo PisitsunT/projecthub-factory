@@ -3,7 +3,7 @@
 import { db } from "@/db/client";
 import { newJobDeps } from "@/lib/new-job-deps";
 import type { TaskEdit } from "@/lib/new-job-schema";
-import { backlogTask as backlog, cancelTask as cancel, editTask as edit, startTask as start, type TaskDeps } from "@/lib/task-actions";
+import { backlogTask as backlog, cancelTask as cancel, editTask as edit, finishTask as finish, startTask as start, type TaskDeps } from "@/lib/task-actions";
 
 const deps: TaskDeps = { db, user: newJobDeps.user, newJob: newJobDeps };
 
@@ -13,6 +13,10 @@ export async function startTask(id: string, machine?: string | null) {
 
 export async function backlogTask(id: string) {
   return backlog(deps, id);
+}
+
+export async function finishTask(id: string) {
+  return finish(deps, id);
 }
 
 export async function cancelTask(id: string) {

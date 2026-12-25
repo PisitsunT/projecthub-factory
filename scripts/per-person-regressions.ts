@@ -33,7 +33,7 @@ const { launchDefaults, readPrefs, savePersonDefault, savePersonRepo, savePerson
 const { NO_PREFS, personalRegistry } = await import("../lib/personal-registry");
 const { readRegistry, readRepoStats } = await import("../lib/repositories");
 const { jobId, SOURCES } = await import("../lib/sources");
-const { backlogTask, cancelTask, editTask, startTask } = await import("../lib/task-actions");
+const { backlogTask, cancelTask, editTask, finishTask, startTask } = await import("../lib/task-actions");
 const { NO_OVERRIDES } = await import("../lib/ticket-overrides");
 const ops = await import("../runner/ops");
 
@@ -273,6 +273,7 @@ try {
       ["start", (t) => startTask(d, t)],
       ["move back", (t) => backlogTask(d, t)],
       ["cancel", (t) => cancelTask(d, t)],
+      ["mark done", (t) => finishTask(d, t)],
       ["edit", (t) => editTask(d, t, draft)],
       ["edit badly", (t) => editTask(d, t, { ...draft, repo: "no/where", machineId: "nope" })],
     ] as [string, (t: string) => Promise<{ ok: boolean }>][]) {

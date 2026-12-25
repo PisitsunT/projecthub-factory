@@ -35,6 +35,8 @@ const WRITE_BACK: Partial<Record<Stage, { status?: TaskStatus; comment?: (job: J
 const STOPPED: Partial<Record<TaskStatus, string>> = {
   canceled: "the task was canceled on the Board",
   backlog: "the task was moved back to the backlog",
+  // Only one marked by hand still has a run to stop: a merge ends the job before its task is done.
+  done: "the task was marked done on the Board",
 };
 const DELETED = "the task was deleted from the Board";
 
