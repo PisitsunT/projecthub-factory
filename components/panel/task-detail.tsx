@@ -1,11 +1,11 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ExternalLinkIcon, InboxIcon, PencilIcon, UndoIcon, XIcon } from "lucide-react";
+import { CheckIcon, ExternalLinkIcon, InboxIcon, PencilIcon, UndoIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 import { useForm } from "react-hook-form";
-import { backlogTask, cancelTask, editTask } from "@/app/actions/tasks";
+import { backlogTask, cancelTask, editTask, finishTask } from "@/app/actions/tasks";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -26,7 +26,7 @@ import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import type { Person } from "@/lib/people";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
+import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
@@ -270,13 +270,19 @@ export function TaskDetail({
                   {job.stage === "waiting" ? "Answer in the inbox" : "Retry in the inbox"}
                 </Button>
               )}
-              {!running && (task.status === "ready" || task.status === "failed" || task.status === "canceled") && (
+              {!running && (task.status === "ready" || task.status === "failed" || task.status === "canceled" || (task.status === "done" && job?.stage !== "merged")) && (
                 <Button size="sm" variant="outline" loading={pending} onClick={() => run(() => backlogTask(task.id))}>
                   <UndoIcon data-icon="inline-start" />
                   Move to backlog
                 </Button>
               )}
               {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: manage || ownsTask(me, task.created_by) ? people : null }} />}
+              {!running && FINISHABLE.includes(task.status) && (
+                <Button size="sm" variant="outline" loading={pending} onClick={() => run(() => finishTask(task.id))}>
+                  <CheckIcon data-icon="inline-start" />
+                  Mark as done
+                </Button>
+              )}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
             </div>}
             {problems.length > 0 && (

@@ -31,7 +31,7 @@ const { makeDefaultRepo, readRegistry, saveRepository } = await import("../lib/r
 const { saveSettings } = await import("../lib/settings");
 const { jobId, SOURCES } = await import("../lib/sources");
 const { requestPairing } = await import("../lib/t3-pairing");
-const { backlogTask, cancelTask, editTask, startTask } = await import("../lib/task-actions");
+const { backlogTask, cancelTask, editTask, finishTask, startTask } = await import("../lib/task-actions");
 const { NO_OVERRIDES } = await import("../lib/ticket-overrides");
 
 const at = (name: string) => `roles-${name}@example.com`;
@@ -235,6 +235,7 @@ try {
     ["work", "start a task", onTask("backlog", (u, p) => startTask(taskDeps(u), task[p]))],
     ["work", "move a task back", onTask("ready", (u, p) => backlogTask(taskDeps(u), task[p]))],
     ["work", "cancel a task", onTask("backlog", (u, p) => cancelTask(taskDeps(u), task[p]))],
+    ["work", "mark a task done", onTask("backlog", (u, p) => finishTask(taskDeps(u), task[p]))],
     ["work", "edit a task", onTask("backlog", (u, p) => editTask(taskDeps(u), task[p], { ...draft, repo: REPOS[p] }))],
     ["work", "answer", (u, p) => inbox.answerQuestion(inboxDeps(u), job[p], randomUUID(), "yes")],
     ["work", "file a follow-up", (u, p) => inbox.fileFollowUp(inboxDeps(u), job[p], randomUUID(), "Fix the check that failed")],

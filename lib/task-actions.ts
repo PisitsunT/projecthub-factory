@@ -3,7 +3,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
-import { intents, jobs, tasks, type TaskRow } from "@/db/schema";
+import { intents, jobs, taskComments, tasks, type TaskRow } from "@/db/schema";
 import { can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import { jobLabels, jobPeople, type NewJobDeps } from "@/lib/new-job";
@@ -11,12 +11,13 @@ import { taskEditSchema } from "@/lib/new-job-schema";
 import { jobId } from "@/lib/sources/shapes";
 import { checkMachine, checkPick, lacksMachine } from "@/lib/machine-owner";
 import { scoped, scopeOf } from "@/lib/scope";
+import { isStopPending, parseStop, stopNeedsOwner } from "@/lib/stop";
 import { claimIntent, TASK_WHOSE } from "@/lib/task-claims";
 import { missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, ownsTask, taskKey, type TaskStatus } from "@/lib/tasks";
+import { EDITABLE, FINISHABLE, ownsTask, taskKey, type TaskStatus } from "@/lib/tasks";
 import { overridesOf } from "@/lib/ticket-overrides";
 
-// What the team does to a Board task besides filing it: start, move back, change, cancel or stop.
+// What the team does to a Board task besides filing it: start, move back, change, mark done, cancel or stop.
 // Each checks that the person works in its project and moves the task only from a status that allows it, so a click on a stale
 // page changes nothing. A task with a job is also stopped through the runner, by the same stop
 // intent a source's webhook records.
@@ -49,6 +50,9 @@ const closeClaims = (tx: Tx, id: string) =>
     .update(intents)
     .set({ handled_at: new Date(), result: "the task changed" })
     .where(and(eq(intents.kind, "claim"), eq(intents.job_id, jobId("board", id)), isNull(intents.handled_at)));
+
+/** The task's job, once a runner claimed it. */
+const jobOf = async (tx: Tx, id: string) => (await tx.select().from(jobs).where(eq(jobs.id, jobId("board", id))))[0];
 
 /** Someone who can work, with whose tasks they reach. */
 async function worker(deps: Pick<TaskDeps, "user">) {
@@ -110,17 +114,42 @@ const pinOf = (check: Promise<string | null>) =>
     (error: unknown) => refuse(error instanceof Error ? error.message : String(error)),
   );
 
-/** Takes back a task no runner started, or one that failed or was canceled, so Start can run it again. One claimed at the same moment is stopped by the runner's next look at the Board. */
+/** Takes back a task no runner started, or one that failed, was canceled or was marked done by hand, so Start can run it again. One claimed at the same moment is stopped by the runner's next look at the Board. */
 export async function backlogTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
   const me = await worker(deps);
   if (!me) return refuse(REFUSED.work);
   return deps.db.transaction(async (tx) => {
     const found = await lockTask(tx, id, me);
     if (!found.ok) return found;
-    const task = await move(tx, id, ["ready", "failed", "canceled"], "backlog");
+    if (found.task.status === "done" && (await jobOf(tx, id))?.stage === "merged") return refuse(`${taskKey(found.task.number)} was merged. File a new task for what is left.`);
+    const task = await move(tx, id, ["ready", "failed", "canceled", "done"], "backlog");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
     return { ok: true, message: `${taskKey(task.number)} is back in the backlog.` };
+  });
+}
+
+/**
+ * Marks a task done that someone did without the factory. A run still going is stopped first, on
+ * purpose, so this never ends one. What an earlier attempt left in the inbox is dismissed, unless its
+ * stop still needs someone. A GitHub issue it came from is left as it is.
+ */
+export async function finishTask(deps: TaskDeps, id: string): Promise<TaskOutcome> {
+  const me = await worker(deps);
+  if (!me) return refuse(REFUSED.work);
+  return deps.db.transaction(async (tx) => {
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    const job = await jobOf(tx, id);
+    if (job && job.stage !== "failed" && job.stage !== "merged") return refuse(`${taskKey(found.task.number)} has a run going. Stop it first.`);
+    const task = await move(tx, id, FINISHABLE, "done");
+    if (!task) return refuse(STALE);
+    await closeClaims(tx, id);
+    if (job?.stage === "failed" && !isStopPending(parseStop(job.stop)) && !stopNeedsOwner(job.stop, job.dismissed_at)) {
+      await tx.update(jobs).set({ dismissed_at: new Date() }).where(eq(jobs.id, job.id));
+    }
+    await tx.insert(taskComments).values({ id: `${id}:done:${randomUUID()}`, task_id: id, author: me.user.email, body: "Marked as done." });
+    return { ok: true, message: `${taskKey(task.number)} is done.${task.issue_url ? " Its GitHub issue stays open." : ""}` };
   });
 }
 
@@ -134,7 +163,7 @@ export async function cancelTask(deps: TaskDeps, id: string): Promise<TaskOutcom
     const task = await move(tx, id, ["backlog", "ready", "in_progress", "in_review", "failed"], "canceled");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
-    const [job] = await tx.select({ id: jobs.id, stage: jobs.stage }).from(jobs).where(eq(jobs.id, jobId("board", id)));
+    const job = await jobOf(tx, id);
     const key = taskKey(task.number);
     if (!job || job.stage === "failed" || job.stage === "merged") return { ok: true, message: `${key} is canceled.` };
     await tx.insert(intents).values({ id: `panel:stop:${id}:${randomUUID()}`, kind: "stop", job_id: job.id, detail: `stopped on the Board by ${me.user.email}`, created_at: new Date() });
