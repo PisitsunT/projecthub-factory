@@ -14,6 +14,8 @@ export default defineConfig({
         // Without it the ingest function has no Linear webhook.
         ...(process.env.LINEAR_WEBHOOK_SECRET && { LINEAR_WEBHOOK_SECRET: process.env.LINEAR_WEBHOOK_SECRET }),
         GITHUB_APP_WEBHOOK_SECRET: process.env.GITHUB_APP_WEBHOOK_SECRET || readAppFile().webhook_secret,
+        // A new round of a GitHub issue links the earlier task in the panel.
+        ...(process.env.FACTORY_PANEL_URL && { FACTORY_PANEL_URL: process.env.FACTORY_PANEL_URL }),
         // Match factory.teamKey and factory.label in the config when they differ from these.
         FACTORY_TEAM_KEY: process.env.FACTORY_TEAM_KEY ?? "FAC",
         FACTORY_LABEL: process.env.FACTORY_LABEL ?? "factory",
