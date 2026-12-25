@@ -110,13 +110,24 @@ export function StartButton({ task, machines, size = "xs" }: { task: Startable; 
 }
 
 /** A task no runner has claimed: its page on click, and Start while it is only written down. */
-export function TaskCard({ task, machines }: { task: TaskRow; machines: ReadonlyMap<string, MachineRow> }) {
+export function TaskCard({
+  task,
+  machines,
+  cursor,
+  onFocus,
+}: {
+  task: TaskRow;
+  machines: ReadonlyMap<string, MachineRow>;
+  /** The board's keys stand on it. */
+  cursor: boolean;
+  onFocus: () => void;
+}) {
   const { key } = task;
   const issue = task.issue_url && issueRef(task.issue_url);
   const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? HIDDEN_MACHINE);
   return (
-    <div data-card={task.id} className="relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input">
-      <Link href={taskPath(key)} aria-label={`Open ${key}`} className="absolute inset-0 rounded-lg" />
+    <div data-card={task.id} className={cn("relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input", cursor && "border-input bg-accent/60")}>
+      <Link href={taskPath(key)} aria-label={`Open ${key}`} data-row={task.id} onFocus={onFocus} className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <div className="line-clamp-2 font-medium leading-snug text-pretty">{task.title}</div>
       {task.status === "ready" && (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">

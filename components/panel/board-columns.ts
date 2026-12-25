@@ -29,6 +29,34 @@ export function boardColumns<C extends Placed>(cards: readonly C[], showEmpty: b
   };
 }
 
+/** The first card of the first column that has one. */
+const firstCard = (columns: readonly (readonly string[])[]) => columns.find((ids) => ids.length > 0)?.[0] ?? null;
+
+/**
+ * The card one column over: the nearest column that way that has one, at the same row or its last.
+ * Null at the edge. With no active card on the board, the first card.
+ */
+export function cardBeside(columns: readonly (readonly string[])[], active: string | null, by: 1 | -1): string | null {
+  const from = columns.findIndex((ids) => active !== null && ids.includes(active));
+  if (from === -1) return firstCard(columns);
+  const row = columns[from]!.indexOf(active!);
+  for (let at = from + by; at >= 0 && at < columns.length; at += by) {
+    const ids = columns[at]!;
+    if (ids.length > 0) return ids[Math.min(row, ids.length - 1)]!;
+  }
+  return null;
+}
+
+/** The column holding the active card, else the first that has one. */
+export function columnOf(columns: readonly (readonly string[])[], active: string | null): readonly string[] {
+  return columns.find((ids) => active !== null && ids.includes(active)) ?? columns.find((ids) => ids.length > 0) ?? [];
+}
+
+/** The cards in another stage than `before` has them; one it doesn't have hasn't moved. */
+export function movedCards(before: ReadonlyMap<string, Stage>, cards: readonly { id: string; stage: Stage }[]) {
+  return cards.filter((c) => before.has(c.id) && before.get(c.id) !== c.stage).map((c) => c.id);
+}
+
 export function shownCards<C>(column: { stage: Stage; cards: readonly C[] }, expanded: ReadonlySet<Stage>) {
   const capped = TERMINAL.has(column.stage) && !expanded.has(column.stage);
   const cards = capped ? column.cards.slice(0, TERMINAL_LIMIT) : column.cards;

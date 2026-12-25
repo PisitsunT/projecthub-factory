@@ -70,6 +70,8 @@ const LIST_KEYS: readonly KeyHint[] = [
   { keys: ["Esc"], label: "close" },
 ];
 
+const BOARD_KEYS: readonly KeyHint[] = [{ keys: ["H", "J", "K", "L"], label: "move" }, ...LIST_KEYS.slice(1)];
+
 const FULL_VIEW_KEYS: readonly KeyHint[] = [{ keys: ["Esc"], label: "side panel" }];
 
 function viewMeta(view: PanelView) {
@@ -383,9 +385,11 @@ export function LivePanel({
         keys={
           fullView.full && (selectedRun || inboxOpen)
             ? FULL_VIEW_KEYS
-            : (view === "jobs" && (jobView === "list" || showArchive)) || view === "inbox"
-              ? LIST_KEYS
-              : undefined
+            : view === "jobs" && jobView === "board" && !showArchive
+              ? BOARD_KEYS
+              : view === "jobs" || view === "inbox"
+                ? LIST_KEYS
+                : undefined
         }
       />
     </>

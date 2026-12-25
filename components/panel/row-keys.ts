@@ -1,5 +1,6 @@
 import { useRouter } from "next/navigation";
 import { type RefObject, useEffect, useRef } from "react";
+import { cardBeside, columnOf } from "./board-columns";
 import { isTyping } from "./panel-shell";
 
 type RowKeys = {
@@ -12,12 +13,18 @@ type RowKeys = {
   closeHref: string | null;
   /** False while the list is hidden, so its keys don't act on rows nobody sees. */
   enabled?: boolean;
+  /** A board's row ids, column by column; absent for a list. */
+  columns?: readonly (readonly string[])[];
 };
+
+/** By slot, not role: a toast is a role="dialog" too, and mustn't stop the keys. */
+const OPEN_DIALOG = '[data-slot$="dialog-popup"][data-open], [data-slot="sheet-popup"][data-open]';
 
 /**
  * J and K (or the arrows) walk the list's [data-row] elements, Enter opens the cursor's row and
- * Esc closes what is open. Keys typed in a field, or pressed in a dialog, a menu or a detail pane,
- * belong to them.
+ * Esc closes what is open. On a board J and K stay in the cursor's column, and H and L (or the side
+ * arrows) go to the nearest column that has a card. Keys typed in a field, or pressed in a dialog,
+ * a menu or a detail pane, belong to them.
  */
 export function useRowKeys(listRef: RefObject<HTMLElement | null>, keys: RowKeys) {
   const router = useRouter();
@@ -31,18 +38,34 @@ export function useRowKeys(listRef: RefObject<HTMLElement | null>, keys: RowKeys
     const onKeyDown = (e: KeyboardEvent) => {
       if (latest.current.enabled === false || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
       if (e.target !== document.body && !(e.target instanceof Node && listRef.current?.contains(e.target))) return;
-      const { cursor, setCursor, hrefOf, closeHref } = latest.current;
+      const { cursor, setCursor, hrefOf, closeHref, columns } = latest.current;
+      // Focus can fall back to the body while a dialog is open.
+      if (columns && document.querySelector(OPEN_DIALOG)) return;
+      const allRows = () => Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []);
       switch (e.key) {
         case "j":
         case "k":
         case "ArrowDown":
         case "ArrowUp": {
-          const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []);
+          const column = columns && new Set(columnOf(columns, cursor));
+          const rows = column ? allRows().filter((row) => column.has(row.dataset.row!)) : allRows();
           const at = rows.findIndex((row) => row.dataset.row === cursor);
           const down = e.key === "j" || e.key === "ArrowDown";
           const next = rows[at === -1 ? 0 : down ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1)];
           next?.focus();
           setCursor(next?.dataset.row ?? null);
+          e.preventDefault();
+          return;
+        }
+        case "h":
+        case "l":
+        case "ArrowLeft":
+        case "ArrowRight": {
+          if (!columns) return;
+          const id = cardBeside(columns, cursor, e.key === "l" || e.key === "ArrowRight" ? 1 : -1);
+          if (id === null) return;
+          allRows().find((row) => row.dataset.row === id)?.focus();
+          setCursor(id);
           e.preventDefault();
           return;
         }
