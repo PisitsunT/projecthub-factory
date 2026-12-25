@@ -12,7 +12,7 @@ The pieces:
 
 - **Panel** (`app/`, `components/`): a Next.js app on Vercel. Its **Jobs** page shows every job as a board or a list (the header's Board/List switch; the panel remembers your pick), with each run's timeline and cost in a side panel you can expand to full view. **Inbox** lists what needs you: questions, PRs to review, failures. The panel files jobs and approves merges. Only the people you add can sign in, and each sees the work of the projects they are on.
 - **Ingest Function** (`functions/ingest/`): a Neon Function that receives the Linear and GitHub webhooks and the reporter's events, and writes them to Postgres.
-- **Runner** (`runner/`): a Bun daemon on your Mac, run by launchd. It is the only part that touches T3, git and the GitHub API, starts and hibernates the Modal sandboxes, makes every merge, and posts the Slack notifications.
+- **Runner** (`runner/`): a background service on your Mac, run by launchd. It comes as one program, `factory-runner` ([More machines](#more-machines)), or runs with Bun from a checkout. It is the only part that touches T3, git and the GitHub API, starts and hibernates the Modal sandboxes, makes every merge, and posts the Slack notifications.
 - **Slack app** (`app/api/slack/`, optional): notifications, buttons to answer, merge or request changes, and `/factory` to file jobs. The routes run on Vercel and act through the same inbox actions as the panel.
 - **Reporter** (`hooks/`, `mcp/`): Claude Code hooks and a small MCP server, installed into each target repo. They send the run's progress to the ingest Function.
 - **Playbook** (`playbooks/factory.md`): the instructions every factory thread follows. It extends PStack's bug-fix and feature playbooks.
@@ -34,6 +34,8 @@ On the Mac, Windows PC or Linux machine that runs the factory (this README says 
 - T3 Code, running, with its `t3` command line tool. The installer looks for it at `~/.t3/bin/t3`, then on your `PATH`, or you can set `T3CODE_CLI_PATH`.
 - The `neon` CLI, signed in, and the `vercel` CLI.
 - `jq` and `openssl`, used by a few commands below.
+
+That is the machine you set the factory up on, which runs it from a checkout. A further machine needs no Bun, no clone, and neither the `neon` nor the `vercel` CLI ([More machines](#more-machines)).
 
 ## Install
 
@@ -194,13 +196,15 @@ bun scripts/install-runner.ts
 tail -f ~/Library/Logs/projecthub-factory/runner.log
 ```
 
+With the [downloaded program](#more-machines), run `~/.config/projecthub-factory/bin/factory-runner install` instead. It registers the same service, with the same log.
+
 This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and you see your Mac as online under **Machines** in the panel. Once more people work in the factory, their jobs run on their own machines; an admin can share one with everyone, and a project's owner with that project ([Team](docs/operations.md#team)). The runner still needs a repo to work in, which the next section adds.
 
 ### On Windows
 
 Run the commands from Git Bash. What differs:
 
-- `bun scripts/install-runner.ts` registers the Task Scheduler task `projecthub-factory-runner` instead of a LaunchAgent. It starts when you log on, runs without a window in your session, and restarts the runner 10 seconds after it exits. `--uninstall` stops the runner and removes the task; `--dry-run` prints the task without registering it. The task holds the path of the `bun` that ran the installer.
+- `bun scripts/install-runner.ts`, or `~/.config/projecthub-factory/bin/factory-runner install` with the [downloaded program](#more-machines), registers the Task Scheduler task `projecthub-factory-runner` instead of a LaunchAgent. It starts when you log on, runs without a window in your session, and restarts the runner 10 seconds after it exits. `--uninstall` (`~/.config/projecthub-factory/bin/factory-runner uninstall`) stops the runner and removes the task; `--dry-run` prints the task without registering it. From a checkout, the task holds the path of the `bun` that ran the installer.
 - The log is `%LOCALAPPDATA%\projecthub-factory\runner.log`. Follow it with `Get-Content -Wait -Tail 20 $env:LOCALAPPDATA\projecthub-factory\runner.log` in PowerShell.
 - The runner starts T3 from what `~/.t3/bin/t3.cmd` names, never through `cmd.exe`, which would run commands hidden in an issue's title. If it says it can't read the launcher, set `T3CODE_CLI_PATH` to a T3 executable.
 - Checks run in Git for Windows' bash, not in WSL.
@@ -211,7 +215,7 @@ Run the commands from Git Bash. What differs:
 
 For a server as much as a desktop. What differs:
 
-- `bun scripts/install-runner.ts` installs the systemd user service `projecthub-factory-runner` instead of a LaunchAgent. It restarts the runner 10 seconds after it exits. `--uninstall` stops and removes it; `--dry-run` prints the unit. Run it signed in as the user the runner works as, over SSH or at the machine, not through `su` or `sudo`.
+- `bun scripts/install-runner.ts`, or `~/.config/projecthub-factory/bin/factory-runner install` with the [downloaded program](#more-machines), installs the systemd user service `projecthub-factory-runner` instead of a LaunchAgent. It restarts the runner 10 seconds after it exits. `--uninstall` (`~/.config/projecthub-factory/bin/factory-runner uninstall`) stops and removes it; `--dry-run` prints the unit. Run it signed in as the user the runner works as, over SSH or at the machine, not through `su` or `sudo`.
 - It also turns on lingering, so the runner starts with the machine and keeps running when nobody is signed in. Where that needs an administrator, it prints the `sudo loginctl enable-linger` command to run.
 - The log is `~/.local/state/projecthub-factory/runner.log`.
 - On a machine without a screen, run T3 as a service too: `t3 service install`.
@@ -220,16 +224,75 @@ For a server as much as a desktop. What differs:
 
 ### More machines
 
-A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to the panel and Neon (port 443), GitHub and what the agents use, and nothing connects to it, so no port has to be opened. **Machines** → **Add machine** in the panel lists the commands. Each machine needs:
+A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to the panel and Neon (port 443), GitHub and what the agents use, and nothing connects to it, so no port has to be opened.
 
-1. What [What you need](#what-you-need) lists, except the `neon` and `vercel` CLIs, with `gh`, Claude Code and T3 signed in on that machine.
-2. Its own clone of the factory, on `main`, with `bun install`.
-3. `~/.config/projecthub-factory/github-app.json` from a machine that already runs it. It can write to every repository the GitHub App reaches: copy it over SSH or [with Tailscale](#with-tailscale), and only to machines you trust. Never copy `.env.local` or `config.json`: they hold another machine's key, and maybe the database password.
-4. Its own key, from [connecting it](#connect-the-machine). With Linear, add `linearApiKey` and your `teamKey` and `label` to its config afterwards; for Slack messages or Claude Code in Modal, add those tokens to its own `.env.local`.
-5. A clone of each repo it works in, added with `bun scripts/install-target.ts <path>`.
-6. `bun scripts/install-runner.ts`.
+A further machine runs one downloaded program, `factory-runner`. It needs no clone of the factory and no Bun. **Machines** → **Add machine** in the panel lists the same commands with your addresses filled in.
 
-When you update the factory, update every machine: pull `main`, run `bun install`, then `install-runner --uninstall` and `install-runner` again. A machine from before there were keys also needs [connecting](#connect-the-machine) first; its runner stops at once without a key.
+First install git, the [GitHub CLI](https://cli.github.com), Claude Code with the PStack plugin and T3 Code, and sign in to GitHub and Claude there.
+
+1. Download the program. Put your fork in place of `<owner>/<repo>`. On a Mac or Linux:
+
+   ```sh
+   curl -fL --create-dirs -o ~/.config/projecthub-factory/bin/factory-runner https://github.com/<owner>/<repo>/releases/latest/download/factory-runner-$(uname -s)-$(uname -m)
+   chmod +x ~/.config/projecthub-factory/bin/factory-runner
+   ```
+
+   On Windows, in Git Bash:
+
+   ```sh
+   curl -fL --create-dirs -o ~/.config/projecthub-factory/bin/factory-runner.exe https://github.com/<owner>/<repo>/releases/latest/download/factory-runner-windows-x64.exe
+   ```
+
+2. Copy `~/.config/projecthub-factory/github-app.json` from a machine that already runs the factory. It can write to every repository the GitHub App reaches: copy it over SSH or [with Tailscale](#with-tailscale), and only to machines you trust. Never copy `.env.local` or `config.json`: they hold another machine's key or tokens, and maybe the database password.
+3. Connect it. This prints the machine ID and waits for the key from **Machines** → **Add machine**, as in [Connect the machine](#connect-the-machine):
+
+   ```sh
+   ~/.config/projecthub-factory/bin/factory-runner connect --panel https://<your panel domain>
+   ```
+
+   With Linear, then add `linearApiKey` and your `teamKey` and `label` to its `config.json`. For Slack messages or Claude Code in Modal, put those tokens in `~/.config/projecthub-factory/.env.local`.
+4. Give it each repo it works in:
+
+   ```sh
+   gh repo clone owner/name ~/name
+   ~/.config/projecthub-factory/bin/factory-runner add-repo ~/name
+   ```
+
+5. Start it. This registers the background service, a LaunchAgent, Windows task or systemd service:
+
+   ```sh
+   ~/.config/projecthub-factory/bin/factory-runner install
+   ```
+
+The program is not on your `PATH`, so give its full path. It unpacks its scripts and playbooks into `~/.config/projecthub-factory/app`. Its other commands:
+
+- `install --dry-run` prints the service without registering it.
+- `restart` restarts the service; `uninstall` removes it.
+- `version` prints the version.
+- `repo-secret owner/name NAME` and `sandbox-image` do what the scripts of those names do in a checkout.
+
+A repo that commits the factory's hooks ([Add your repo](#add-your-repo)) names `bun` in `.claude/settings.json` and `.mcp.json`. A machine that works in such a repo still needs Bun on its `PATH`.
+
+#### Update it
+
+```sh
+~/.config/projecthub-factory/bin/factory-runner update
+```
+
+This downloads the latest release, checks its SHA-256, swaps the program and restarts the service if it is installed. It does not use git. Run it on every machine after the factory changes. A push to `main` that changes the runner publishes the release ([Runner releases](docs/operations.md#runner-releases)).
+
+#### From a checkout
+
+A runner started from a clone with `bun scripts/install-runner.ts` keeps working. Use a checkout to set up Neon, Vercel and the GitHub App, to run `bun scripts/rollout.ts`, or to develop the factory.
+
+To move a machine from a checkout to the downloaded program:
+
+1. Download it (step 1 above).
+2. Move the tokens in the checkout's `.env.local`, such as `SLACK_BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, to `~/.config/projecthub-factory/.env.local`. Leave database variables behind.
+3. Run `~/.config/projecthub-factory/bin/factory-runner install`. It replaces the service of the same name.
+4. Remove the clone, unless you use it for rollout.
+
+A machine from before there were keys also needs [connecting](#connect-the-machine) first; its runner stops at once without a key.
 
 #### With Tailscale
 
@@ -241,6 +304,17 @@ Neither a VPN nor SSH is required: the machines never talk to each other, and SS
 ## Add your repo
 
 A target repo is any git repo whose `origin` is on GitHub. The GitHub App must be installed on it. Jobs work on `main` unless you name another **Base branch** for the repo under [Repositories](#repositories); commit what `install-target` writes to that branch, since a job only sees what is on it.
+
+There are two ways to add it. With the [downloaded program](#more-machines), nothing is committed to the repo:
+
+```sh
+~/.config/projecthub-factory/bin/factory-runner add-repo ~/code/my-app
+~/.config/projecthub-factory/bin/factory-runner restart
+```
+
+`add-repo` takes an existing clone. It puts the reporter hooks in your own Claude Code setup on that machine, adds the clone to T3's projects and to `factory.repos`, and takes effect at the runner's next start. For a machine that is not installed yet, `install` is that start.
+
+From a checkout, you can instead commit the hooks to the repo:
 
 ```sh
 bun scripts/install-target.ts ~/code/my-app
@@ -284,7 +358,7 @@ On Windows, write paths with `/`, or with `\\` for each backslash.
 - **It is off by default**, since the machine then runs the code of any repo added to its projects.
 - The machine's own Git login must reach the repo too: threads fetch and push with it.
 - Files Git doesn't hold, such as the repo's `.env`, are still yours to put there.
-- To undo it, remove both settings and restart the runner. Then run `claude mcp remove --scope user factory-report` and delete the hooks that name `projecthub-factory/bin/report.ts` from `~/.claude/settings.json`. Repos it cloned report nothing after that, so take them out of `factory.repos` too or wire them with `install-target`.
+- To undo it, remove both settings and restart the runner. Then run `claude mcp remove --scope user factory-report` and delete the hooks that name `projecthub-factory/bin/` from `~/.claude/settings.json`. Repos it cloned report nothing after that, so take them out of `factory.repos` too or wire them with `install-target`. A repo you added with `~/.config/projecthub-factory/bin/factory-runner add-repo` relies on the same hooks and server.
 
 ## Repositories
 
@@ -299,10 +373,10 @@ A repo's **Base branch** is where its jobs start and what their pull requests me
 To add a repo, click **Add repository** on the Repositories page and pick one of the repos the GitHub App can reach. **Grant access to more repositories** opens the App's installation settings when the one you want is missing. The factory then onboards it without you:
 
 1. If the repo's base branch has a `.factory/setup.json`, the factory uses it. Otherwise an agent reads the repo in a Modal sandbox, writes that setup recipe, runs the setup and every check until they pass, and opens a pull request titled **Add the factory setup recipe**. Merge it when it looks right.
-2. If the recipe names secrets the checks need, the repo shows **Needs input** with each name and what it is for. Paste the values in the repo's detail pane, or, when the panel has no Modal token, run the command it shows on the runner Mac (`bun scripts/repo-secret.ts owner/name NAME`), which asks for the value without echoing it. Values go straight to a Modal secret for that repo and are never stored by the factory.
+2. If the recipe names secrets the checks need, the repo shows **Needs input** with each name and what it is for. Paste the values in the repo's detail pane, or, when the panel has no Modal token, run the command it shows on the runner Mac (`~/.config/projecthub-factory/bin/factory-runner repo-secret owner/name NAME`, or `bun scripts/repo-secret.ts owner/name NAME` from a checkout), which asks for the value without echoing it. Values go straight to a Modal secret for that repo and are never stored by the factory.
 3. The factory builds a warm sandbox image with the repo cloned and set up, and the repo turns **Ready**. Its Modal jobs start from that image, and a push to the base branch that changes the recipe or a lockfile rebuilds it in the background.
 
-The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)), unless that machine [adds repos itself](#let-the-runner-add-repos). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
+The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `~/.config/projecthub-factory/bin/factory-runner add-repo` or `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)), unless that machine [adds repos itself](#let-the-runner-add-repos). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
 
 The Jobs page and the Inbox have a repository filter in the header. It is kept in `?repo=owner/name` and remembered for the next visit. Cards and rows show their repo once more than one repo has jobs.
 
@@ -363,17 +437,19 @@ bun scripts/sandbox-image.ts
 mkdir -p ~/.codex-factory-1 && CODEX_HOME=~/.codex-factory-1 codex login --device-auth
 ```
 
-For Claude Code jobs, run `claude setup-token`, add the token as `CLAUDE_CODE_OAUTH_TOKEN=...` to `.env.local` in the live checkout and restart the runner. Without it, those jobs run on Codex. A Claude Code job needs no Codex login, so with the token any number of them run side by side, up to `factory.sandbox.maxParallel` (4) and `factory.maxInFlight` (4). Each Codex job holds one Codex login while its sandbox runs: each extra login (`~/.codex-factory-2` and so on) lets one more Codex sandbox run; list them in `factory.sandbox.codexSlots`.
+With the downloaded program, build the image with `~/.config/projecthub-factory/bin/factory-runner sandbox-image` instead.
 
-Then set **Run jobs on** to Modal in the panel's Settings, which shows anything still missing. A job waiting for review or an answer hibernates to a snapshot after five minutes and wakes when it is needed, so it does not pay for a running sandbox while it waits. Claude Code and Codex jobs show stages and cost; other harnesses show neither. The runner rebuilds the image itself when a pin or a playbook changes; rebuild it by hand (`bun scripts/sandbox-image.ts`) when you change the hooks or the MCP server. [docs/operations.md](docs/operations.md#running-jobs-in-modal-sandboxes) has the details, including opening a sandboxed job in T3.
+For Claude Code jobs, run `claude setup-token`, add the token as `CLAUDE_CODE_OAUTH_TOKEN=...` to `~/.config/projecthub-factory/.env.local` (a runner started from a checkout also reads the checkout's `.env.local`) and restart the runner. Without it, those jobs run on Codex. A Claude Code job needs no Codex login, so with the token any number of them run side by side, up to `factory.sandbox.maxParallel` (4) and `factory.maxInFlight` (4). Each Codex job holds one Codex login while its sandbox runs: each extra login (`~/.codex-factory-2` and so on) lets one more Codex sandbox run; list them in `factory.sandbox.codexSlots`.
+
+Then set **Run jobs on** to Modal in the panel's Settings, which shows anything still missing. A job waiting for review or an answer hibernates to a snapshot after five minutes and wakes when it is needed, so it does not pay for a running sandbox while it waits. Claude Code and Codex jobs show stages and cost; other harnesses show neither. The runner rebuilds the image itself when a pin or a playbook changes; rebuild it by hand (`~/.config/projecthub-factory/bin/factory-runner sandbox-image`, or `bun scripts/sandbox-image.ts` from a checkout) when the hooks or the MCP server change. [docs/operations.md](docs/operations.md#running-jobs-in-modal-sandboxes) has the details, including opening a sandboxed job in T3.
 
 ## Connecting Slack
 
 Optional. With Slack connected, the runner messages you when a job needs you or the factory merges or reverts on its own, and edits the message once it's resolved. The messages carry the Inbox's buttons (**Approve and merge**, **Request changes**, **Answer**, **Close**, **Dismiss**), and `/factory` or the **Send to factory** message shortcut files new jobs. Only your own Slack account can act.
 
 1. Create the app at [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest**, with the manifest in [docs/operations.md](docs/operations.md#slack-notifications), then install it to your workspace. Change the panel URL in it if yours isn't `projecthub-factory.vercel.app`.
-2. Add three values to `.env.local` in the live checkout: `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token), `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) and `SLACK_OWNER_USER_ID` (your Slack profile → ⋯ → **Copy member ID**).
-3. Add the same three to the panel's Vercel environment for Production, redeploy, and restart the runner (`bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts`).
+2. Add three values to `~/.config/projecthub-factory/.env.local` on the runner machine, or to `.env.local` in the live checkout: `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token), `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) and `SLACK_OWNER_USER_ID` (your Slack profile → ⋯ → **Copy member ID**).
+3. Add the same three to the panel's Vercel environment for Production, redeploy, and restart the runner (`~/.config/projecthub-factory/bin/factory-runner restart`, or `bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts` from a checkout).
 4. In the panel's **Settings** → **Notifications**, pick your DMs or a channel, the events you want and optional quiet hours, then **Send test message**.
 
 [docs/operations.md](docs/operations.md#slack-notifications) has the details.
@@ -388,6 +464,8 @@ bun scripts/rollout.ts
 
 It waits for Vercel's production deploy (which runs the migrations), stops the runner, pulls, asks for this machine's key if it has none, redeploys the ingest Function and rebuilds the sandbox image when they changed, and starts the runner again. [docs/operations.md](docs/operations.md#rolling-out-a-merge) has the steps and the opt-in canary.
 
+On a machine with the downloaded program, run `~/.config/projecthub-factory/bin/factory-runner update` instead ([Update it](#update-it)).
+
 ## Troubleshooting
 
 - **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
@@ -396,7 +474,7 @@ It waits for Vercel's production deploy (which runs the migrations), stops the r
 - **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output. "This machine's key is not valid" means it was revoked or replaced: [connect the machine](#connect-the-machine) again and restart its runner.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the first admin account steps](docs/operations.md#panel-access-and-deploys).
 - **The board has no live updates.** Check the three Realtime variables in Vercel. Previews never subscribe to live updates; only production does.
-- **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, and that the machine is [connected](#connect-the-machine), which writes the `secret` its hooks report with.
+- **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, or that `add-repo` added the clone on that machine, and that the machine is [connected](#connect-the-machine), which writes the `secret` its hooks report with.
 - **You moved the live checkout.** The files in `~/.config/projecthub-factory/bin` and the LaunchAgent, Windows task or systemd service hold its old path. Run `install-runner` again; it rewrites both.
 - **Repositories shows a repo as failed with "The image build was still running after 45 minutes, so the factory stopped it."** The runner never saw the warm-image build finish, for example because a rollout restarted it while the build ran. Until a new image lands, that repo's jobs run without a warm image (the runner logs `sandbox:warm-image-outdated`), so they clone and install from scratch. Press **Rebuild image** on the repo's Repositories entry; the image builds in a few minutes and the repo returns to Ready. See Freshness in [Onboarding a repository](docs/operations.md#onboarding-a-repository).
 
