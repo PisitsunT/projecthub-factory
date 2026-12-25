@@ -8,6 +8,7 @@ import type { FactoryMerge, MergeDecision, MergeWatch } from "../lib/merge-decis
 import { parseJobs } from "../lib/sources";
 import type { Job } from "../lib/sources/types";
 import { api } from "./api";
+import { CREDENTIALS, IDENTITY, tokenEnv } from "./app-git";
 import { config } from "./config";
 import { factoryAudit,mergeRevert, storedDecision, syncComments } from "./merge-service";
 import { factoryCheckouts } from "./ops";
@@ -31,10 +32,6 @@ export const revertDeps: {
   dir: tmpdir(),
 };
 
-const TOKEN_ENV = "FACTORY_GIT_TOKEN";
-/** git asks this helper for the password, so the token lives in the environment and never in argv or a URL. */
-const CREDENTIALS = ["-c", "credential.helper=", "-c", `credential.helper=!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$${TOKEN_ENV}"; }; f`];
-const IDENTITY = ["-c", "user.name=projecthub-factory", "-c", "user.email=projecthub-factory@users.noreply.github.com"];
 const KEEP_MS = 2 * 86_400_000;
 
 const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!;
@@ -76,7 +73,7 @@ export async function revertMerge(prUrl: string, merged: FactoryMerge, failed: r
     }
     const head = await git(["rev-parse", "HEAD"]);
     const token = await revertDeps.token(repo);
-    await git([...CREDENTIALS, "push", "--force", `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], dir, { [TOKEN_ENV]: token, GIT_TERMINAL_PROMPT: "0" });
+    await git([...CREDENTIALS, "push", "--force", `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], dir, tokenEnv(token));
     const title = `Revert "${merged.title}" (#${number})`;
     url ??= (
       await github.createPull(repo, {

@@ -36,8 +36,8 @@ export const shimFiles = (root: string): Record<string, string> => ({
 const reporterCommand = (root?: string) => `bun "${root === undefined ? `$HOME/${SHIM_DIR}/report.ts` : fileIn(root, "hooks/report.ts")}"`;
 
 /** Ours, per event, in order. PostToolUse takes every tool so the reporter can send usage snapshots. */
-function hooksFor(root?: string): Record<string, HookEntry[]> {
-  const reporter = { type: "command", command: reporterCommand(root), async: true, timeout: 20 };
+function hooksFor(command: string): Record<string, HookEntry[]> {
+  const reporter = { type: "command", command, async: true, timeout: 20 };
   return {
     SessionStart: [{ hooks: [reporter] }],
     PreToolUse: [{ matcher: "Agent", hooks: [reporter] }],
@@ -51,22 +51,30 @@ function hooksFor(root?: string): Record<string, HookEntry[]> {
 /** hooks/budget.ts counts as ours so rewiring a repo from before the cap was removed drops it. */
 const isOurs = (entry: HookEntry) => entry.hooks?.some((hook) => /(?:hooks|projecthub-factory[\\/]bin)[\\/](?:report|budget)\.ts/.test(hook.command ?? ""));
 
-/** The settings with our hooks in place of any earlier ones: through the shims, or straight to the checkout at `root`. */
-export function withHooks(settings: Json, root?: string): Json {
+function withReporter(settings: Json, command: string): Json {
   const hooks = { ...((settings.hooks as Record<string, HookEntry[]>) ?? {}) };
-  for (const [event, ours] of Object.entries(hooksFor(root))) {
+  for (const [event, ours] of Object.entries(hooksFor(command))) {
     hooks[event] = [...(hooks[event] ?? []).filter((entry) => !isOurs(entry)), ...ours];
   }
   const permissions = (settings.permissions as Json) ?? {};
   const allow = new Set([...((permissions.allow as string[]) ?? []), REPORT_STAGE_TOOL]);
-  const enabled = new Set([...((settings.enabledMcpjsonServers as string[]) ?? []), REPORT_SERVER]);
-  return {
-    ...settings,
-    enabledMcpjsonServers: [...enabled],
-    permissions: { ...permissions, allow: [...allow] },
-    hooks,
-  };
+  return { ...settings, permissions: { ...permissions, allow: [...allow] }, hooks };
 }
+
+/** The settings with our hooks in place of any earlier ones: through the shims, or straight to the checkout at `root`. */
+export function withHooks(settings: Json, root?: string): Json {
+  const enabled = new Set([...((settings.enabledMcpjsonServers as string[]) ?? []), REPORT_SERVER]);
+  return withReporter({ ...settings, enabledMcpjsonServers: [...enabled] }, reporterCommand(root));
+}
+
+/** Tells hooks/report.ts that it runs from a machine's own settings, so in every project there. */
+export const MACHINE_FLAG = "--machine";
+
+/**
+ * A person's own settings with our hooks, for repositories that commit none. It approves no
+ * .mcp.json server by name: there, any project on the machine could bring one called factory-report.
+ */
+export const withMachineHooks = (settings: Json): Json => withReporter(settings, `${reporterCommand()} ${MACHINE_FLAG}`);
 
 // An MCP server starts without a shell, so Bun finds the home directory itself.
 const SHIM_SERVER = `await import(require("node:url").pathToFileURL(require("node:path").join(require("node:os").homedir(), "${SHIM_DIR}/factory-report.ts")).href)`;
