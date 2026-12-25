@@ -4,14 +4,17 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { stageReportSchema, type FactoryEvent, type Usage } from "../lib/events";
+import { loadLimits } from "../lib/config";
+import { stageReportSchema,type FactoryEvent, type Usage } from "../lib/events";
 import { parseBranch, REPORT_STAGE_TOOL } from "../lib/factory";
 import { localHost } from "../lib/host";
 import { readIngestTarget, reportEvents } from "../lib/outbox";
 import { samePath, t3Program } from "../lib/platform";
 import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 import { rememberSessionBranch, sessionBranch } from "../lib/session-branch";
+import { MACHINE_FLAG } from "../lib/target-wiring";
 import { mainTranscript, readTranscript, subagentTranscripts, sumUsage } from "../lib/transcript";
+import { reportsHere } from "../lib/wire-machine";
 
 const run = promisify(execFile);
 
@@ -235,6 +238,9 @@ async function main() {
   const input = JSON.parse(raw) as HookInput;
   const sessionId = str(input.session_id);
   if (!readIngestTarget() || !sessionId) return;
+  // From the machine's own settings this runs in every project; only the factory's checkouts are its business.
+  // The project directory stays put when the session changes its working directory.
+  if (process.argv.includes(MACHINE_FLAG) && !reportsHere(await gitContext(process.env.CLAUDE_PROJECT_DIR ?? str(input.cwd) ?? process.cwd()), loadLimits().repos)) return;
 
   const eventId = createHash("sha256")
     .update(`${input.hook_event_name}\n${raw}`)

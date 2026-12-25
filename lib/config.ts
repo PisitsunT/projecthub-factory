@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./harness";
 import { pricingSchema } from "./pricing";
+import { REPO_NAME } from "./repo-name";
 import { inTestMode } from "./test-mode";
 
 export const CONFIG_PATH = process.env.PROJECTHUB_FACTORY_CONFIG ?? join(homedir(), ".config/projecthub-factory/config.json");
@@ -17,6 +18,11 @@ export const SANDBOX_IMAGE_PATH = process.env.PROJECTHUB_FACTORY_SANDBOX_IMAGE ?
 export const GITHUB_APP_PATH = process.env.PROJECTHUB_FACTORY_GITHUB_APP ?? join(homedir(), ".config/projecthub-factory/github-app.json");
 
 const home = (path: string) => path.replace(/^~(?=\/|$)/, homedir());
+
+const folder = z
+  .string()
+  .transform(home)
+  .refine((path) => isAbsolute(path), "The folder must be a full path, or start with ~/");
 
 /** Modal sandboxes, used when the panel's settings say jobs run on Modal. */
 export const sandboxSchema = z
@@ -79,6 +85,10 @@ export const factorySchema = z
     subagentIdleHours: z.number().nonnegative().default(6),
     /** Target repos the factory works in; the installer adds each one. */
     repos: z.array(z.string()).default([]),
+    /** A folder the runner clones every repository this machine may work in into, and works in from there. */
+    cloneReposInto: folder.optional(),
+    /** The folder of one repository, by owner/name: a clone that is there already, or where the runner makes one. It wins over cloneReposInto and works without it. */
+    repoFolders: z.record(z.string().regex(REPO_NAME, "Name the repo as owner/name."), folder).default({}),
     /** The provider and model for new factory threads when the panel's settings hold none. */
     provider: z.string().default(DEFAULT_PROVIDER),
     model: z.string().default(DEFAULT_MODEL),

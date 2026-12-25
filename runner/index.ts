@@ -45,6 +45,7 @@ const { approveDetailSchema, closeDetailSchema, feedbackDetailSchema, retryDetai
 const { watchMerges } = await import("./post-merge");
 const { syncOverrideLabels } = await import("./overrides");
 const { baseImageIdle, rebuildBaseImage, stopBaseImage } = await import("./base-image");
+const { cloneMissingRepos, cloneReposIdle } = await import("./clone-repos");
 const { advanceOnboarding, onboardRepo, repoPushed, requestRebuild } = await import("./onboarding");
 const { repoPushDetailSchema } = await import("../lib/webhooks");
 const { syncIssues } = await import("./issues");
@@ -237,6 +238,14 @@ async function tick() {
         landed: () => void serial("launch", launchAndAnnounce),
       }),
     ),
+    // Beside the queue too: a clone can take longer than a queue step may.
+    clonedRepos: await isolated(async () =>
+      cloneMissingRepos(() => {
+        void beat({ fresh: true });
+        // Jobs that waited for a checkout would otherwise wait for the next tick.
+        void serial("launch", launchAndAnnounce);
+      }),
+    ),
   };
 }
 
@@ -260,8 +269,8 @@ if (process.argv.includes("--once")) {
   if (slackFromEnv()) await serial("slack", () => notifySlack());
   await lookForIntents();
   await queue.idle();
-  // A rebuild the reconcile started is this run's to finish, with the launch it queues when it lands.
-  await baseImageIdle();
+  // A rebuild or a clone the reconcile started is this run's to finish, with the launch it queues when it lands.
+  await Promise.all([baseImageIdle(), cloneReposIdle()]);
   await queue.idle();
   await beat();
   process.exit(0);

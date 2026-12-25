@@ -12,6 +12,7 @@ import { sandboxReadiness } from "../lib/sandbox";
 import { connectStatus, readHarnesses, readProjects, readT3Runtime } from "../lib/t3-state";
 import { api } from "./api";
 import { baseImageBuild } from "./base-image";
+import { config } from "./config";
 import { message, withTimeout } from "./queue";
 
 const run = promisify(execFile);
@@ -113,7 +114,8 @@ export function parseOrigin(url: string) {
 }
 
 export function inventoryCollectors(): InventoryCollectors {
-  const { factory } = loadConfig();
+  // The runner's own copy, which gains the checkouts it makes while it runs.
+  const { factory } = config;
   return {
     runnerSha: async () => (await text("git", ["rev-parse", "HEAD"], RUNNER_DIR)).trim(),
     t3: async () => readT3Runtime(),

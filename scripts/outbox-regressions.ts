@@ -1,7 +1,7 @@
 import "./test-guard";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync,readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -21,6 +21,7 @@ const { ingest } = await import("../lib/ingest");
 const { REPORT_STAGE_TOOL } = await import("../lib/factory");
 const { appendEvent, flushOutbox, localFs, outboxDir, rejectedDir } = await import("../lib/outbox");
 const { mcpIdentity, mcpPosts } = await import("../lib/report-identity");
+const { withHooks } = await import("../lib/target-wiring");
 const { modal, modalHost } = await import("../lib/modal-host");
 const { boardCards, harnessLine } = await import("../components/panel/cards");
 const { config } = await import("../runner/ops");
@@ -83,9 +84,9 @@ async function mcp(env: Record<string, string>, cwd = dir) {
 
 const hook = join(import.meta.dirname, "../hooks/report.ts");
 // Spawned without blocking, since the stand-in ingest answers from this process.
-const runHook = (input: Record<string, unknown>) =>
+const runHook = (input: Record<string, unknown>, args: string[] = [], env: Record<string, string> = {}) =>
   new Promise<void>((resolve, reject) => {
-    const child = spawn("bun", [hook], { env: childEnv(), stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn("bun", [hook, ...args], { env: childEnv(env), stdio: ["pipe", "ignore", "ignore"] });
     child.on("error", reject);
     child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`the hook exited ${code}`))));
     child.stdin.end(JSON.stringify(input));
@@ -242,6 +243,29 @@ try {
   await runHook({ hook_event_name: "PreToolUse", session_id: `claude-${CLAUDE}`, cwd: repo, tool_name: "Bash", tool_input: {} });
   assert.equal(pending(state).length, 0);
   assert.equal((await row(CLAUDE)).stage, "implementing", "delivered by the next hook");
+
+  // From the machine's own settings the hook runs in every project, and reports only the factory's checkouts.
+  {
+    const HERE = await insert("MACHINE", { provider: "claudeAgent" });
+    const checkout = gitRepo("main");
+    const tree = join(dir, "machine-tree");
+    execFileSync("git", ["-C", checkout, "worktree", "add", "-q", "-b", `factory/${HERE}`, tree]);
+    const machineConfig = join(dir, "machine-config.json");
+    const listing = (repos: string[]) => writeFileSync(machineConfig, JSON.stringify({ ingestUrl: `http://localhost:${server.port}/ingest`, secret: SECRET, factory: { repos } }));
+    const report = (id: string, stage: string, cwd = tree) =>
+      runHook({ ...post, session_id: `claude-${HERE}`, cwd, tool_use_id: id, tool_input: { stage, summary: "s" } }, ["--machine"], { PROJECTHUB_FACTORY_CONFIG: machineConfig, CLAUDE_PROJECT_DIR: tree });
+    listing([repo]);
+    const seen = received.length;
+    await report("m-1", "triage");
+    assert.deepEqual([received.length, pending(state).length, await stagesOf(HERE)], [seen, 0, []], "another project's session sends and queues nothing");
+    listing([checkout]);
+    await report("m-2", "triage");
+    assert.deepEqual(await stagesOf(HERE), ["triage"], "a worktree of a checkout reports");
+    mkdirSync(join(tree, ".claude"), { recursive: true });
+    writeFileSync(join(tree, ".claude/settings.json"), JSON.stringify(withHooks({})));
+    await report("m-3", "implementing");
+    assert.deepEqual(await stagesOf(HERE), ["triage"], "a repository that commits the hooks reports through those");
+  }
 
   // The runner flushes a sandbox's outbox through its host before hibernating or ending it, and on wake.
   const sandboxOutbox = `${SANDBOX_STATE_DIR}/outbox`;

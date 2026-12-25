@@ -260,6 +260,32 @@ Commit those files and push them to `main`. Every thread starts from a fresh wor
 
 Then restart the runner so it loads the new repo: `bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts`. At startup the runner adds each checkout in `factory.repos` to the panel's **Repositories** page, and the first one becomes the default repo when there is none yet.
 
+### Let the runner add repos
+
+A machine can take on the repos you add in the panel by itself, with nothing committed to them. Add `cloneReposInto` to `factory` in its `~/.config/projecthub-factory/config.json`:
+
+```json
+{ "factory": { "cloneReposInto": "~/factory-repos" } }
+```
+
+The runner then clones every enabled repo this machine may work in to `<folder>/<owner>/<name>`, adds it to T3's projects and takes its local jobs, usually within two minutes of **Add repository** plus the time the clone takes.
+
+To choose the folder of a repo yourself, name it in `repoFolders`:
+
+```json
+{ "factory": { "repoFolders": { "me/my-app": "D:/code/my-app", "me/site": "~/work/site" } } }
+```
+
+A clone that is already there is used as it is, with your branch and uncommitted files left alone. When the folder is missing or empty, the runner clones into it. `repoFolders` wins over `cloneReposInto`, and works without it: then the machine takes on only the repos you name. The runner reads both settings again on every pass, so a change needs no restart. With `cloneReposInto` on, name the folder before you add the repo in the panel, since a repo the machine already has is not moved. Your own Claude Code sessions in such a clone show up in the panel too.
+
+On Windows, write paths with `/`, or with `\\` for each backslash.
+
+- **It changes your own Claude Code setup on that machine.** The reporter hooks go into `~/.claude/settings.json` and the `factory-report` server into `~/.claude.json`, beside what is there. They start in every Claude Code session on the machine, but report only sessions in the factory's checkouts and their worktrees; any other session's hook ends without sending anything.
+- **It is off by default**, since the machine then runs the code of any repo added to its projects.
+- The machine's own Git login must reach the repo too: threads fetch and push with it.
+- Files Git doesn't hold, such as the repo's `.env`, are still yours to put there.
+- To undo it, remove both settings and restart the runner. Then run `claude mcp remove --scope user factory-report` and delete the hooks that name `projecthub-factory/bin/report.ts` from `~/.claude/settings.json`. Repos it cloned report nothing after that, so take them out of `factory.repos` too or wire them with `install-target`.
+
 ## Repositories
 
 The factory can work in several repos. **Repositories** in the panel lists each one with its open jobs, its last job, where its jobs can run (Modal, a runner's local checkout, or neither yet) and how far the factory may merge there. Open a repo to change its display name or base branch, make it the default, disable it, give it a default harness and place, or set merging and **Require Bugbot review**.
@@ -276,7 +302,7 @@ To add a repo, click **Add repository** on the Repositories page and pick one of
 2. If the recipe names secrets the checks need, the repo shows **Needs input** with each name and what it is for. Paste the values in the repo's detail pane, or, when the panel has no Modal token, run the command it shows on the runner Mac (`bun scripts/repo-secret.ts owner/name NAME`), which asks for the value without echoing it. Values go straight to a Modal secret for that repo and are never stored by the factory.
 3. The factory builds a warm sandbox image with the repo cloned and set up, and the repo turns **Ready**. Its Modal jobs start from that image, and a push to the base branch that changes the recipe or a lockfile rebuilds it in the background.
 
-The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
+The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)), unless that machine [adds repos itself](#let-the-runner-add-repos). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
 
 The Jobs page and the Inbox have a repository filter in the header. It is kept in `?repo=owner/name` and remembered for the next visit. Cards and rows show their repo once more than one repo has jobs.
 
