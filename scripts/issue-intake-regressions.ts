@@ -10,17 +10,19 @@ const OWNER = "owner@example.com";
 process.env.GITHUB_APP_WEBHOOK_SECRET = secret;
 process.env.FACTORY_OWNER_EMAILS = OWNER;
 
-const { eq } = await import("drizzle-orm");
+const { desc, eq } = await import("drizzle-orm");
 const { default: ingestFunction } = await import("../functions/ingest/index");
 const { db } = await import("../db/client");
-const { intents, jobs, repoSettings, tasks } = await import("../db/schema");
+const { intents, jobs, repoSettings, taskComments, tasks } = await import("../db/schema");
 const { ensureFactoryLabel, labeledIssues } = await import("../lib/github/issues");
-const { issueChange } = await import("../lib/issue-intake");
+const { applyIssueChange, issueChange, reconcileIssues } = await import("../lib/issue-intake");
 const { newJobSchema } = await import("../lib/new-job-schema");
 const { readRegistry } = await import("../lib/repositories");
 const { SOURCES } = await import("../lib/sources");
+const { jobId } = await import("../lib/sources/shapes");
 const { cancelTask, editTask, startTask } = await import("../lib/task-actions");
 const { issueRef, taskBrief, taskRepo } = await import("../lib/tasks");
+const { linearJob } = await import("./fixtures");
 const { syncIssues } = await import("../runner/issues");
 const ops = await import("../runner/ops");
 const { serve } = await import("./serve");
@@ -31,7 +33,7 @@ const repoRow = (repo: string, over: object = {}) => ({ repo, updated_at: at, up
 await db.insert(repoSettings).values([repoRow("o/default", { is_default: true }), repoRow(REPO), repoRow("o/off", { enabled: false })]);
 
 const urlOf = (n: number, repo = REPO) => `https://github.com/${repo}/issues/${n}`;
-const delivery = (action: string, n: number, over: { repo?: string; labels?: string[]; label?: string; title?: string; body?: string | null; state?: string } = {}) => ({
+const delivery = (action: string, n: number, over: { repo?: string; labels?: string[]; label?: string; title?: string; body?: string | null; state?: string; updatedAt?: string } = {}) => ({
   action,
   ...(over.label && { label: { name: over.label } }),
   issue: {
@@ -39,6 +41,7 @@ const delivery = (action: string, n: number, over: { repo?: string; labels?: str
     title: over.title ?? `Issue ${n}`,
     body: over.body === undefined ? "Please fix it" : over.body,
     state: over.state ?? "open",
+    ...(over.updatedAt && { updated_at: over.updatedAt }),
     user: { login: "reporter" },
     labels: (over.labels ?? ["factory"]).map((name) => ({ name })),
   },
@@ -58,7 +61,8 @@ const post = async (payload: unknown, id = `issue-regress-${++sent}`) => {
   return (await response.json()) as { duplicate: boolean; intent: string | null; task?: string };
 };
 const labeled = (n: number, over: Parameters<typeof delivery>[2] = {}) => delivery("labeled", n, { label: "factory", ...over });
-const byIssue = async (n: number, repo = REPO) => (await db.select().from(tasks).where(eq(tasks.issue_url, urlOf(n, repo))))[0];
+/** The issue's latest round. */
+const byIssue = async (n: number, repo = REPO) => (await db.select().from(tasks).where(eq(tasks.issue_url, urlOf(n, repo))).orderBy(desc(tasks.issue_round)).limit(1))[0];
 
 // Which deliveries mean something
 assert.equal(issueChange("issues", { action: "created", installation: { id: 7 } }), null, "a payload of another shape is ignored");
@@ -178,6 +182,64 @@ try {
   assert.deepEqual((await syncIssues(github as never)).changed, {}, "a second read changes nothing");
 } finally {
   await server.close();
+}
+
+// A done task's issue, reopened, is filed as a new round. After the runner's read, whose counts a
+// round left in the backlog would change.
+{
+  const user = async () => ({ email: OWNER, emailVerified: true });
+  const deps = { db, user, newJob: { harnesses: async () => null, registry: () => readRegistry(db) } } as never;
+  const rounds = () => db.select().from(tasks).where(eq(tasks.issue_url, urlOf(20))).orderBy(tasks.issue_round);
+  const finish = (id: string) => db.update(tasks).set({ status: "done", updated_at: new Date() }).where(eq(tasks.id, id));
+  const PR = `https://github.com/${REPO}/pull/21`;
+
+  assert.equal((await post(labeled(20))).task, "imported");
+  const first = (await byIssue(20))!;
+  await db.update(tasks).set({ kind: "feature", done_when: "It works" }).where(eq(tasks.id, first.id));
+  await finish(first.id);
+  await db.insert(jobs).values({ ...linearJob("x", first.key, { repo: REPO, stage: "merged", pr_url: PR }), id: jobId("board", first.id), source: "board", external_id: first.id, writeback: { kind: "board", taskId: first.id } as never, source_state: { announced: true, overrides: first.overrides } as never });
+  await db.insert(taskComments).values({ id: `${first.id}:note`, task_id: first.id, author: OWNER, body: "Shipped" });
+
+  assert.equal((await post(delivery("opened", 20))).task, undefined, "an issue is opened once, so this one is late");
+  assert.equal((await post(delivery("reopened", 20, { updatedAt: "2020-01-01T00:00:00Z" }))).task, undefined, "a delivery from before the task was done, sent again by hand");
+  const listedDone = { repo: REPO, url: urlOf(20), title: "Issue 20", body: "", author: "reporter", labels: ["factory"] };
+  assert.equal(await applyIssueChange(db, { kind: "import", issue: listedDone, relabeled: false }), null);
+  assert.deepEqual(await reconcileIssues(db, REPO, [listedDone], { complete: false, readAt: new Date() }), { imported: 0, withdrawn: 0 }, "a task marked done by hand leaves its issue open and listed");
+  assert.equal((await rounds()).length, 1);
+
+  const later = new Date(Date.now() + 60_000).toISOString();
+  assert.equal((await post(delivery("reopened", 20, { updatedAt: later }), "round-2")).task, "reopened");
+  const second = (await byIssue(20))!;
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual([second.status, second.issue_round, second.kind, second.done_when, second.assignee, second.created_by], ["backlog", 2, "feature", "It works", null, "github:reporter"]);
+  const [settings] = await db.select().from(repoSettings).where(eq(repoSettings.repo, REPO));
+  assert.ok(second.key.startsWith(`${settings!.task_prefix}-`) && second.key !== first.key, `a new round is numbered for its repository, not ${second.key}`);
+  const [note] = await db.select().from(taskComments).where(eq(taskComments.task_id, second.id));
+  assert.equal(note!.id, `${second.id}:reopened`);
+  assert.ok(note!.body.includes(`/tasks/${first.key}`) && note!.body.includes(PR), "the new task points at the earlier round and its pull request");
+
+  assert.equal((await post(delivery("reopened", 20), "round-2")).duplicate, true);
+  assert.equal((await post(delivery("reopened", 20))).task, undefined);
+  assert.equal((await post(labeled(20))).task, undefined);
+  assert.equal((await post(delivery("closed", 20, { state: "closed" }))).task, "withdrawn");
+  assert.equal((await post(delivery("reopened", 20))).task, "restored");
+  assert.equal((await rounds()).length, 2);
+  assert.ok((await startTask(deps, second.id)).ok);
+  assert.ok((await SOURCES.board.ready()).some((d) => d.externalId === second.id));
+  assert.equal((await post(delivery("reopened", 20))).task, undefined);
+  assert.equal((await post(labeled(20))).task, undefined);
+  assert.equal((await rounds()).length, 2);
+
+  // The earlier round is as it was
+  assert.equal((await rounds())[0]!.status, "done");
+  assert.deepEqual((await db.select().from(taskComments).where(eq(taskComments.task_id, first.id))).map((c) => c.body), ["Shipped"]);
+  assert.equal((await db.select().from(jobs).where(eq(jobs.id, jobId("board", first.id))))[0]!.pr_url, PR);
+
+  // Done again, and reopened twice at once
+  await finish(second.id);
+  const both = await Promise.all([post(delivery("reopened", 20)), post(delivery("reopened", 20))]);
+  assert.deepEqual(both.map((r) => r.task).filter(Boolean), ["reopened"]);
+  assert.deepEqual((await rounds()).map((t) => [t.issue_round, t.status]), [[1, "done"], [2, "done"], [3, "backlog"]]);
 }
 console.log("issue intake regressions passed");
 process.exit(0);

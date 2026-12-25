@@ -12,6 +12,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { STAGES } from "../lib/events";
@@ -250,7 +251,9 @@ export const tasks = pgTable(
     /** The only machine that may run it; null lets any runner take it. */
     machine_id: text("machine_id"),
     /** The GitHub issue it was imported from (lib/issue-intake.ts); null for one written on the Board. */
-    issue_url: text("issue_url").unique(),
+    issue_url: text("issue_url"),
+    /** Which filing of that issue this is: one more each time it comes back after its task was done. Code from before rounds writes 1, so it still conflicts with the first task. */
+    issue_round: integer("issue_round").notNull().default(1),
     created_by: text("created_by").notNull(),
     /** The project of its job, or of the repository it would go to while it has none; kept by triggers from migration 0047. */
     project: text("project"),
@@ -259,6 +262,7 @@ export const tasks = pgTable(
   },
   (t) => [
     index("tasks_status_idx").on(t.status, t.number),
+    unique("tasks_issue_url_round_unique").on(t.issue_url, t.issue_round),
     check("tasks_status_check", sql`${t.status} in (${sql.raw(TASK_STATUSES.map((s) => `'${s}'`).join(", "))})`),
   ],
 );
