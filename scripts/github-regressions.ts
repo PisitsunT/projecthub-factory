@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appCredentials, appJwt, installationTokens, readAppFile, tokenSource } from "../lib/github/app";
+import { isWindows } from "../lib/platform";
 import { github, parsePullUrl, pullsClient } from "../lib/github/pulls";
 import { serve } from "./serve";
 
@@ -232,7 +233,8 @@ async function setupScriptEndToEnd(api: string) {
     const callback = await fetch(`${base}/callback?code=good-code&state=${state}`, { redirect: "manual" });
     assert.equal(callback.status, 302);
     assert.equal(callback.headers.get("location"), `${api}/apps/factory-stub/installations/new`, "the callback sends the human on to install");
-    assert.equal(statSync(path).mode & 0o777, 0o600, "the app file is created with mode 600");
+    // Windows keeps no such mode; there the file has its folder's access list.
+    if (!isWindows) assert.equal(statSync(path).mode & 0o777, 0o600, "the app file is created with mode 600");
     assert.equal((await fetch(`${base}/callback?code=good-code&state=${state}`)).status, 400, "the state works once");
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), app, "it keeps the id, slug, client id, key and webhook secret, not the client secret");
 
@@ -241,7 +243,7 @@ async function setupScriptEndToEnd(api: string) {
     chmodSync(path, 0o644);
     assert.equal((await fetch(`${base}/installed?installation_id=7`)).status, 200);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).installation_id, 7, "the installation id is recorded");
-    assert.equal(statSync(path).mode & 0o777, 0o600, "the updated app file is mode 600 again");
+    if (!isWindows) assert.equal(statSync(path).mode & 0o777, 0o600, "the updated app file is mode 600 again");
     assert.deepEqual(readdirSync(join(dir, "config")), ["github-app.json"], "no temp file is left behind");
     assert.equal(await exited, 0, "the script exits once the app is installed");
     for (const secret of ["BEGIN", "stub-webhook-secret", "stub-client-secret", "good-code", "ghs_"]) {

@@ -35,6 +35,7 @@ import { readHarnesses } from "../lib/t3-state";
 import { PAIRING_TTL_MINUTES, pairingSchema, type T3Pairing } from "../lib/t3-pairing";
 import { codexReportEnv } from "../lib/report-identity";
 import { inTestMode } from "../lib/test-mode";
+import { isInside } from "../lib/platform";
 import { json, reportServer, SHIM_DIR, shimFiles, wiredRoots, withHooks, withServer, type Json } from "../lib/target-wiring";
 
 // A job's Modal sandbox: what it is created with and how it is set up before its thread starts.
@@ -45,7 +46,7 @@ const CODEX = "codex";
 /** Writes through a temp file and a rename, owner-only, so a reader never sees half a file. */
 function writeAtomic(path: string, text: string) {
   // A regression may only write login and health files it made in the temp dir.
-  if (inTestMode() && ![tmpdir(), realpathSync(tmpdir())].some((dir) => resolve(path).startsWith(`${dir}/`))) {
+  if (inTestMode() && ![tmpdir(), realpathSync(tmpdir())].some((dir) => isInside(resolve(path), dir))) {
     throw new Error(`a regression run tried to write ${path} outside the temp dir`);
   }
   mkdirSync(dirname(path), { recursive: true });

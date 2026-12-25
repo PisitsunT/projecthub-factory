@@ -15,6 +15,7 @@ const { linearJob } = await import("./fixtures");
 const { jobId } = await import("../lib/sources/shapes");
 const { TEST_MACHINE_ID } = await import("../lib/config");
 const { modal } = await import("../lib/modal-host");
+const { shell, slashed } = await import("../lib/platform");
 const recipes = await import("../lib/recipe");
 const { recipeHash } = await import("../lib/recipe-hash");
 const onboarding = await import("../lib/onboarding");
@@ -70,16 +71,19 @@ assert.deepEqual(recipes.parseCheckResults("test\t0\nlint\t1\nbogus\t0\n", recip
 ]);
 // A Python pin installs that version and fails the build when python3 is still another one. Fakes stand in for every installer.
 const pyBin = mkdtempSync(join(tmpdir(), "onb-python-"));
+// As bash writes it: Git's bash on Windows has C:\ at /c.
+const bashBin = slashed(pyBin).replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`);
 const fakeTool = (name: string, body: string) => writeFileSync(join(pyBin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-fakeTool("python3", `cat ${pyBin}/version`);
-fakeTool("uv", `echo "uv $*" >> ${pyBin}/calls; if [ "$1 $2" = "python find" ]; then echo /opt/uv-python/cpython/bin/python3; fi`);
-fakeTool("apt-get", `echo "apt-get $*" >> ${pyBin}/calls`);
-fakeTool("ln", `echo "ln $*" >> ${pyBin}/calls`);
+fakeTool("python3", `cat ${bashBin}/version`);
+fakeTool("uv", `echo "uv $*" >> ${bashBin}/calls; if [ "$1 $2" = "python find" ]; then echo /opt/uv-python/cpython/bin/python3; fi`);
+fakeTool("apt-get", `echo "apt-get $*" >> ${bashBin}/calls`);
+fakeTool("ln", `echo "ln $*" >> ${bashBin}/calls`);
 const buildWithPython = (installed: string) => {
   writeFileSync(join(pyBin, "version"), `Python ${installed}\n`);
   writeFileSync(join(pyBin, "calls"), "");
-  const result = spawnSync("bash", ["-c", buildScript({ runtimes: { python: "3.12" }, setup: ["true"], checks: {} }, pyBin, { checks: false })], {
-    env: { ...process.env, PATH: `${pyBin}:/usr/bin:/bin` },
+  // PATH is set inside, since Git's bash puts its own tools first in the one it is given.
+  const build = buildScript({ runtimes: { python: "3.12" }, setup: ["true"], checks: {} }, bashBin, { checks: false });
+  const result = spawnSync(shell("bash"), ["-c", `export PATH="${bashBin}:/usr/bin:/bin"\n${build}`], {
     encoding: "utf8",
   });
   return { code: result.status, calls: readFileSync(join(pyBin, "calls"), "utf8"), out: result.stdout };

@@ -6,11 +6,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { planCleanup, type BranchState } from "../lib/cleanup";
 import { attemptBranch, parseBranch } from "../lib/factory";
+import { isWindows } from "../lib/platform";
 
 // A T3 CLI with no threads; the cleanup modules read the path when they load.
 const t3Dir = mkdtempSync(join(tmpdir(), "cleanup-t3-"));
-process.env.T3CODE_CLI_PATH = join(t3Dir, "t3");
-writeFileSync(process.env.T3CODE_CLI_PATH, "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+process.env.T3CODE_CLI_PATH = join(t3Dir, isWindows ? "t3.cmd" : "t3");
+if (isWindows) {
+  // Windows runs no script by its first line; there T3 is a launcher the factory reads.
+  writeFileSync(join(t3Dir, "t3.js"), "console.log('[]');\n");
+  writeFileSync(process.env.T3CODE_CLI_PATH, `"${process.execPath}" "${join(t3Dir, "t3.js")}" %*\r\n`);
+} else {
+  writeFileSync(process.env.T3CODE_CLI_PATH, "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+}
 const { cleanupRepo, linkedWorktrees } = await import("../lib/worktrees");
 const { github } = await import("../lib/github/pulls");
 const ops = await import("../runner/ops");
@@ -47,8 +54,8 @@ assert.equal(parseBranch(attemptBranch("FAC-5", 2))?.key, "FAC-5", "a retry bran
 assert.equal(attemptBranch("FAC-5", 1), "factory/FAC-5");
 assert.equal(parseBranch("worktree-agent-abc")?.key, undefined);
 
-// Resolved, as git reports worktree paths: tmpdir is a symlink on macOS.
-const dir = realpathSync(mkdtempSync(join(tmpdir(), "cleanup-")));
+// Resolved, as git reports worktree paths: tmpdir is a symlink on macOS, and can be a short 8.3 name on Windows.
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "cleanup-")));
 try {
   const gitIn = (repo: string) => (...args: string[]) =>
     execFileSync("git", ["-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();

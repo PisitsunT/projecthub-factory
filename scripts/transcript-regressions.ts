@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localHost } from "../lib/host";
+import { slashed } from "../lib/platform";
 import { subagentTranscripts, sumUsage, transcriptPathFor } from "../lib/transcript";
 
 const line = (id: string, input: number, output: number) =>
@@ -43,7 +44,7 @@ try {
 }
 
 assert.match(
-  transcriptPathFor({ session_id: "abc", cwd: "/Users/jan/.t3/worktrees/demo/factory-FAC-5", transcript_path: null })!,
+  slashed(transcriptPathFor({ session_id: "abc", cwd: "/Users/jan/.t3/worktrees/demo/factory-FAC-5", transcript_path: null })!),
   /\.claude\/projects\/-Users-jan--t3-worktrees-demo-factory-FAC-5\/abc\.jsonl$/,
   "an old run without a recorded path still finds its transcript",
 );

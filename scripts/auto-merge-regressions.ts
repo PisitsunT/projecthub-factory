@@ -1,5 +1,6 @@
 import "./test-guard";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { eq, inArray, like } from "drizzle-orm";
 import type { MergeAssessment } from "../lib/assessment";
 import type { JobId } from "../lib/sources/shapes";
@@ -392,7 +393,7 @@ try {
   assert.match(String(created.body.body), /- build\n- ci\/lint/);
   assert.deepEqual(putsTo(MERGE_ONLY, revertPull.number).map((w) => [w.body.sha, w.body.merge_method]), [["revert-head", "merge"]], "the revert merges at once");
 
-  const dir = `/fake/tmp/projecthub-factory-revert-${MERGE_ONLY.replace("/", "-")}-5`;
+  const dir = join("/fake/tmp", `projecthub-factory-revert-${MERGE_ONLY.replace("/", "-")}-5`);
   const argv = gitCalls.map((c) => c.args.filter((a) => !a.startsWith("credential.helper=!")).join(" "));
   const expect = [
     `fetch origin main`,
