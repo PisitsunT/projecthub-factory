@@ -1,12 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { and, eq, like } from "drizzle-orm";
-import { db } from "../db/client";
-import { agents, runs, type RunRow } from "../db/schema";
+import type { RunRow } from "../db/schema";
 import { codexUsage, readRollouts, ROLLOUT_SLACK_MS } from "../lib/codex-usage";
 import type { Usage } from "../lib/events";
 import { HostAsleepError, HostGoneError, localHost, type JobHost } from "../lib/host";
 import { CODEX_HOME } from "../lib/sandbox";
+import { api } from "./api";
 import { postEvent } from "./ingest-client";
 
 // Codex has no hooks, so its usage is read from its rollout files on the job's host (see
@@ -45,7 +44,7 @@ export async function recordCodexUsage(run: RunRow, host: JobHost, { final = fal
   const usage = codexUsage(rollouts, { cwd: run.cwd, branch: run.branch, startedAt });
   const main = usage && withModel(usage.main.usage, run.model);
   if (!usage || !main) return false;
-  const rows = await db.select().from(agents).where(eq(agents.session_id, run.session_id));
+  const rows = await api("runs.agents", run.session_id);
   const others = usage.others.flatMap((r) => {
     const agentId = `codex:${r.threadId}`;
     const row = rows.find((a) => a.agent_id === agentId);
@@ -87,9 +86,8 @@ export async function recordCodexUsage(run: RunRow, host: JobHost, { final = fal
  */
 export async function recordJobCodexUsage(key: string, host: JobHost) {
   try {
-    const codexRuns = await db.select().from(runs).where(and(eq(runs.job_key, key), like(runs.session_id, "mcp:%")));
     // The thread is settled or about to end, so no subagent of it runs any more.
-    for (const run of codexRuns) await recordCodexUsage(run, host, { final: true });
+    for (const run of await api("runs.codex", key)) await recordCodexUsage(run, host, { final: true });
   } catch (error) {
     const reason = error instanceof HostGoneError || error instanceof HostAsleepError ? error.message : String(error);
     console.log(JSON.stringify({ at: new Date().toISOString(), event: "codex-usage:skipped", key, reason }));

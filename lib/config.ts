@@ -116,7 +116,12 @@ const configSchema = z.object({
   /** Takes work from Linear too; without it the Board is the only source. */
   linearApiKey: z.string().min(1).optional(),
   ingestUrl: z.url(),
+  /** What this machine's hooks, MCP servers and sandboxes report with: the token derived from its key (lib/machine-key.ts). */
   secret: z.string().min(1),
+  /** Signs the runner in to the panel; scripts/connect-machine.ts writes it. */
+  machineKey: z.string().min(1).optional(),
+  /** Where the panel is; FACTORY_PANEL_URL or the default domain without it. */
+  panelUrl: z.url().optional(),
   factory: factorySchema,
 });
 export type FactoryConfig = z.infer<typeof configSchema>;

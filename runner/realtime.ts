@@ -5,6 +5,34 @@ export type LiveSubscription = {
   onStateChange(listener: (state: LiveQueryState) => void): () => void;
 };
 
+export type KeepRenewedDeps = {
+  /** Gets fresh queries and renews the subscriptions with them; returns when those expire, in Unix ms. */
+  renew: () => Promise<number>;
+  closed: () => boolean;
+  log: (detail: Record<string, unknown>) => void;
+  schedule: (run: () => void, ms: number) => void;
+  now: () => number;
+};
+
+/**
+ * Renews sealed queries when half of their life is over, and again soon after a try that failed. A
+ * machine whose key was revoked gets no more of them, so what it watches ends when they expire.
+ */
+export function keepRenewed(deps: KeepRenewedDeps, expiresAt: number, { retryMs = 15_000 } = {}) {
+  const plan = (expires: number) => deps.schedule(() => void renew(), Math.max((expires - deps.now()) / 2, retryMs));
+  async function renew() {
+    if (deps.closed()) return;
+    try {
+      plan(await deps.renew());
+    } catch (error) {
+      if (deps.closed()) return;
+      deps.log({ status: "renewal failed", error: error instanceof Error ? error.message : String(error) });
+      deps.schedule(() => void renew(), retryMs);
+    }
+  }
+  plan(expiresAt);
+}
+
 export type KeepSubscribedDeps<Client extends { close(): void }> = {
   connect: () => Client;
   /** Subscribes on the client and attaches the change listeners. */

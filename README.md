@@ -122,7 +122,7 @@ jq -n --arg url "$NEON_FUNCTION_INGEST_BASE_URL/ingest" --arg secret "$FACTORY_I
 chmod 600 ~/.config/projecthub-factory/config.json
 ```
 
-`secret` must equal `FACTORY_INGEST_SECRET`, or ingest rejects the reporter's events. [Settings](#settings) lists the optional limits you can add under `factory`.
+[Connecting the machine](#connect-the-machine) in step 9 replaces `secret` with one of the machine's own. [Settings](#settings) lists the optional limits you can add under `factory`.
 
 ### 6. Create the GitHub App
 
@@ -158,6 +158,7 @@ Import the repo into Vercel as a Next.js project. `vercel.json` already sets the
   - `NEON_AUTH_BASE_URL`, `NEON_AUTH_COOKIE_SECRET`
   - `NEON_REALTIME_URL`, `NEXT_PUBLIC_NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`
   - `FACTORY_ADMIN_EMAILS` and `FACTORY_PANEL_URL`
+  - `NEON_FUNCTION_INGEST_BASE_URL`, which a machine learns where to report from when you connect it
   - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches
   - With Linear: `LINEAR_API_KEY`, so answers from the panel reach the issue, and `FACTORY_TEAM_KEY` and `FACTORY_LABEL` if they differ from `FAC` and `factory`
   - Optional: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, so you can paste a repo's secrets in the panel instead of running a command on the Mac
@@ -172,14 +173,28 @@ neon neon-auth domain add https://projecthub-factory.vercel.app --branch main
 
 Then create your admin account. Sign-up is off by default. The [first admin account steps](docs/operations.md#panel-access-and-deploys) turn it on briefly, so you can register with an address from `FACTORY_ADMIN_EMAILS` and confirm it with the emailed code.
 
-### 9. Start the runner
+### 9. Connect the machine and start the runner
+
+#### Connect the machine
+
+The runner reaches the factory's data only through the panel, with a key of its own machine:
+
+```sh
+bun scripts/connect-machine.ts --panel https://<your panel domain>
+```
+
+It prints the machine ID and waits. In the panel, **Machines** → **Add machine** takes that ID and shows the key once: paste it in the terminal. The script checks it with the panel and saves it to `~/.config/projecthub-factory/config.json` (mode 600). The key works only on that machine and only for the jobs it may run. **New key** on the Machines page replaces it, and **Revoke key** ends that machine's access without touching the others ([Machine keys](docs/operations.md#machine-keys)).
+
+Then take `DATABASE_URL`, `DATABASE_URL_UNPOOLED` and `NEON_REALTIME_SECRET` out of `.env.local`. The runner doesn't use them, and anyone who can read them can read and change every project. Keep them in a password manager for the few scripts that work on the database itself.
+
+#### Start the runner
 
 ```sh
 bun scripts/install-runner.ts
 tail -f ~/Library/Logs/projecthub-factory/runner.log
 ```
 
-This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and an admin sees your Mac under **Machines** in the panel. Once more people work in the factory, each enters the machine ID the installer printed there, and their jobs run on their own machine; an admin can share one with everyone, and a project's owner with that project ([Team](docs/operations.md#team)). The runner still needs a repo to work in, which the next section adds.
+This installs the LaunchAgent `com.projecthub-factory.runner`. It starts at login and restarts if it exits. Within a minute the log shows `realtime` `live` and a `heartbeat`, and you see your Mac as online under **Machines** in the panel. Once more people work in the factory, their jobs run on their own machines; an admin can share one with everyone, and a project's owner with that project ([Team](docs/operations.md#team)). The runner still needs a repo to work in, which the next section adds.
 
 ### On Windows
 
@@ -205,21 +220,22 @@ For a server as much as a desktop. What differs:
 
 ### More machines
 
-A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to Neon (ports 443 and 5432), GitHub and what the agents use, and nothing connects to it, so no port has to be opened. **Machines** → **Add machine** in the panel lists the commands. Each machine needs:
+A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to the panel and Neon (port 443), GitHub and what the agents use, and nothing connects to it, so no port has to be opened. **Machines** → **Add machine** in the panel lists the commands. Each machine needs:
 
 1. What [What you need](#what-you-need) lists, except the `neon` and `vercel` CLIs, with `gh`, Claude Code and T3 signed in on that machine.
 2. Its own clone of the factory, on `main`, with `bun install`.
-3. From a machine that already runs it: `.env.local`, `~/.config/projecthub-factory/github-app.json`, and `config.json` without `factory.repos`, `factory.machineId` and `factory.t3StatePath`, which belong to one machine. These open the whole factory: copy them over SSH or [with Tailscale](#with-tailscale), and only to machines you trust.
-4. A clone of each repo it works in, added with `bun scripts/install-target.ts <path>`.
-5. `bun scripts/install-runner.ts`, which prints the machine ID to enter in **Add machine**.
+3. `~/.config/projecthub-factory/github-app.json` from a machine that already runs it. It can write to every repository the GitHub App reaches: copy it over SSH or [with Tailscale](#with-tailscale), and only to machines you trust. Never copy `.env.local` or `config.json`: they hold another machine's key, and maybe the database password.
+4. Its own key, from [connecting it](#connect-the-machine). With Linear, add `linearApiKey` and your `teamKey` and `label` to its config afterwards; for Slack messages or Claude Code in Modal, add those tokens to its own `.env.local`.
+5. A clone of each repo it works in, added with `bun scripts/install-target.ts <path>`.
+6. `bun scripts/install-runner.ts`.
 
-When you update the factory, update every machine: pull `main`, run `bun install`, then `install-runner --uninstall` and `install-runner` again.
+When you update the factory, update every machine: pull `main`, run `bun install`, then `install-runner --uninstall` and `install-runner` again. A machine from before there were keys also needs [connecting](#connect-the-machine) first; its runner stops at once without a key.
 
 #### With Tailscale
 
-Neither a VPN nor SSH is required: the machines never talk to each other, and SSH only carries the three files and lets you type on a machine you aren't sitting at. [Tailscale](https://tailscale.com) does both without opening a port, and the runner doesn't need it once it is installed.
+Neither a VPN nor SSH is required: the machines never talk to each other, and SSH only carries the GitHub App's file and lets you type on a machine you aren't sitting at. [Tailscale](https://tailscale.com) does both without opening a port, and the runner doesn't need it once it is installed.
 
-- **Files, without SSH:** `tailscale file cp <file> <machine>:` (Taildrop) between Mac, Windows and Linux. Turn on **Send Files** in the Tailscale admin console first. Both machines must be signed in as the same person, and a machine with a Tailscale tag can't send or receive. A Mac or Windows PC receives in Downloads; on Linux run `sudo tailscale file get <folder>`, then `chown` the files, which arrive owned by root. **Add machine** lists the commands.
+- **The file, without SSH:** `tailscale file cp ~/.config/projecthub-factory/github-app.json <machine>:` (Taildrop) between Mac, Windows and Linux. Turn on **Send Files** in the Tailscale admin console first. Both machines must be signed in as the same person, and a machine with a Tailscale tag can't send or receive. A Mac or Windows PC receives in Downloads; on Linux run `sudo tailscale file get <folder>`, then `chown` the file, which arrives owned by root. Move it to `~/.config/projecthub-factory/` and `chmod 600` it.
 - **A shell on a Linux server:** run `sudo tailscale set --ssh` there, then `ssh <user>@<machine>` from yours. Tailscale's default access policy allows this for your own machines; a policy you changed needs an SSH rule. A Windows PC can't be the server.
 
 ## Add your repo
@@ -344,17 +360,17 @@ After a merge to `main`, update the live checkout with:
 bun scripts/rollout.ts
 ```
 
-It waits for Vercel's production deploy (which runs the migrations), stops the runner, pulls, migrates, redeploys the ingest Function and rebuilds the sandbox image when they changed, and starts the runner again. [docs/operations.md](docs/operations.md#rolling-out-a-merge) has the steps and the opt-in canary.
+It waits for Vercel's production deploy (which runs the migrations), stops the runner, pulls, asks for this machine's key if it has none, redeploys the ingest Function and rebuilds the sandbox image when they changed, and starts the runner again. [docs/operations.md](docs/operations.md#rolling-out-a-merge) has the steps and the opt-in canary.
 
 ## Troubleshooting
 
 - **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
 - **A task keeps waiting for a runner.** Check **Machines**: the machine it names, else its person's own, else a shared one, must be online with fewer jobs than `maxInFlight`.
 - **A Linear issue isn't picked up.** Check that the runner's config has `linearApiKey`. Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
-- **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output.
+- **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output. "This machine's key is not valid" means it was revoked or replaced: [connect the machine](#connect-the-machine) again and restart its runner.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the first admin account steps](docs/operations.md#panel-access-and-deploys).
 - **The board has no live updates.** Check the three Realtime variables in Vercel. Previews never subscribe to live updates; only production does.
-- **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, and that `secret` in your config equals `FACTORY_INGEST_SECRET` in the Function.
+- **A run has no stages or costs.** The target repo's hooks aren't reaching ingest. Check that the files from `install-target` are on the repo's `main`, and that the machine is [connected](#connect-the-machine), which writes the `secret` its hooks report with.
 - **You moved the live checkout.** The files in `~/.config/projecthub-factory/bin` and the LaunchAgent, Windows task or systemd service hold its old path. Run `install-runner` again; it rewrites both.
 - **Repositories shows a repo as failed with "The image build was still running after 45 minutes, so the factory stopped it."** The runner never saw the warm-image build finish, for example because a rollout restarted it while the build ran. Until a new image lands, that repo's jobs run without a warm image (the runner logs `sandbox:warm-image-outdated`), so they clone and install from scratch. Press **Rebuild image** on the repo's Repositories entry; the image builds in a few minutes and the repo returns to Ready. See Freshness in [Onboarding a repository](docs/operations.md#onboarding-a-repository).
 

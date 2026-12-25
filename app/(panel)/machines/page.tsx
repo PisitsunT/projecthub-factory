@@ -5,6 +5,8 @@ import { PageSkeleton, RowsSkeleton } from "@/components/panel/skeletons";
 import { db } from "@/db/client";
 import { assertMachineScope, assertUser } from "@/lib/auth/server";
 import { load, machinesQuery } from "@/lib/live-queries";
+import { keyedMachines } from "@/lib/machine-keys";
+import { panelUrl } from "@/lib/panel-url";
 import { projectNames } from "@/lib/projects";
 
 async function Panel() {
@@ -12,9 +14,11 @@ async function Panel() {
   await connection();
   const user = await assertUser();
   const [machines, projects] = await Promise.all([load(machinesQuery(await assertMachineScope())), projectNames(db, user)]);
+  const keyed = await keyedMachines(db, machines.initialData.map((m) => m.id));
   // Vercel names the repo it deployed.
   const { VERCEL_GIT_REPO_OWNER: owner = "<you>", VERCEL_GIT_REPO_SLUG: slug = "projecthub-factory" } = process.env;
-  return <Machines machines={machines} me={user.email} projects={projects.filter((p) => p.runs)} repoUrl={`https://github.com/${owner}/${slug}.git`} />;
+  const setup = { repoUrl: `https://github.com/${owner}/${slug}.git`, panelUrl: panelUrl() };
+  return <Machines machines={machines} keyed={keyed} me={user.email} projects={projects.filter((p) => p.runs)} setup={setup} />;
 }
 
 export default function MachinesPage() {

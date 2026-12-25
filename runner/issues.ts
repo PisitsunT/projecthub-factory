@@ -1,7 +1,6 @@
-import { db } from "../db/client";
 import type { RepoName } from "../lib/github/app";
 import { ensureFactoryLabel, labeledIssues } from "../lib/github/issues";
-import { intakeRepos, reconcileIssues } from "../lib/issue-intake";
+import { api } from "./api";
 
 /** Repos whose label this process has looked for; one the owner deletes later is not made again until a restart. */
 const labelChecked = new Set<string>();
@@ -13,7 +12,7 @@ export async function syncIssues(github: Github = { ensureFactoryLabel, labeledI
   const changed: Record<string, { imported: number; withdrawn: number }> = {};
   const labels: string[] = [];
   const errors: string[] = [];
-  for (const repo of await intakeRepos(db)) {
+  for (const repo of await api("issues.repos")) {
     // One repo the App lost access to must not hold back the others.
     try {
       if (!labelChecked.has(repo)) {
@@ -22,7 +21,7 @@ export async function syncIssues(github: Github = { ensureFactoryLabel, labeledI
       }
       const readAt = new Date();
       const { issues, complete } = await github.labeledIssues(repo as RepoName);
-      const result = await reconcileIssues(db, repo, issues, { complete, readAt });
+      const result = await api("issues.reconcile", { repo, issues, complete, readAt });
       if (result.imported > 0 || result.withdrawn > 0) changed[repo] = result;
     } catch (error) {
       errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`);

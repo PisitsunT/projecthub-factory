@@ -26,7 +26,8 @@ const { threads } = await import("../runner/threads");
 const { sandboxRuntime } = await import("../runner/sandbox");
 const { launchInSandboxes, sandboxStart } = await import("../runner/launch");
 const runner = await import("../runner/onboarding");
-const { ORPHAN_LEASE_MS, releaseOrphanLeases } = await import("../runner/lifecycle");
+const { ORPHAN_LEASE_MS } = await import("../lib/runner-api/jobs");
+const { releaseOrphanLeases } = await import("../runner/lifecycle");
 
 modal.api = fakeModal;
 
@@ -339,7 +340,7 @@ try {
   modal.api = {
     ...fakeModal,
     create: async (spec) => {
-      raced = await leaseSlot(eq(jobs.key, raceKey), [slotA]);
+      raced = await leaseSlot({ key: raceKey }, [slotA]);
       const run = (await detail(AGENT)).run;
       recordedWhileCreating = [run?.kind, run?.slot, run?.sandboxId, await leases()];
       return fakeModal.create(spec);
@@ -361,7 +362,7 @@ try {
   assert.match(startExec.input, /\/work\/onboarding\/result\.json/);
   assert.equal(agentBox.files.has("/root/.config/projecthub-factory/config.json"), false, "an onboarding run reports to no job");
   assert.match(JSON.stringify(await runner.onboardRepo(AGENT)), /an agent run is in flight/, "a second onboard waits for the first");
-  assert.equal(await leaseSlot(eq(jobs.key, raceKey), [slotA]), undefined, "a job cannot lease the slot the agent holds");
+  assert.equal(await leaseSlot({ key: raceKey }, [slotA]), undefined, "a job cannot lease the slot the agent holds");
   await runner.advanceOnboarding({ only: await ours() });
   assert.equal((await detail(AGENT)).run?.kind, "agent", "a running thread is left alone");
   threadState = "stopped";
@@ -404,7 +405,7 @@ try {
   await assert.rejects(runner.onboardRepo(FLAKY), /modal is down/);
   modal.api = fakeModal;
   assert.deepEqual(await leases(), [], "a failed sandbox create releases the slot");
-  assert.equal(await leaseSlot(eq(jobs.key, raceKey), [slotA]), slotA, "which a job can then lease");
+  assert.equal(await leaseSlot({ key: raceKey }, [slotA]), slotA, "which a job can then lease");
   assert.deepEqual(await leases(), [[slotA, "job", jobId("linear", jobIds[3]!)]]);
   await db.update(jobs).set({ codex_slot: null }).where(eq(jobs.key, raceKey));
   assert.deepEqual(await leases(), [], "clearing the job's slot releases it");
@@ -483,7 +484,8 @@ try {
   assert.deepEqual(await releaseOrphanLeases(), [], "a fresh lease is left to the runner taking it");
   await db.delete(codexSlotLeases).where(eq(codexSlotLeases.slot, slotA));
   await db.update(jobs).set({ codex_slot: slotA }).where(eq(jobs.key, raceKey));
-  assert.deepEqual(await releaseOrphanLeases(Date.now() + 2 * ORPHAN_LEASE_MS), [], "a lease its job still records stays");
+  await db.update(codexSlotLeases).set({ leased_at: longAgo }).where(eq(codexSlotLeases.slot, slotA));
+  assert.deepEqual(await releaseOrphanLeases(), [], "a lease its job still records stays");
   await db.update(jobs).set({ codex_slot: null }).where(eq(jobs.key, raceKey));
 
   // Secrets: the value goes to the store and nowhere else; the names are recorded and the build starts.

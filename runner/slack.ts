@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, inArray, lt, or } from "drizzle-orm";
-import { db } from "../db/client";
-import { jobs, slackMessages, type JobRow } from "../db/schema";
+import type { JobRow } from "../db/schema";
 import { loadConfig } from "../lib/config";
 import { attemptBranch } from "../lib/factory";
-import { inQuietHours, parseNotificationConfig, readNotifications, slackTestDetailSchema, type NotificationConfig, type SlackTarget } from "../lib/notifications";
+import { inQuietHours, slackTestDetailSchema, type NotificationConfig, type SlackTarget } from "../lib/notifications";
 import { NOTIFY_WINDOW_MS, notifyEvents, panelUrl, renderMessage, renderTest, resolution, secretValues, TOGGLE_OF, URGENT, type MessageFacts, type SlackMessage } from "../lib/slack";
 import { SlackApiError, slackClient, SlackRateLimited, type SlackClient } from "../lib/slack-api";
-import { branchCosts } from "../lib/spend";
+import { api } from "./api";
 
 // The Slack notifier: each pass diffs the notification events (lib/slack.ts) against the
 // slack_messages rows, resolves the messages whose event went away, edits the ones whose event
@@ -70,24 +68,20 @@ export type NotifyResult =
 
 export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now = new Date()): Promise<NotifyResult> {
   if (!slack) return "disabled";
-  const config = parseNotificationConfig((await readNotifications(db))?.config);
-  await db.delete(slackMessages).where(and(eq(slackMessages.state, "posting"), lt(slackMessages.created_at, new Date(now.getTime() - POSTING_STALE_MS))));
+  const config = await api("settings.notifications");
+  await api("slack.dropStale", { before: new Date(now.getTime() - POSTING_STALE_MS) });
 
   // Recent jobs for new events, and every job with an open message, however old, to see if it resolved.
-  const cutoff = new Date(now.getTime() - 2 * NOTIFY_WINDOW_MS);
-  const openJobs = db.select({ id: slackMessages.job_id }).from(slackMessages).where(eq(slackMessages.state, "open"));
-  const loaded = await db.select().from(jobs).where(or(gt(jobs.updated_at, cutoff), gt(jobs.stage_at, cutoff), inArray(jobs.id, openJobs)));
+  const loaded = await api("slack.jobs", { since: new Date(now.getTime() - 2 * NOTIFY_WINDOW_MS) });
   const events = notifyEvents(loaded);
   const eventOf = new Map(events.map((e) => [e.id, e]));
-  const rows = await db
-    .select()
-    .from(slackMessages)
-    .where(events.length > 0 ? or(eq(slackMessages.state, "open"), inArray(slackMessages.id, [...eventOf.keys()])) : eq(slackMessages.state, "open"));
+  const rows = await api("slack.messages", [...eventOf.keys()]);
   const rowOf = new Map(rows.map((r) => [r.id, r]));
   const jobOf = new Map(loaded.map((j) => [j.id, j]));
 
   const branchOf = (job: Pick<JobRow, "key" | "attempt">) => attemptBranch(job.key, job.attempt);
-  const costs = await branchCosts(db, [...new Set([...events.map((e) => branchOf(e.job)), ...rows.flatMap((r) => (jobOf.has(r.job_id) ? [branchOf(jobOf.get(r.job_id)!)] : []))])], loadConfig().factory.pricing);
+  const ids = [...new Set([...events.map((e) => e.job.id), ...rows.flatMap((r) => (jobOf.has(r.job_id) ? [r.job_id] : []))])];
+  const costs = await api("jobs.costs", { ids, pricing: loadConfig().factory.pricing });
   const facts = (job: JobRow): MessageFacts => ({ panelUrl: panelUrl(), spend: costs[branchOf(job)] ?? null, secrets: slack.secrets });
 
   const result = { posted: 0, updated: 0, resolved: 0, held: 0 };
@@ -108,10 +102,11 @@ export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now
           calls++;
           await slack.client.update(row.channel, row.ts, message);
         }
-        await db
-          .update(slackMessages)
-          .set({ state: "resolved", resolution: text, resolved_at: now, updated_at: now, ...(message && { fingerprint: fingerprint(message) }) })
-          .where(and(eq(slackMessages.id, row.id), eq(slackMessages.state, "open")));
+        await api("slack.save", {
+          id: row.id,
+          from: "open",
+          set: { state: "resolved", resolution: text, resolved_at: now, updated_at: now, ...(message && { fingerprint: fingerprint(message) }) },
+        });
         result.resolved++;
       } catch (error) {
         if (error instanceof SlackRateLimited) throw error;
@@ -130,10 +125,7 @@ export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now
       try {
         calls++;
         await slack.client.update(row.channel, row.ts, message);
-        await db
-          .update(slackMessages)
-          .set({ state: "open", fingerprint: print, resolution: null, resolved_at: null, updated_at: now })
-          .where(eq(slackMessages.id, event.id));
+        await api("slack.save", { id: event.id, set: { state: "open", fingerprint: print, resolution: null, resolved_at: null, updated_at: now } });
         result.updated++;
       } catch (error) {
         if (error instanceof SlackRateLimited) throw error;
@@ -156,19 +148,14 @@ export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now
         if (config.target !== "off") errors.push(`post: ${target}`);
         break;
       }
-      const [claimed] = await db
-        .insert(slackMessages)
-        .values({ id: event.id, job_id: event.job.id, kind: event.kind, state: "posting", created_at: now, updated_at: now })
-        .onConflictDoNothing()
-        .returning({ id: slackMessages.id });
-      if (!claimed) continue;
+      if (!(await api("slack.claim", { id: event.id, job: event.job.id, kind: event.kind, at: now }))) continue;
       const message = renderMessage(event, facts(event.job));
       let posted: { channel: string; ts: string };
       try {
         calls++;
         posted = await slack.client.postMessage(target.channel, message);
       } catch (error) {
-        await db.delete(slackMessages).where(and(eq(slackMessages.id, event.id), eq(slackMessages.state, "posting")));
+        await api("slack.drop", event.id);
         if (error instanceof SlackRateLimited) throw error;
         errors.push(`post ${event.id}: ${errorText(error)}`);
         // A bad channel or a revoked token fails every post the same way; try again next pass.
@@ -189,7 +176,7 @@ export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now
       // stale-posting cleanup posts it again after POSTING_STALE_MS: a rare duplicate, never a loss.
       for (let attempt = 1; ; attempt++) {
         try {
-          await db.update(slackMessages).set(saved).where(eq(slackMessages.id, event.id));
+          await api("slack.save", { id: event.id, set: saved });
           break;
         } catch (error) {
           if (attempt < SAVE_ATTEMPTS) continue;
@@ -209,7 +196,7 @@ export async function notifySlack(slack: SlackSetup | null = slackFromEnv(), now
 export async function sendSlackTest(detail: unknown, slack: SlackSetup | null = slackFromEnv()) {
   if (!slack) return { error: "this runner has no SLACK_BOT_TOKEN" };
   const { actor } = slackTestDetailSchema.parse(detail);
-  const config = parseNotificationConfig((await readNotifications(db))?.config);
+  const config = await api("settings.notifications");
   const target = await destination(config.target === "off" ? "owner" : config.target, config, slack);
   if (typeof target === "string") return { error: target };
   const posted = await slack.client.postMessage(target.channel, renderTest(actor));

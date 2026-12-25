@@ -25,7 +25,7 @@ const { branchExists, fileOnBranch } = await import("../lib/github/installation"
 const { closeIssue } = await import("../lib/github/issues");
 const { localHost } = await import("../lib/host");
 const repos = await import("../lib/repositories");
-const { SOURCES } = await import("../lib/sources");
+const { jobId, parseJob, SOURCES } = await import("../lib/sources");
 const { boardRuntime } = await import("../lib/sources/board");
 const { fetchBases, startThread } = await import("../runner/launch");
 const { claimLaunch, releaseLaunch } = await import("../runner/ops");
@@ -213,9 +213,19 @@ await db.insert(tasks).values([
   { id: `${key}-issue`, title: "t", description: "", status: "in_progress", overrides, issue_url: `https://github.com/${REPO}/issues/12`, created_by: "x" },
   { id: `${key}-own`, title: "t", description: "", status: "in_progress", overrides, created_by: "x" },
 ]);
+const taskIds = [`${key}-issue`, `${key}-own`];
+await db.insert(jobs).values(
+  taskIds.map((id) => ({
+    ...linearJob(id, id, { repo: REPO, machine_id: TEST_MACHINE_ID, pr_url: `https://github.com/${REPO}/pull/1`, stage_summary: "s" }),
+    id: jobId("board", id),
+    source: "board" as const,
+    writeback: { kind: "board", taskId: id } as never,
+    source_state: { announced: true, overrides } as never,
+  })),
+);
 const status = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!.status;
-const writeBack = (id: string, stage: "merged" | "failed") =>
-  SOURCES.board.writeBack({ key: id, external_id: id, pr_url: `https://github.com/${REPO}/pull/1`, stage_summary: "s" } as never, { stage, eventId: `${id}-${stage}` } as never);
+const writeBack = async (id: string, stage: "merged" | "failed") =>
+  SOURCES.board.writeBack(parseJob((await db.select().from(jobs).where(eq(jobs.id, jobId("board", id))))[0]!) as never, { stage, eventId: `${id}-${stage}` } as never);
 const closed: string[] = [];
 let down = true;
 boardRuntime.closeIssue = async (repo, number) => {
@@ -232,6 +242,7 @@ await writeBack(`${key}-own`, "merged");
 assert.deepEqual(closed, [`${REPO}#12`], "only a merge closes one, and only a task that has one");
 assert.equal(await status(`${key}-own`), "done");
 
+await db.delete(jobs).where(like(jobs.external_id, `${key}-%`));
 await db.delete(tasks).where(like(tasks.id, `${key}-%`));
 await db.delete(intents).where(like(intents.id, `%${stamp}%`));
 await db.delete(webhookDeliveries).where(like(webhookDeliveries.delivery_id, `github:base-regress-${stamp}-%`));

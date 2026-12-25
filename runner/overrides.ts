@@ -1,15 +1,14 @@
-import { db } from "../db/client";
-import { auditLog, machines } from "../db/schema";
 import type { Execution } from "../lib/execution";
 import { harnessLabel, type Harness } from "../lib/harness";
-import { reportedHarnesses } from "../lib/machine";
 import { imageProblem } from "../lib/sandbox";
 import type { EffectiveHarness, HarnessChoice } from "../lib/settings";
 import { allSources, sourceFor } from "../lib/sources";
 import type { Job, JobSource, SourceAdapter } from "../lib/sources/types";
 import { readT3Runtime } from "../lib/t3-state";
-import { desiredRepositoryGroup, readRegistry, type Registry } from "../lib/repositories";
+import { desiredRepositoryGroup, type Registry } from "../lib/repositories";
 import { desiredLabelGroups, ticketOverrides, type SourceOverrides, type TicketRecord } from "../lib/ticket-overrides";
+import "./sources";
+import { api } from "./api";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
 import { needsCodexSlot, sandboxHarness, sandboxRuntime, usableSlots } from "./sandbox";
@@ -110,10 +109,10 @@ export function splitByExecution<T extends { execution: Execution }>(planned: re
   return split;
 }
 
-/** What planning reads from this machine and the database; regressions replace any of it. */
+/** What planning reads from this machine and the panel; regressions replace any of it. */
 export const overrideRuntime = {
-  harnesses: async () => reportedHarnesses(await db.select().from(machines), Date.now()),
-  registry: (): Promise<Registry> => readRegistry(db),
+  harnesses: () => api("machines.harnesses"),
+  registry: (): Promise<Registry> => api("repos.read"),
   localT3: () => readT3Runtime().up,
   note: (job: Job, key: string, body: string) => sourceFor(job.source).note(job, key, body),
   log: (event: string, detail: Record<string, unknown>) => sandboxRuntime.log(event, detail),
@@ -148,20 +147,19 @@ export async function announceFallbacks(job: Job, ticket: TicketRecord | null) {
   if (!ticket || ticket.notes.length === 0) return;
   const body = fallbackComment(ticket.notes);
   try {
-    await db
-      .insert(auditLog)
-      .values({
+    await api("jobs.audit", {
+      id: job.id,
+      row: {
         id: `override:${job.id}:${job.attempt}`,
         at: new Date(),
         actor: `runner ${(await thisMachine()).name}`,
         action: "override_fallback",
-        job_id: job.id,
         target: job.url,
         head_sha: "",
         result: "ok",
-        detail: ticket.notes.join(" "),
-      })
-      .onConflictDoNothing();
+        detail: ticket.notes.join(" ").slice(0, 2000),
+      },
+    });
     await overrideRuntime.note(job, fallbackNoteKey(job.attempt), body);
   } catch (error) {
     overrideRuntime.log("override:announce-failed", { key: job.key, error: error instanceof Error ? error.message : String(error) });

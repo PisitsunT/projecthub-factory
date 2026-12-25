@@ -1,19 +1,32 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { IntentRow } from "../db/schema";
+import type { LiveQueries } from "../lib/runner-api/live";
+import type { OpenIntent } from "../lib/runner-api/intents";
 
-// The factory runner: the only process that touches T3, git and the GitHub API. It reacts to webhook intents
-// through Neon Realtime, runs a plain timer for the checks that need no event, and on startup
+// The factory runner: the only process that touches T3, git and the GitHub API. It reads and changes the
+// factory's data through the panel's API (runner/api.ts), reacts to webhook intents through Neon Realtime, runs a plain timer for the checks that need no event, and on startup
 // reconciles everything it missed while it was down. Every step is idempotent.
 //   bun runner/index.ts            run as a daemon (launchd starts it this way)
 //   bun runner/index.ts --once     run the startup reconcile once and exit
 
 process.chdir(join(import.meta.dirname, ".."));
-process.loadEnvFile(".env.local");
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
+// The runner asks the panel, so a machine needs no database access. What an older setup left behind
+// is dropped here, so nothing this process starts inherits it, and named so the owner removes it.
+const leftover = ["DATABASE_URL", "DATABASE_URL_UNPOOLED", "NEON_REALTIME_SECRET"].filter((name) => process.env[name]);
+for (const name of leftover) delete process.env[name];
 
-const { createRealtime } = await import("@neon/realtime/server");
-const { drizzleAdapter } = await import("@neon/realtime-drizzle");
-const { and, asc, eq, getTableColumns, isNull, sql } = await import("drizzle-orm");
-const { db } = await import("../db/client");
-const { intents, jobs } = await import("../db/schema");
+const { config } = await import("./config");
+if (!config.machineKey) {
+  console.error("This machine has no key, so its runner can't reach the panel. See Connect the machine in the README.");
+  process.exit(1);
+}
+// Links in messages point at the same panel the runner talks to.
+if (config.panelUrl) process.env.FACTORY_PANEL_URL ??= config.panelUrl;
+
+const { createRealtimeClient } = await import("@neon/realtime/client");
+const { api } = await import("./api");
 const ops = await import("./ops");
 const { createBeat, inventoryCollectors, systemCollectors, thisMachine } = await import("./heartbeat");
 const { closeBroadcast, deliveryFor, expirePairings, INTENT_ATTEMPTS, leaseIntent, loggable, pinnedTo, receiptIntent, recordReceipt } = await import("./intents");
@@ -22,7 +35,7 @@ const { openT3, tickSandboxes } = await import("./lifecycle");
 const { recheckScheduler } = await import("./recheck");
 const { everyAtMost, serialQueue } = await import("./queue");
 const { isolated, reconcile } = await import("./reconcile");
-const { stopDeliverable } = await import("./binding");
+const { stopDeliverable } = await import("../lib/binding");
 const { inferUntracked } = await import("./untracked");
 const { flushLocalOutbox } = await import("./outbox");
 const { approveMerge, decideMerges } = await import("./merge-decision");
@@ -36,13 +49,14 @@ const { advanceOnboarding, onboardRepo, repoPushed, requestRebuild } = await imp
 const { repoPushDetailSchema } = await import("../lib/webhooks");
 const { syncIssues } = await import("./issues");
 const { notifySlack, sendSlackTest, slackFromEnv } = await import("./slack");
-const { keepSubscribed } = await import("./realtime");
-type IntentRow = typeof intents.$inferSelect;
+const { keepRenewed, keepSubscribed } = await import("./realtime");
 
 const machine = await thisMachine();
 
 const log = (event: string, detail: Record<string, unknown> = {}) =>
   console.log(JSON.stringify({ at: new Date().toISOString(), event, ...detail }));
+
+if (leftover.length > 0) log("database-access", { warning: `The runner no longer uses ${leftover.join(", ")}. Remove them from this machine's .env.local.` });
 
 const logWorktree = (check: Record<string, unknown>) => log("worktree", check);
 
@@ -131,7 +145,6 @@ const recheck = recheckScheduler({
 });
 
 const inProgress = new Set<string>();
-type OpenIntent = { intent: IntentRow; owner: string | null; target: string | null };
 
 function takeIntents(rows: readonly OpenIntent[]) {
   for (const { intent, owner, target } of rows) {
@@ -157,19 +170,15 @@ async function runIntent(intent: IntentRow) {
   // stop. After its kind's INTENT_ATTEMPTS it is closed with the error kept in result.
   const failed = "error" in result;
   const attempts = intent.attempts + 1;
-  await db
-    .update(intents)
-    .set({
-      attempts,
-      handled_at: failed && attempts < INTENT_ATTEMPTS[intent.kind] ? null : new Date(),
-      // 30 s, 1 min, 2 min, ... then every 30 min: about a day of retries before it gives up.
-      retry_at: failed ? new Date(Date.now() + Math.min(30_000 * 2 ** (attempts - 1), 1_800_000)) : null,
-      result: JSON.stringify(result).slice(0, 2000),
-      // A retry may go to any machine the route allows; a handled intent keeps the one that handled it.
-      leased_by: failed ? null : machine.id,
-      lease_until: null,
-    })
-    .where(and(eq(intents.id, intent.id), eq(intents.leased_by, machine.id)));
+  await api("intents.finish", {
+    id: intent.id,
+    attempts,
+    handled_at: failed && attempts < INTENT_ATTEMPTS[intent.kind] ? null : new Date(),
+    // 30 s, 1 min, 2 min, ... then every 30 min: about a day of retries before it gives up.
+    retry_at: failed ? new Date(Date.now() + Math.min(30_000 * 2 ** (attempts - 1), 1_800_000)) : null,
+    result: JSON.stringify(result).slice(0, 2000),
+    keep: !failed,
+  });
   return { id: intent.id, job: intent.job_id, latencyMs, attempts, ...loggable(intent.kind, result) };
 }
 
@@ -185,16 +194,8 @@ async function runBroadcast(intent: IntentRow) {
   return { id: intent.id, receipt: fresh ? "taken" : "already taken", ...result };
 }
 
-async function openIntents(): Promise<OpenIntent[]> {
-  // A retry of someone's job waits for their own machine as it does for one the job is pinned to.
-  const own = sql<string | null>`(select m.id from machines m where m.person = ${jobs.person} order by m.last_seen_at desc limit 1)`;
-  return db
-    .select({ intent: intents, owner: jobs.machine_id, target: sql<string | null>`coalesce(${jobs.target_machine_id}, ${own})` })
-    .from(intents)
-    .leftJoin(jobs, eq(jobs.id, intents.job_id))
-    .where(isNull(intents.handled_at))
-    .orderBy(asc(intents.created_at));
-}
+/** Takes what is open now; a panel out of reach is logged, and the next look finds the same intents. */
+const lookForIntents = () => api("intents.open").then(takeIntents, (error: unknown) => log("intents:error", { error: error instanceof Error ? error.message : String(error) }));
 
 const startupReconcile = () => reconcile({ tick, cleanup: () => ops.cleanup(), launch: launchAndAnnounce });
 
@@ -257,7 +258,7 @@ if (process.argv.includes("--once")) {
   await serial("reconcile", startupReconcile);
   await serial("issues", () => syncIssues());
   if (slackFromEnv()) await serial("slack", () => notifySlack());
-  takeIntents(await openIntents());
+  await lookForIntents();
   await queue.idle();
   // A rebuild the reconcile started is this run's to finish, with the launch it queues when it lands.
   await baseImageIdle();
@@ -273,33 +274,49 @@ setInterval(() => void beat(), ops.config.factory.tickSeconds * 1000);
 await serial("registry", ops.registerCheckouts);
 await serial("reconcile", startupReconcile);
 void beat();
-takeIntents(await openIntents());
+await lookForIntents();
 
-const connectRealtime = () =>
-  createRealtime({
-    url: process.env.NEON_REALTIME_URL!,
-    secret: process.env.NEON_REALTIME_SECRET!,
-    db: new URL(process.env.DATABASE_URL!).pathname.slice(1),
-    adapter: drizzleAdapter(),
-    logLevel: "warn",
-    logger: (entry) => log("realtime:diagnostic", { diagnostic: entry.event, ...("error" in entry && { error: String(entry.error) }) }),
-  });
-type Realtime = ReturnType<typeof connectRealtime>;
+/** One connection's life; the panel says where Realtime is, so the socket opens with the first subscription. */
+function connectRealtime() {
+  let client: ReturnType<typeof createRealtimeClient> | undefined;
+  let closed = false;
+  return {
+    open(url: string) {
+      client = createRealtimeClient({
+        url,
+        logLevel: "warn",
+        logger: (entry) => log("realtime:diagnostic", { diagnostic: entry.event, ...("error" in entry && { error: String(entry.error) }) }),
+      });
+      if (closed) client.close();
+      return client;
+    },
+    closed: () => closed,
+    close() {
+      closed = true;
+      client?.close();
+    },
+  };
+}
+const expiryOf = (live: LiveQueries) => Math.min(live.intents.expiresAt, live.jobs.expiresAt);
 
 /**
  * Realtime does not promise every change, so a snapshot is read as the current state: open
  * intents are taken, and this machine's jobs whose stage has not reached their source yet get a
  * write-back. An intent snapshot only says something changed; the intents are read again with
- * their job's owner, which routing needs.
+ * their job's owner, which routing needs. The panel seals both queries for this machine.
  */
-async function subscribe(realtime: Realtime) {
-  const intentsLive = await realtime.subscribe(
-    db.select(getTableColumns(intents)).from(intents).where(isNull(intents.handled_at)).orderBy(asc(intents.created_at)),
-  );
+async function subscribe(connection: ReturnType<typeof connectRealtime>) {
+  const live = await api("live.queries");
+  if (!live) {
+    log("realtime", { status: "off", reason: "the panel has no Realtime, so only the timer looks for work" });
+    return [];
+  }
+  const client = connection.open(live.url);
+  const intentsLive = client.subscribe(live.intents);
   intentsLive.onChange((snapshot) => {
-    if (snapshot.status === "live") void openIntents().then(takeIntents);
+    if (snapshot.status === "live") void lookForIntents();
   });
-  const jobsLive = await realtime.subscribe(db.select(getTableColumns(jobs)).from(jobs).where(eq(jobs.machine_id, machine.id)));
+  const jobsLive = client.subscribe(live.jobs);
   jobsLive.onChange((snapshot) => {
     if (snapshot.status !== "live") return;
     const rows = snapshot.data ?? [];
@@ -309,6 +326,13 @@ async function subscribe(realtime: Realtime) {
     // A thread's own session start can bind it (ingest), outside bindThread; deliver its stop now.
     if (rows.some(stopDeliverable)) void serial("deliverStops", () => ops.deliverStops());
   });
+  const renew = async () => {
+    const next = await api("live.queries");
+    if (!next) throw new Error("the panel has no Realtime any more");
+    await Promise.all([intentsLive.renew(next.intents), jobsLive.renew(next.jobs)]);
+    return expiryOf(next);
+  };
+  keepRenewed({ renew, closed: connection.closed, log: (detail) => log("realtime", detail), schedule: (run, ms) => void setTimeout(run, ms), now: Date.now }, expiryOf(live));
   return [intentsLive, jobsLive];
 }
 const realtime = keepSubscribed({
@@ -338,7 +362,7 @@ setInterval(() => {
   // After the tick's merge decisions and stop checks, so the inbox it reads is this tick's; its own step, so a slow Slack delays nothing.
   if (slackFromEnv()) void serial("slack", () => notifySlack());
   // Intents the subscription may not have delivered.
-  void openIntents().then(takeIntents);
+  void lookForIntents();
 }, ops.config.factory.tickSeconds * 1000);
 
 let stopping = false;

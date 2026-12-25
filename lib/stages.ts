@@ -34,7 +34,10 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
 export const canTransition = (from: Stage, to: Stage, cause: Cause) =>
   STAGE_TRANSITIONS[from][cause]?.includes(to) ?? false;
 
-export type StageRow = Pick<JobRow, "key" | "stage" | "stage_at" | "attempt" | "stage_event_id">;
+/** Stages where a thread is working; waiting, pr, merged and failed free the slot. */
+export const IN_FLIGHT: readonly Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
+
+export type StageRow =Pick<JobRow, "key" | "stage" | "stage_at" | "attempt" | "stage_event_id">;
 export type StageMove = { stage: Stage; at: Date; eventId: string; branch?: string };
 
 /**

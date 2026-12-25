@@ -99,13 +99,14 @@ export type CleanupReport = {
 
 /**
  * Removes finished factory worktrees and local factory branches in one repo, per lib/cleanup.ts,
- * and names the T3 threads left behind so the intake pass can archive them.
+ * and names the T3 threads left behind so the intake pass can archive them. `elsewhere` are the keys
+ * of jobs this machine may not read: without their stage nothing says they are finished.
  */
 export async function cleanupRepo(
   repo: string,
   jobsByKey: Map<string, ClaimedJob>,
   graceDays: number,
-  { now = new Date(), dryRun = false, host = localHost } = {},
+  { now = new Date(), dryRun = false, host = localHost, elsewhere = new Set<string>() as ReadonlySet<string> } = {},
 ): Promise<CleanupReport> {
   const report: CleanupReport = { removed: [], held: [], archive: [] };
   const [remote, trees, threads, branchList] = await Promise.all([
@@ -125,6 +126,10 @@ export async function cleanupRepo(
     try {
       if (branch === checkedOut) {
         report.held.push({ key, reason: "checked out in the main repo" });
+        continue;
+      }
+      if (elsewhere.has(key)) {
+        report.held.push({ key, reason: "another machine's job" });
         continue;
       }
       const worktreePath = trees.get(branch) ?? null;

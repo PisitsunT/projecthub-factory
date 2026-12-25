@@ -1,17 +1,16 @@
-import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
-import { db } from "../db/client";
-import { auditLog, codexSlotLeases, jobs, repoSettings, type JobRow } from "../db/schema";
+import type { JobRow } from "../db/schema";
+import { bindingOf, stopOwed, stopping } from "../lib/binding";
 import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, isHibernated, WakeDeferredError, type HostedJob, type JobHost } from "../lib/host";
 import { deleteSnapshot, isModalGone, modal, modalHost, snapshotSandbox, terminateSandbox, tunnelUrl } from "../lib/modal-host";
 import { modalSecretName, parseDetail } from "../lib/onboarding";
+import type { InputOf } from "../lib/runner-api/ops";
 import { CODEX_AUTH, T3_PORT } from "../lib/sandbox";
-import { readSettings, resolveExecution } from "../lib/settings";
+import { resolveExecution } from "../lib/settings";
 import type { JobId } from "../lib/sources/shapes";
 import { parseStop } from "../lib/stop";
 import { HIBERNATED_MESSAGE, type PairingResult } from "../lib/t3-pairing";
-import { bindingOf, PENDING, stopOwed, stopping } from "./binding";
+import { api } from "./api";
 import { recordJobCodexUsage } from "./codex-usage";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
@@ -46,9 +45,6 @@ export const REAP_EVERY_MS = 5 * 60_000;
 
 const log = (event: string, detail: Record<string, unknown>) => sandboxRuntime.log(event, detail);
 const message = (error: unknown) => (error instanceof Error ? error.message.split("\n")[0] : String(error));
-const mine = async () => eq(jobs.machine_id, (await thisMachine()).id);
-const notPending = or(isNull(jobs.t3_thread_id), sql`${jobs.t3_thread_id} not like ${`${PENDING}%`}`);
-const holdsSandbox = or(isNotNull(jobs.sandbox_id), isNotNull(jobs.sandbox_snapshot), isNotNull(jobs.codex_slot));
 
 /** When each running sandbox last got a GitHub token; unknown after a restart, which refreshes at once. */
 const tokenWrites = new Map<string, number>();
@@ -66,15 +62,11 @@ let waking = 0;
  * holds no room.
  */
 export async function sandboxesInFlight(machineId: string) {
-  const rows = await db
-    .select({ sandbox_id: jobs.sandbox_id })
-    .from(jobs)
-    .where(
-      and(
-        eq(jobs.machine_id, machineId),
-        or(isNotNull(jobs.sandbox_id), and(sql`${jobs.t3_thread_id} like ${`${PENDING}%`}`, or(eq(jobs.execution, "modal"), isNotNull(jobs.codex_slot)))),
-      ),
-    );
+  const [holding, launching] = await Promise.all([
+    api("jobs.find", { held: "mine", set: ["sandbox_id"] }, machineId),
+    api("jobs.find", { held: "mine", unset: ["sandbox_id"], is: ["pendingLaunch"] }, machineId),
+  ]);
+  const rows = [...holding, ...launching.filter((r) => r.execution === "modal" || r.codex_slot !== null)];
   const ids = rows.flatMap((r) => (r.sandbox_id ? [r.sandbox_id] : []));
   const running = ids.length > 0 ? new Set((await modal.api.list(config.factory.sandbox.appName, { label: config.factory.label })).map((s) => s.sandboxId)) : new Set<string>();
   return rows.filter((r) => !r.sandbox_id || running.has(r.sandbox_id)).length + waking;
@@ -95,64 +87,23 @@ async function each<T extends { key: string }>(rows: readonly T[], step: (row: T
   return errors.length > 0 ? { done, errors } : done;
 }
 
-export const uniqueViolation = (error: unknown): boolean =>
-  (error as { code?: string })?.code === "23505" || (error instanceof Error && error.cause !== undefined && uniqueViolation(error.cause));
-
-/** Slots a job or an onboarding run holds; see codex_slot_leases in db/schema.ts. */
-export async function leasedSlots() {
-  return new Set((await db.select({ slot: codexSlotLeases.slot }).from(codexSlotLeases)).map((r) => r.slot));
-}
-
-/** A lease's holder writes it with the lease; one this old that no holder records is an orphan. */
-export const ORPHAN_LEASE_MS = 10 * 60_000;
+/** Of these slots, the ones a job or an onboarding run holds; see codex_slot_leases in db/schema.ts. */
+export const leasedSlots = async (slots: readonly string[]) => new Set(await api("slots.leased", [...slots]));
 
 /**
  * Releases leases no job's codex_slot and no onboarding run's slot records, such as one a runner
  * that leased before recording its run left behind when it died in between.
  */
 export async function releaseOrphanLeases(now = Date.now()) {
-  const l = codexSlotLeases;
-  const released = await db
-    .delete(l)
-    .where(
-      and(
-        lt(l.leased_at, new Date(now - ORPHAN_LEASE_MS)),
-        or(
-          and(eq(l.holder_kind, "job"), sql`not exists (select 1 from ${jobs} where ${jobs.id} = ${l.holder_id} and ${jobs.codex_slot} = ${l.slot})`),
-          and(
-            eq(l.holder_kind, "onboarding"),
-            sql`not exists (select 1 from ${repoSettings} where ${repoSettings.repo} = ${l.holder_id} and ${repoSettings.onboarding_detail}->'run'->>'slot' = ${l.slot})`,
-          ),
-        ),
-      ),
-    )
-    .returning({ slot: l.slot, kind: l.holder_kind, holder: l.holder_id });
+  const released = await api("slots.releaseOrphans", { at: new Date(now) });
   for (const lease of released) log("sandbox:orphan-lease-released", lease);
   return released.map((lease) => lease.slot);
 }
 
-/**
- * Leases a free login slot to the job row `where` matches. Setting codex_slot takes the slot's row
- * in codex_slot_leases, so the lease is atomic against jobs and onboarding runs alike: a slot taken
- * in between fails the write and the next free one is tried. Undefined when every slot is held or
- * the row no longer matches.
- */
-export async function leaseSlot(where: SQL | undefined, slots: readonly string[]) {
-  const held = await leasedSlots();
-  for (const slot of slots.filter((s) => !held.has(s))) {
-    try {
-      const leased = await db
-        .update(jobs)
-        .set({ codex_slot: slot })
-        .where(and(where, isNull(jobs.codex_slot)))
-        .returning({ key: jobs.key });
-      return leased.length > 0 ? slot : undefined;
-    } catch (error) {
-      if (!uniqueViolation(error)) throw error;
-    }
-  }
-  return undefined;
-}
+type SlotHolder = Omit<InputOf<"jobs.leaseSlot">, "slots">;
+
+/** Leases a free login slot to the job, atomic against every other holder; undefined when every slot is held or the job no longer matches. */
+export const leaseSlot = async (job: SlotHolder, slots: readonly string[]) => (await api("jobs.leaseSlot", { ...job, slots: [...slots] })) ?? undefined;
 
 const isJsonObject = (text: string) => {
   try {
@@ -202,18 +153,19 @@ export async function retireSandbox(key: string, sandboxId: string, slot: string
 /** A slot whose login Codex refused: skipped from now on, and the job's audit log says so. */
 export async function loginFailed(key: string, slot: string) {
   markSlotUnusable(slot, "codex login status reported no login in a sandbox");
-  const [job] = await db.select({ id: jobs.id }).from(jobs).where(eq(jobs.key, key));
+  const [job] = await api("jobs.find", { keys: [key] });
   if (job) {
-    await db.insert(auditLog).values({
-      id: randomUUID(),
-      at: new Date(),
-      actor: `runner ${(await thisMachine()).name}`,
-      action: "sandbox_login_failed",
-      job_id: job.id,
-      target: slot,
-      head_sha: "",
-      result: "error",
-      detail: `Codex is not logged in with ${slot}; the slot is skipped until it logs in again.`,
+    await api("jobs.audit", {
+      id: job.id,
+      row: {
+        at: new Date(),
+        actor: `runner ${(await thisMachine()).name}`,
+        action: "sandbox_login_failed",
+        target: slot,
+        head_sha: "",
+        result: "error",
+        detail: `Codex is not logged in with ${slot}; the slot is skipped until it logs in again.`,
+      },
     });
   }
   log("sandbox:login-failed", { key, slot });
@@ -250,46 +202,32 @@ export async function teardownSandbox(row: SandboxRow) {
   if (row.sandbox_snapshot) await deleteSnapshot(row.sandbox_snapshot);
   const threadEnded = stopOwed(row) && bindingOf(row.t3_thread_id) === "bound";
   const ended = row.sandbox_id ? `Ended cloud sandbox ${row.sandbox_id}; it no longer runs.` : "The sandbox was already hibernated; its snapshot is deleted.";
-  await db
-    .update(jobs)
-    .set({
+  await api("jobs.patch", {
+    key: row.key,
+    expect: { sandbox_id: row.sandbox_id, sandbox_snapshot: row.sandbox_snapshot },
+    set: {
       sandbox_id: null,
       sandbox_snapshot: null,
       codex_slot: null,
       ...(threadEnded && { stop_sent_to: row.t3_thread_id }),
       ...(stop && { stop: { ...stop, how: "terminate" as const, step: ended } }),
-    })
-    .where(
-      and(
-        eq(jobs.key, row.key),
-        sql`${jobs.sandbox_id} is not distinct from ${row.sandbox_id}`,
-        sql`${jobs.sandbox_snapshot} is not distinct from ${row.sandbox_snapshot}`,
-      ),
-    );
+    },
+  });
   log("sandbox:torn-down", { key: row.key, sandbox: row.sandbox_id, snapshot: Boolean(row.sandbox_snapshot) });
 }
 
 /** Merged and failed jobs give back their sandbox, snapshot and slot. A pending launch is left to launch recovery. */
 export async function teardownFinished() {
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), inArray(jobs.stage, [...TERMINAL_STAGES]), holdsSandbox, notPending));
+  const rows = await api("jobs.find", { held: "mine", stages: TERMINAL_STAGES, is: ["holdsSandbox", "noPendingLaunch"] });
   return each(rows, async (row) => (await teardownSandbox(row), "torn down"));
 }
 
 /** A hibernate or wake that a crash cut short: the snapshot is kept and the sandbox ends. */
 export async function settleInterrupted() {
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), isNotNull(jobs.sandbox_id), isNotNull(jobs.sandbox_snapshot), notPending));
+  const rows = await api("jobs.find", { held: "mine", set: ["sandbox_id", "sandbox_snapshot"], is: ["noPendingLaunch"] });
   return each(rows, async (row) => {
     await retireSandbox(row.key, row.sandbox_id!, row.codex_slot);
-    await db
-      .update(jobs)
-      .set({ sandbox_id: null, codex_slot: null })
-      .where(and(eq(jobs.key, row.key), eq(jobs.sandbox_id, row.sandbox_id!)));
+    await api("jobs.patch", { key: row.key, expect: { sandbox_id: row.sandbox_id }, set: { sandbox_id: null, codex_slot: null } });
     return "settled";
   });
 }
@@ -302,10 +240,7 @@ export async function settleInterrupted() {
  */
 export async function hibernateIdle(now = Date.now()) {
   const graceMs = config.factory.sandbox.hibernateAfterMinutes * 60_000;
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), inArray(jobs.stage, [...HIBERNATE_STAGES]), isNotNull(jobs.sandbox_id), isNull(jobs.sandbox_snapshot), isNotNull(jobs.t3_thread_id), notPending));
+  const rows = await api("jobs.find", { held: "mine", stages: HIBERNATE_STAGES, set: ["sandbox_id", "t3_thread_id"], unset: ["sandbox_snapshot"], is: ["noPendingLaunch"] });
   const verifying = verifyingKeys();
   return each(rows, async (row) => {
     if (stopOwed(row) || verifying.has(row.key)) return undefined;
@@ -318,13 +253,13 @@ export async function hibernateIdle(now = Date.now()) {
     if (state === "gone") {
       await recordJobCodexUsage(row.key, host);
       await retireSandbox(row.key, sandboxId, row.codex_slot);
-      await db.update(jobs).set({ codex_slot: null }).where(and(eq(jobs.key, row.key), eq(jobs.sandbox_id, sandboxId)));
+      await api("jobs.patch", { key: row.key, expect: { sandbox_id: sandboxId }, set: { codex_slot: null } });
       return row.codex_slot ? "gone, slot freed" : undefined;
     }
     // Whatever stays undelivered is in the snapshot, and the wake flushes it. A report delivered
     // now may have moved the job on, and then it is not idle.
     if ((await flushSandboxOutbox(row.key, host))?.delivered) {
-      const [current] = await db.select({ stage: jobs.stage }).from(jobs).where(eq(jobs.key, row.key));
+      const [current] = await api("jobs.find", { keys: [row.key] });
       if (current?.stage !== row.stage) return undefined;
     }
     // Reconcile skips a hibernated job, so its usage so far is recorded while the sandbox runs.
@@ -338,18 +273,14 @@ export async function hibernateIdle(now = Date.now()) {
       if (!(error instanceof HostGoneError)) await startT3(host).catch(() => {});
       throw error;
     }
-    const [kept] = await db
-      .update(jobs)
-      .set({ sandbox_snapshot: imageId })
-      .where(and(eq(jobs.key, row.key), eq(jobs.sandbox_id, sandboxId), isNull(jobs.sandbox_snapshot)))
-      .returning({ key: jobs.key });
+    const kept = await api("jobs.patch", { key: row.key, expect: { sandbox_id: sandboxId, sandbox_snapshot: null }, set: { sandbox_snapshot: imageId } });
     if (!kept) {
       await deleteSnapshot(imageId);
       return undefined;
     }
     await terminateSandbox(sandboxId);
     tokenWrites.delete(sandboxId);
-    await db.update(jobs).set({ sandbox_id: null, codex_slot: null }).where(and(eq(jobs.key, row.key), eq(jobs.sandbox_id, sandboxId)));
+    await api("jobs.patch", { key: row.key, expect: { sandbox_id: sandboxId }, set: { sandbox_id: null, codex_slot: null } });
     log("sandbox:hibernated", { key: row.key, sandbox: sandboxId, stage: row.stage });
     return "hibernated";
   });
@@ -362,16 +293,16 @@ export async function hibernateIdle(now = Date.now()) {
  * snapshot Modal no longer has throws HostGoneError, so the thread counts as gone.
  */
 export async function wakeJob(job: HostedJob): Promise<JobHost> {
-  let [row] = await db.select().from(jobs).where(eq(jobs.key, job.key));
+  let [row] = await api("jobs.find", { keys: [job.key] });
   if (row?.sandbox_id && row.sandbox_snapshot) {
     await settleInterrupted();
-    [row] = await db.select().from(jobs).where(eq(jobs.key, job.key));
+    [row] = await api("jobs.find", { keys: [job.key] });
   }
   if (!row) throw new Error(`No claimed job ${job.key}`);
   if (!isHibernated(row)) return hosts.forJob(row);
   const snapshot = row.sandbox_snapshot!;
   const limits = config.factory.sandbox;
-  const asleep = and(eq(jobs.key, row.key), eq(jobs.sandbox_snapshot, snapshot), isNull(jobs.sandbox_id));
+  const asleep = { key: row.key, expect: { sandbox_snapshot: snapshot, sandbox_id: null } };
   // Counted before the check, so wakes that overlap each see the other.
   waking++;
   try {
@@ -383,14 +314,14 @@ export async function wakeJob(job: HostedJob): Promise<JobHost> {
   }
 }
 
-async function wakeInRoom(row: JobRow, snapshot: string, asleep: SQL | undefined): Promise<JobHost> {
+async function wakeInRoom(row: JobRow, snapshot: string, asleep: SlotHolder): Promise<JobHost> {
   const limits = config.factory.sandbox;
   const slot = needsCodexSlot(row.provider) ? await leaseSlot(asleep, usableSlots(limits)) : null;
   if (slot === undefined) throw new WakeDeferredError(`no free Codex login slot to wake ${row.key}`);
   let sandboxId: string | undefined;
   try {
     const claudeToken = sandboxRuntime.claudeToken();
-    const [repoRow] = await db.select().from(repoSettings).where(eq(repoSettings.repo, row.repo));
+    const repoRow = (await api("repos.read")).find((r) => r.repo === row.repo);
     const created = await createJobSandbox({
       namedSecrets: repoRow && (parseDetail(repoRow.onboarding_detail).secretsSet ?? []).length > 0 ? [modalSecretName(row.repo)] : [],
       key: row.key,
@@ -404,14 +335,14 @@ async function wakeInRoom(row: JobRow, snapshot: string, asleep: SQL | undefined
       throw isModalGone(error) ? new HostGoneError(`${row.key}'s snapshot ${snapshot} is gone: ${message(error)}`) : error;
     });
     sandboxId = created.sandboxId;
-    const [recorded] = await db.update(jobs).set({ sandbox_id: sandboxId }).where(asleep).returning({ key: jobs.key });
+    const recorded = await api("jobs.patch", { ...asleep, set: { sandbox_id: sandboxId } });
     if (!recorded) throw new Error(`${row.key} changed while it was being woken`);
     if (slot) await installCodexLogin(created.host, slot, sandboxRuntime.slotAuth(slot));
     await writeGithubToken(created.host, await sandboxRuntime.githubToken(row.repo as RepoName));
     noteTokenWritten(sandboxId);
     await startT3(created.host);
     await flushSandboxOutbox(row.key, created.host);
-    await db.update(jobs).set({ sandbox_snapshot: null }).where(and(eq(jobs.key, row.key), eq(jobs.sandbox_id, sandboxId)));
+    await api("jobs.patch", { key: row.key, expect: { sandbox_id: sandboxId }, set: { sandbox_snapshot: null } });
     wokenAt.set(row.key, Date.now());
     log("sandbox:woken", { key: row.key, sandbox: sandboxId, slot });
     await deleteSnapshot(snapshot).catch((error: unknown) => log("sandbox:snapshot-delete-failed", { key: row.key, snapshot, error: message(error) }));
@@ -419,10 +350,7 @@ async function wakeInRoom(row: JobRow, snapshot: string, asleep: SQL | undefined
   } catch (error) {
     if (error instanceof CodexLoginError) await loginFailed(row.key, error.slot);
     if (sandboxId) await retireSandbox(row.key, sandboxId, slot);
-    await db
-      .update(jobs)
-      .set({ sandbox_id: null, codex_slot: null })
-      .where(and(eq(jobs.key, row.key), eq(jobs.sandbox_snapshot, snapshot)));
+    await api("jobs.patch", { key: row.key, expect: { sandbox_snapshot: snapshot }, set: { sandbox_id: null, codex_slot: null } });
     throw error;
   }
 }
@@ -431,7 +359,7 @@ hosts.wake = wakeJob;
 
 /** Installation tokens last an hour: each running sandbox gets a fresh one every 40 minutes. */
 export async function refreshTokens(now = Date.now()) {
-  const rows = await db.select().from(jobs).where(and(await mine(), isNotNull(jobs.sandbox_id)));
+  const rows = await api("jobs.find", { held: "mine", set: ["sandbox_id"] });
   const live = new Set(rows.map((r) => r.sandbox_id!));
   for (const sandboxId of tokenWrites.keys()) if (!live.has(sandboxId)) tokenWrites.delete(sandboxId);
   return each(rows, async (row) => {
@@ -456,7 +384,7 @@ const SANDBOX_GONE = "This job's sandbox is gone, so there is no T3 to open.";
  * A hibernated job is not woken for it. The link is returned for the intent's result only.
  */
 export async function openT3(jobId: JobId): Promise<PairingResult> {
-  const [job] = await db.select().from(jobs).where(eq(jobs.id, jobId));
+  const [job] = await api("jobs.find", { ids: [jobId] });
   if (!job) return { refused: `No job ${jobId}.` };
   if (isHibernated(job)) return { refused: HIBERNATED_MESSAGE };
   if (!job.sandbox_id) return { refused: "This job does not run in a cloud sandbox." };
@@ -493,9 +421,7 @@ export async function reap() {
   const listed = await modal.api.list(config.factory.sandbox.appName, { label: config.factory.label });
   const running = new Set(listed.map((s) => s.sandboxId));
   const ours = listed.filter((s) => !s.tags.machine || s.tags.machine === machine.id).map((s) => s.sandboxId);
-  const owned = new Set(
-    ours.length > 0 ? (await db.select({ sandbox_id: jobs.sandbox_id }).from(jobs).where(inArray(jobs.sandbox_id, ours))).map((r) => r.sandbox_id) : [],
-  );
+  const owned = new Set(ours.length > 0 ? await api("sandboxes.owned", ours) : []);
   const orphans = ours.filter((id) => !owned.has(id));
   const terminated: string[] = [];
   for (const id of orphans.filter((id) => suspects.sandboxes.has(id))) {
@@ -504,18 +430,16 @@ export async function reap() {
   }
   suspects.sandboxes = new Set(orphans.filter((id) => !terminated.includes(id)));
 
-  const holders = await db
-    .select({ key: jobs.key, sandbox_id: jobs.sandbox_id, codex_slot: jobs.codex_slot })
-    .from(jobs)
-    .where(and(eq(jobs.machine_id, machine.id), isNotNull(jobs.codex_slot), notPending));
+  const holders = await api("jobs.find", { held: "mine", set: ["codex_slot"], is: ["noPendingLaunch"] });
   const idle = holders.filter((h) => !h.sandbox_id || !running.has(h.sandbox_id));
   const freed: string[] = [];
   for (const holder of idle.filter((h) => suspects.slots.has(`${h.key}:${h.codex_slot}`))) {
-    const [cleared] = await db
-      .update(jobs)
-      .set({ codex_slot: null })
-      .where(and(eq(jobs.key, holder.key), eq(jobs.codex_slot, holder.codex_slot!), sql`${jobs.sandbox_id} is not distinct from ${holder.sandbox_id}`, notPending))
-      .returning({ key: jobs.key });
+    const cleared = await api("jobs.patch", {
+      key: holder.key,
+      expect: { codex_slot: holder.codex_slot, sandbox_id: holder.sandbox_id },
+      is: ["noPendingLaunch"],
+      set: { codex_slot: null },
+    });
     if (cleared) freed.push(`${holder.key}:${holder.codex_slot}`);
   }
   suspects.slots = new Set(idle.map((h) => `${h.key}:${h.codex_slot}`).filter((id) => !freed.includes(id)));
@@ -525,8 +449,8 @@ export async function reap() {
 
 /** Whether this machine has anything on Modal to look after, so a runner that never used it never calls Modal. */
 async function usesModal() {
-  const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(and(await mine(), holdsSandbox));
-  return count > 0 || resolveExecution(await readSettings(db)) === "modal";
+  const holding = await api("jobs.find", { held: "mine", is: ["holdsSandbox"] });
+  return holding.length > 0 || resolveExecution(await api("settings.read")) === "modal";
 }
 
 let lastReap = 0;

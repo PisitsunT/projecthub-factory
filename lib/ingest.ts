@@ -7,6 +7,7 @@ import { summarize } from "./evidence";
 import { normalizeAssessment } from "./assessment";
 import { attemptBranchSql } from "./branch-sql";
 import { parseBranch } from "./factory";
+import { foreignReport } from "./runner-api/reports";
 import { branchSpend } from "./spend";
 import { decideStage, type StageVerdict } from "./stages";
 
@@ -451,24 +452,35 @@ export type IngestResult = {
   inserted: number;
   /** USD spent so far per factory branch (one attempt at a job) touched by the batch; reporters from before the budget cap was removed still cache it. */
   spend: Record<string, number>;
-  /** Stage events the transition table refused; stored, but neither the job nor the run moved. */
+  /** Stage events the transition table refused, which are stored but moved neither the job nor the run, and events about another machine's job, which are not stored. */
   refused: StageRefusal[];
 };
 
 /**
  * Appends events and applies projections in one transaction. Events that were
- * already stored are skipped, so a retried batch changes nothing.
+ * already stored are skipped, so a retried batch changes nothing. With `machine`, those about a job
+ * that machine may not change are refused and not stored; the rest of the batch goes on.
  */
 export async function ingest(
   db: Db,
-  batch: FactoryEvent[],
+  sent: FactoryEvent[],
+  machine: string | null = null,
 ): Promise<IngestResult> {
   return db.transaction(async (tx) => {
     // Projections read-then-write agent rows, so one session is handled by one batch at a time.
-    const sessionIds = [...new Set(batch.map((e) => e.sessionId))].sort();
-    for (const id of sessionIds) {
+    for (const id of [...new Set(sent.map((e) => e.sessionId))].sort()) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${id}))`);
     }
+
+    const refused: StageRefusal[] = [];
+    const batch: FactoryEvent[] = [];
+    for (const event of sent) {
+      const reason = machine === null ? undefined : await foreignReport(tx, machine, event);
+      if (reason) refused.push({ eventId: event.eventId, reason });
+      else batch.push(event);
+    }
+    if (batch.length === 0) return { received: sent.length, inserted: 0, spend: {}, refused };
+    const sessionIds = [...new Set(batch.map((e) => e.sessionId))];
 
     const stored = await tx
       .insert(events)
@@ -486,7 +498,6 @@ export async function ingest(
       .returning({ event_id: events.event_id });
 
     const fresh = new Set(stored.map((row) => row.event_id));
-    const refused: StageRefusal[] = [];
     for (const event of batch) {
       if (!fresh.delete(event.eventId)) continue;
       const refusal = await project(tx, event);
@@ -497,6 +508,6 @@ export async function ingest(
       .from(runs)
       .where(and(inArray(runs.session_id, sessionIds), isNotNull(runs.job_key), isNotNull(runs.branch)));
     const spend = await branchSpend(tx, branches.map((b) => b.branch!));
-    return { received: batch.length, inserted: stored.length, spend, refused };
+    return { received: sent.length,inserted: stored.length, spend, refused };
   });
 }

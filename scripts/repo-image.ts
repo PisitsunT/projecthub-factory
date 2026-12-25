@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 // removes the image afterwards. Uses this Mac's Modal login, base image and GitHub App.
 
 process.chdir(join(import.meta.dirname, ".."));
-process.loadEnvFile(".env.local");
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

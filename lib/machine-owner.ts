@@ -1,7 +1,7 @@
-import { and, eq, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema";
-import { jobs, machines, members, projectMembers, projects, tasks } from "../db/schema";
+import { jobs, machineKeys, machines, members,projectMembers, projects, tasks } from "../db/schema";
 import { can, canIn, isAllowlisted, type SessionUser } from "./auth/owner";
 import { REFUSED } from "./auth/roles";
 
@@ -225,4 +225,6 @@ export async function settleMachines(tx: Tx, person: string) {
   const theirs = await tx.update(machines).set(works ? { any_project: false } : { person: null, any_project: true }).where(eq(machines.person, person)).returning({ id: machines.id });
   if (works) return unpinStrays(tx);
   for (const { id } of theirs) await unpin(tx, id, null);
+  // A machine whose person left the factory signs in no more; whoever takes it over issues a new key.
+  if (theirs.length > 0) await tx.delete(machineKeys).where(inArray(machineKeys.machine_id, theirs.map((m) => m.id)));
 }

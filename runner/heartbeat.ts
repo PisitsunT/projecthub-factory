@@ -1,17 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
-import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
+import { cpus, freemem, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
-import { db } from "../db/client";
-import { machines } from "../db/schema";
 import { loadConfig } from "../lib/config";
 import { UNKNOWN, type Heartbeat, type Inventory } from "../lib/machine";
+import { identify, type Machine } from "../lib/machine-id";
 import { isLinux, isWindows } from "../lib/platform";
 import { sandboxReadiness } from "../lib/sandbox";
 import { connectStatus, readHarnesses, readProjects, readT3Runtime } from "../lib/t3-state";
+import { api } from "./api";
 import { baseImageBuild } from "./base-image";
 import { message, withTimeout } from "./queue";
 
@@ -19,40 +18,6 @@ const run = promisify(execFile);
 const RUNNER_DIR = join(import.meta.dirname, "..");
 const text = async (cmd: string, args: string[], cwd?: string) =>
   (await run(cmd, args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 })).stdout;
-
-export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "registry" | "machine-id" | "hostname" };
-
-/**
- * A Linux machine's id from the text of /etc/machine-id. systemd asks that the file's own value stay
- * on the machine, so this is a hash of it, written like the other systems' ids.
- */
-export function linuxMachineId(text: string) {
-  const id = text.trim();
-  if (!/^[0-9a-f]{32}$/.test(id)) return undefined;
-  return createHash("sha256").update(`projecthub-factory:${id}`).digest("hex").slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
-}
-
-/** Falls back to the host name when the system's id can't be read, so the runner starts instead of crash-looping. */
-export async function identify(override?: string, machineIdPath = "/etc/machine-id"): Promise<Machine> {
-  const name = (await text("scutil", ["--get", "ComputerName"]).then((out) => out.trim(), () => "")) || hostname();
-  if (override) return { id: override, name, idFrom: "config" };
-  if (isLinux) {
-    const id = linuxMachineId(await readFile(machineIdPath, "utf8").catch(() => ""));
-    return id ? { id, name, idFrom: "machine-id" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
-  }
-  const uuid = await text("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).then(
-    (out) => /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1],
-    () => undefined,
-  );
-  if (uuid) return { id: uuid, name, idFrom: "ioreg" };
-  const guid = isWindows
-    ? await text("reg", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"]).then(
-        (out) => /MachineGuid\s+REG_SZ\s+([\w-]+)/.exec(out)?.[1],
-        () => undefined,
-      )
-    : undefined;
-  return guid ? { id: guid, name, idFrom: "registry" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
-}
 
 let machine: Promise<Machine> | undefined;
 export const thisMachine = () => (machine ??= identify(loadConfig().factory.machineId));
@@ -184,21 +149,9 @@ export async function collectInventory(collectors: InventoryCollectors): Promise
   return { runnerSha, t3, connect, projects, repos, harnesses, sandbox, slack };
 }
 
-export async function writeHeartbeat(machine: Machine, heartbeat: Heartbeat, now: Date) {
-  await db
-    .insert(machines)
-    .values({ id: machine.id, name: machine.name, last_seen_at: now, heartbeat })
-    .onConflictDoUpdate({ target: machines.id, set: { name: machine.name, last_seen_at: now, heartbeat } });
-}
+export const writeHeartbeat = async (machine: Machine, heartbeat: Heartbeat, now: Date) => void (await api("machine.heartbeat", { name: machine.name, heartbeat, at: now }, machine.id));
 
-export async function writeInventory(machineId: string, inventory: Inventory, now: Date) {
-  const updated = await db
-    .update(machines)
-    .set({ inventory, inventory_at: now })
-    .where(eq(machines.id, machineId))
-    .returning({ id: machines.id });
-  return updated.length > 0;
-}
+export const writeInventory = (machineId: string, inventory: Inventory, now: Date) => api("machine.inventory", { inventory, at: now }, machineId);
 
 const hashOf = (inventory: Inventory) => createHash("sha256").update(JSON.stringify(inventory)).digest("hex");
 

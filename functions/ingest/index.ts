@@ -7,6 +7,8 @@ import * as schema from "../../db/schema";
 import { ingestBodySchema } from "../../lib/events";
 import { ingest } from "../../lib/ingest";
 import { applyIssueChange, issueChange, type IssueChange } from "../../lib/issue-intake";
+import { bearer } from "../../lib/machine-key";
+import { machineOfReport } from "../../lib/machine-keys";
 import { isJobSource, sourceFor } from "../../lib/sources";
 import type { JobSource } from "../../lib/sources/types";
 import { githubIntent, githubPushIntent, pushedRepo, verifyGithub, type IntentDraft } from "../../lib/webhooks";
@@ -15,10 +17,18 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
 attachDatabasePool(pool);
 const db = drizzle(pool, { schema });
 
-function authorized(request: Request) {
-  const expected = Buffer.from(`Bearer ${process.env.FACTORY_INGEST_SECRET}`);
-  const given = Buffer.from(request.headers.get("authorization") ?? "");
-  return given.length === expected.length && timingSafeEqual(given, expected);
+/**
+ * Who reports: a machine by its report token, or anyone with the shared FACTORY_INGEST_SECRET, which
+ * machines without a key still use until the owner unsets it. Null is nobody.
+ */
+async function reporter(request: Request): Promise<{ machine: string | null } | null> {
+  const given = bearer(request.headers);
+  const machine = await machineOfReport(db, given);
+  if (machine) return { machine };
+  const shared = process.env.FACTORY_INGEST_SECRET;
+  if (!shared) return null;
+  const [a, b] = [Buffer.from(given), Buffer.from(shared)];
+  return a.length === b.length && timingSafeEqual(a, b) ? { machine: null } : null;
 }
 
 /**
@@ -89,13 +99,14 @@ async function namedBase(repo: string | null) {
 }
 
 async function ingestEvents(request: Request) {
-  if (!authorized(request)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const from = await reporter(request);
+  if (!from) return Response.json({ error: "unauthorized" }, { status: 401 });
   const json = await request.json().catch(() => undefined);
   const parsed = ingestBodySchema.safeParse(json);
   if (!parsed.success) {
     return Response.json({ error: "invalid body", issues: parsed.error.issues }, { status: 400 });
   }
-  return Response.json(await ingest(db, parsed.data));
+  return Response.json(await ingest(db, parsed.data, from.machine));
 }
 
 const ROUTES: Record<string, (request: Request) => Promise<Response>> = {

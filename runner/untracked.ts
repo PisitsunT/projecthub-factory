@@ -1,6 +1,4 @@
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
-import { db } from "../db/client";
-import { jobs } from "../db/schema";
+import { bindingOf } from "../lib/binding";
 import type { Stage } from "../lib/events";
 import { attemptBranch } from "../lib/factory";
 import type { RepoName } from "../lib/github/app";
@@ -9,8 +7,7 @@ import { hosts, isHibernated } from "../lib/host";
 import { parseJobs } from "../lib/sources";
 import type { Job } from "../lib/sources/types";
 import { causeOf, runnerEventId } from "../lib/stages";
-import { bindingOf } from "./binding";
-import { thisMachine } from "./heartbeat";
+import { api } from "./api";
 import { config, harnessDrivers, IN_FLIGHT, jobTracked, postEvent, postMerged, threads, watchdogFail } from "./ops";
 
 // A harness that runs no factory hooks (Codex, Cursor, ...) reports no usage, and stages only
@@ -98,13 +95,7 @@ async function inferJob(job: Job, now: number): Promise<string | undefined> {
  * never woken for it. Each job on its own, so one GitHub or T3 failure does not hold back the rest.
  */
 export async function inferUntracked({ now = Date.now(), only }: { now?: number; only?: string[] } = {}) {
-  const machine = await thisMachine();
-  const rows = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(and(eq(jobs.machine_id, machine.id), inArray(jobs.stage, IN_FLIGHT), isNotNull(jobs.t3_thread_id), only ? inArray(jobs.key, only) : undefined)),
-  );
+  const rows = parseJobs(await api("jobs.find", { held: "mine", stages: IN_FLIGHT, set: ["t3_thread_id"], keys: only }));
   const drivers = harnessDrivers();
   const done: string[] = [];
   const errors: { key: string; error: string }[] = [];

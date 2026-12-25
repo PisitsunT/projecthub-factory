@@ -150,5 +150,3 @@ export async function reconcileIssues(db: Db, repo: string, issues: readonly Lab
   return { imported, withdrawn: stale.length };
 }
 
-/** The enabled repos whose issues are read. */
-export const intakeRepos = async (db: Db) => (await db.select({ repo: repoSettings.repo }).from(repoSettings).where(eq(repoSettings.enabled, true))).map((r) => r.repo);

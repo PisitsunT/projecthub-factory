@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 // Creates the Harness, Runs on and Repository label groups in the configured Linear team
@@ -7,7 +8,7 @@ import { join } from "node:path";
 //   bun scripts/sync-linear-labels.ts
 
 process.chdir(join(import.meta.dirname, ".."));
-process.loadEnvFile(".env.local");
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
 
 const { syncOverrideLabels } = await import("../runner/overrides");
 
