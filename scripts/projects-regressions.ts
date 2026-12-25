@@ -178,8 +178,10 @@ try {
   assert.deepEqual([await may(M.own, OWNER, A), await may(M.own, OTHER, A), await may(M.own, MEMBER, A), await may(M.own, null, A), await may(M.own, OTHER, B), await may(M.own, null, B)], [true, true, false, true, false, false], "it runs that project's jobs of everyone without a machine there");
   assert.deepEqual([await machineFor(db, OWNER, A), await machineFor(db, OTHER, B)], [M.own, null]);
   assert.deepEqual([await lacksMachine(db, OTHER, A), await lacksMachine(db, OTHER, B)], [false, true]);
-  assert.equal(await checkPick(db, M.own, OTHER, A), M.own);
-  await assert.rejects(checkPick(db, M.own, OTHER, B), /shared with another project/);
+  assert.equal(await checkPick(db, M.own, OTHER, OTHER, A), M.own);
+  assert.equal(await checkPick(db, M.own, OTHER, MEMBER, A), M.own, "whoever has the task");
+  await assert.rejects(checkPick(db, M.own, OTHER, null, A), /an assignee before/);
+  await assert.rejects(checkPick(db, M.own, OTHER, OTHER, B), /shared with another project/);
   assert.deepEqual([await checkMachine(db, M.own, A), await checkMachine(db, M.own, B)], [M.own, null], "a task moved to another project leaves it");
   for (const user of [owner, member, admin]) assert.equal((await claimMachine(as(user), M.own)).ok, false, "nobody takes it");
   assert.equal((await releaseMachine(as(owner), M.own)).ok, false);

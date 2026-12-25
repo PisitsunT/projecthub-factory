@@ -223,7 +223,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
           .onConflictDoNothing()
           .returning();
         // The insert says which project the task is in; a machine that can't run it takes the insert back.
-        if (added) await (by ? checkPick(tx, draft.machineId, by.trim().toLowerCase(), added.project) : checkMachine(tx, draft.machineId, added.project));
+        if (added) await (by ? checkPick(tx, draft.machineId, by.trim().toLowerCase(), assignee, added.project) : checkMachine(tx, draft.machineId, added.project));
         if (added?.status === "ready") await tx.insert(intents).values(await claimIntent(tx, added));
         const task = added ?? (await tx.select().from(tasks).where(eq(tasks.id, draft.requestId)))[0]!;
         const key = taskKey(task.number);

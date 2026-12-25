@@ -13,7 +13,7 @@ import type { RepoSettingsRow } from "@/db/schema";
 import { EXECUTIONS, executionSchema } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { machineChoices, type PickableMachine } from "@/lib/machine-choices";
-import { inProject, type Person } from "@/lib/people";
+import { assigneeChoices, type Person } from "@/lib/people";
 import { displayName } from "@/lib/repo-name";
 import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
@@ -31,8 +31,8 @@ export type TaskChoices = {
   harnesses: readonly Harness[];
   repos: readonly (Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default" | "project_id"> & { hidden?: boolean })[];
   machines: readonly PickableMachine[];
-  /** Whom the viewer can give a task to; with only one in the task's project the form doesn't ask. */
-  people: readonly Person[];
+  /** Whom the viewer can give a task to; null when they may not change who has it. */
+  people: readonly Person[] | null;
 };
 
 type TaskForm = UseFormReturn<NewJob>;
@@ -106,6 +106,7 @@ function Choice({
   onChange,
   placeholder,
   description,
+  disabled,
 }: {
   id: string;
   label: string;
@@ -114,11 +115,12 @@ function Choice({
   onChange: (value: string | undefined) => void;
   placeholder?: string;
   description?: ReactNode;
+  disabled?: boolean;
 }) {
   return (
     <Field>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Select items={items} value={value} onValueChange={(v) => onChange(v === null || v === UNSET ? undefined : v)}>
+      <Select items={items} value={value} disabled={disabled} onValueChange={(v) => onChange(v === null || v === UNSET ? undefined : v)}>
         <SelectTrigger id={id} className="w-full">
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
@@ -139,7 +141,7 @@ function Choice({
 const kindItems: readonly Item[] = TASK_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }));
 const runsOnItems: readonly Item[] = [{ value: UNSET, label: "Settings default" }, ...EXECUTIONS.map((e) => ({ value: e, label: RUNS_ON_LABELS[e] }))];
 
-/** The fields New job and Edit share. `unassigned` names what leaving the assignee out means. */
+/** The fields New job and Edit share. `unassigned` is who has the task when the assignee is left out. */
 export function TaskFields({
   form,
   images: { images, add, remove },
@@ -149,7 +151,7 @@ export function TaskFields({
   form: TaskForm;
   images: ReturnType<typeof useTaskImages>;
   choices: TaskChoices;
-  unassigned: string;
+  unassigned: "me" | "nobody";
 }) {
   const [dragging, setDragging] = useState(false);
   const kind = useWatch({ control: form.control, name: "kind" });
@@ -164,14 +166,23 @@ export function TaskFields({
   const now = useNow(CLOCK_TICK_MS);
   const assignee = useWatch({ control: form.control, name: "assignee" });
   const pinned = useWatch({ control: form.control, name: "machineId" });
+  // The machines follow from who has the task, so there is none to pick while nobody has.
+  const unheld = !assignee && unassigned === "nobody";
   const { any, options } = machineChoices(machines, me, assignee ?? null, project);
-  const machineItems: Item[] = [{ value: UNSET, label: any }, ...options.map((o) => ({ value: o.id, label: o.name, detail: machineNote(o, now) }))];
+  const machineItems: Item[] = unheld
+    ? [{ value: UNSET, label: "Pick an assignee first" }]
+    : [{ value: UNSET, label: any }, ...options.map((o) => ({ value: o.id, label: o.name, detail: machineNote(o, now) }))];
   // One the task already names stays in the list, or saving would show another.
-  if (pinned && !options.some((o) => o.id === pinned)) machineItems.push({ value: pinned, label: machines.find((m) => m.id === pinned)?.name ?? HIDDEN_MACHINE });
-  const theirs = inProject(people, project);
-  const peopleItems = [{ value: UNSET, label: unassigned }, ...theirs.map((email) => ({ value: email, label: email }))];
-  // Someone picked before the repository changed, or who left the project; hiding them would save them unseen.
-  if (people.length > 0 && assignee && !theirs.includes(assignee)) peopleItems.push({ value: assignee, label: `${assignee} (not in this project)` });
+  if (pinned && !unheld && !options.some((o) => o.id === pinned)) machineItems.push({ value: pinned, label: machines.find((m) => m.id === pinned)?.name ?? HIDDEN_MACHINE });
+  const { items: assignees, hint } = assigneeChoices(people, project, me, assignee ?? null, unassigned);
+  const peopleItems = assignees.map(({ email, label }) => ({ value: email ?? UNSET, label }));
+  /** Another assignee has other machines, so the one picked stays only when they can use it too. */
+  const assign = (next: string | undefined) => {
+    if (next === assignee) return;
+    form.setValue("assignee", next, { shouldDirty: true });
+    const theirs = next || unassigned === "me" ? machineChoices(machines, me, next ?? null, project).options : [];
+    if (!theirs.some((o) => o.id === pinned)) form.setValue("machineId", undefined, { shouldDirty: true });
+  };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = imagesIn(event.clipboardData.files);
@@ -280,13 +291,13 @@ export function TaskFields({
             <Choice id="new-job-runs-on" label="Runs on" items={runsOnItems} value={field.value ?? UNSET} onChange={(v) => field.onChange(v && executionSchema.parse(v))} />
           )}
         />
-        {peopleItems.length > 2 && (
-          <Controller
-            name="assignee"
-            control={form.control}
-            render={({ field }) => <Choice id="new-job-assignee" label="Assignee" items={peopleItems} value={field.value ?? UNSET} onChange={field.onChange} />}
-          />
-        )}
+        <Controller
+          name="assignee"
+          control={form.control}
+          render={({ field }) => (
+            <Choice id="new-job-assignee" label="Assignee" items={peopleItems} value={field.value ?? UNSET} onChange={assign} description={hint} disabled={people === null} />
+          )}
+        />
         <Controller
           name="machineId"
           control={form.control}
@@ -295,9 +306,18 @@ export function TaskFields({
               id="new-job-machine"
               label="Machine"
               items={machineItems}
-              value={field.value ?? UNSET}
+              value={unheld ? UNSET : (field.value ?? UNSET)}
               onChange={field.onChange}
-              description={field.value ? "Waits for this machine, also while it is off." : undefined}
+              disabled={unheld}
+              description={
+                unheld
+                  ? undefined
+                  : field.value
+                    ? "Waits for this machine, also while it is off."
+                    : assignee && assignee !== me
+                      ? "They pick one of their own with Edit or Start."
+                      : undefined
+              }
             />
           )}
         />
