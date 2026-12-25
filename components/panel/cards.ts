@@ -25,6 +25,8 @@ export type BoardCard = {
   /** The project the repo is in, which says what the viewer may do with the card. */
   project: string | null;
   stage: Stage;
+  /** When the card entered its stage. */
+  stageAt: Date;
   summary: string | null;
   question: string | null;
   prUrl: string | null;
@@ -157,6 +159,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
       repo: job.repo,
       project: job.project,
       stage: job.stage,
+      stageAt: job.stage_at ?? job.updated_at,
       summary: job.stage_summary,
       question: job.question,
       prUrl: job.pr_url,
@@ -194,6 +197,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
         repo: latest.repo,
         project: latest.project,
         stage: latest.stage,
+        stageAt: latest.stage_at ?? latest.last_event_at,
         summary: latest.stage_summary,
         question: latest.question,
         prUrl: sorted.find((r) => r.pr_url)?.pr_url ?? null,

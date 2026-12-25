@@ -3,11 +3,13 @@
 import { ArchiveIcon, InboxIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { startTransition, Suspense, use, useMemo, useOptimistic, useSyncExternalStore, type ComponentProps } from "react";
+import { startTransition, Suspense, use, useMemo, useOptimistic, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RepoSettingsRow, RunRow, TaskRow } from "@/db/schema";
+import type { Stage } from "@/lib/events";
 import { useCan } from "./access";
 import { Board } from "./board";
+import { BOARD_EMPTY_COOKIE } from "./board-columns";
 import { panelCards } from "./cards";
 import { splitArchived } from "@/lib/archive";
 import { sandboxState } from "@/lib/execution";
@@ -149,9 +151,29 @@ function useJobView(current: JobView) {
   return [jobView, switchTo] as const;
 }
 
+/**
+ * What the board was asked to show. Held by the page, since the board unmounts in the list, in full
+ * view and below lg.
+ * Adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
+ */
+function useBoardChoices(current: boolean) {
+  const [showEmpty, setShowEmpty] = useState(current);
+  const [expanded, setExpanded] = useState<ReadonlySet<Stage>>(() => new Set());
+  return {
+    showEmpty,
+    onToggleEmpty: () => {
+      document.cookie = `${BOARD_EMPTY_COOKIE}=${showEmpty ? "hidden" : "shown"}; path=/; max-age=${60 * 60 * 24 * 365}`;
+      setShowEmpty(!showEmpty);
+    },
+    expanded,
+    onExpand: (stage: Stage) => setExpanded((prev) => new Set(prev).add(stage)),
+  };
+}
+
 export function LivePanel({
   view,
   jobView: currentJobView,
+  showEmptyStages,
   repo: currentRepo,
   archived,
   registry,
@@ -167,6 +189,8 @@ export function LivePanel({
   view: PanelView;
   /** The jobs page's layout, from ?view or the remembered one. */
   jobView: JobView;
+  /** Whether the board was last left showing its empty stages. */
+  showEmptyStages: boolean;
   /** The repo the jobs page and the inbox show, from ?repo or the remembered one; null shows all. */
   repo: string | null;
   /** The jobs page shows the archive, from ?archived=1. */
@@ -224,6 +248,7 @@ export function LivePanel({
   // Here rather than in RunDetail, so Esc leaves full view while the run is still loading too.
   useEscapeToSidePanel(selectedRun && detail ? fullView : { ...fullView, full: false });
   const [jobView, switchJobView] = useJobView(currentJobView);
+  const boardChoices = useBoardChoices(showEmptyStages);
 
   // The filter applies to the loaded feeds; the inbox count stays global.
   const options = useMemo(() => repoOptions(registry, showArchive ? archivedJobs : liveJobs), [registry, showArchive, archivedJobs, liveJobs]);
@@ -258,7 +283,7 @@ export function LivePanel({
         return showArchive ? (
           <JobList cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} archived />
         ) : jobView === "board" ? (
-          <Board cards={shownCards} tasks={shownTasks} assignees={assignees} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
+          <Board cards={shownCards} tasks={shownTasks} assignees={assignees} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} {...boardChoices} />
         ) : (
           <JobList cards={shownCards} tasks={shownTasks} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
         );
