@@ -1,0 +1,36 @@
+// Adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
+import { STAGES, type Stage } from "@/lib/events";
+import type { BoardCard } from "./cards";
+
+/** Whether the owner last chose to see the empty stages, so a reload keeps the choice. */
+export const BOARD_EMPTY_COOKIE = "board_empty";
+
+export const parseShowEmpty = (raw: unknown) => raw === "shown";
+
+/** Merged and Failed only grow, so they show their newest cards until "Show all". */
+export const TERMINAL_LIMIT = 10;
+const TERMINAL: ReadonlySet<Stage> = new Set(["merged", "failed"]);
+
+type Placed = Pick<BoardCard, "stage" | "stageAt">;
+
+/**
+ * The board's stage columns in order, and the stages with no card, which the toggle reveals.
+ * Failed has a column only while it holds a card, so it is never one of the empty ones.
+ */
+export function boardColumns<C extends Placed>(cards: readonly C[], showEmpty: boolean) {
+  const all = STAGES.map((stage) => {
+    const items = cards.filter((c) => c.stage === stage);
+    if (TERMINAL.has(stage)) items.sort((a, b) => b.stageAt.getTime() - a.stageAt.getTime());
+    return { stage, cards: items };
+  }).filter((column) => column.stage !== "failed" || column.cards.length > 0);
+  return {
+    columns: showEmpty ? all : all.filter((column) => column.cards.length > 0),
+    empty: all.filter((column) => column.cards.length === 0).map((column) => column.stage),
+  };
+}
+
+export function shownCards<C>(column: { stage: Stage; cards: readonly C[] }, expanded: ReadonlySet<Stage>) {
+  const capped = TERMINAL.has(column.stage) && !expanded.has(column.stage);
+  const cards = capped ? column.cards.slice(0, TERMINAL_LIMIT) : column.cards;
+  return { cards, hidden: column.cards.length - cards.length };
+}

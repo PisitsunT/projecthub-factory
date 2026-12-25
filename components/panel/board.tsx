@@ -1,7 +1,10 @@
+// Empty and terminal stage handling adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
+import { Button } from "@/components/ui/button";
 import type { AgentRow, MachineRow, RunRow, TaskRow } from "@/db/schema";
 import { cn } from "@/lib/utils";
-import { STAGES } from "@/lib/events";
+import type { Stage } from "@/lib/events";
 import { t3ThreadLink } from "@/lib/machine";
+import { boardColumns, shownCards } from "./board-columns";
 import { HIDDEN_MACHINE, t3EnvironmentId, type BoardCard } from "./cards";
 import { StageCard } from "./run-card";
 import { STAGE_META } from "./stages";
@@ -21,6 +24,10 @@ export function Board({
   selected,
   machines,
   repoLabels,
+  showEmpty,
+  onToggleEmpty,
+  expanded,
+  onExpand,
 }: {
   cards: readonly BoardCard[];
   /** The Board's tasks no runner is working on, for the first column. */
@@ -32,16 +39,20 @@ export function Board({
   machines: ReadonlyMap<string, MachineRow>;
   /** Each repo's short name, while more than one repo has jobs; undefined shows no repo. */
   repoLabels?: ReadonlyMap<string, string>;
+  /** Whether stages with no card get a column too. */
+  showEmpty: boolean;
+  onToggleEmpty: () => void;
+  /** The Merged and Failed columns asked to show every card. */
+  expanded: ReadonlySet<Stage>;
+  onExpand: (stage: Stage) => void;
 }) {
   const agentsOf = (runs: readonly RunRow[]) =>
     runs.flatMap((r) => agentsBySession.get(r.session_id) ?? []);
-  const columns = STAGES.filter(
-    (stage) => stage !== "failed" || cards.some((c) => c.stage === "failed"),
-  );
+  const { columns, empty } = boardColumns(cards, showEmpty);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 divide-x overflow-x-auto overflow-y-hidden">
-      <section aria-label="Backlog" className="flex h-full w-80 shrink-0 flex-col">
+      <section aria-label="Backlog" className="flex h-full min-w-64 flex-1 basis-0 flex-col">
         <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
           <span className="size-2 rounded-full bg-faint" />
           Backlog
@@ -54,14 +65,15 @@ export function Board({
           ))}
         </div>
       </section>
-      {columns.map((stage) => {
-        const items = cards.filter((c) => c.stage === stage);
+      {columns.map((column) => {
+        const { stage, cards: items } = column;
+        const shown = shownCards(column, expanded);
         return (
           <section
             key={stage}
             data-stage={stage}
             aria-label={STAGE_META[stage].label}
-            className="flex h-full w-80 shrink-0 flex-col last:border-e"
+            className="flex h-full min-w-64 flex-1 basis-0 flex-col"
           >
             <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
               <span className={cn("size-2 rounded-full", STAGE_META[stage].dot)} />
@@ -70,7 +82,7 @@ export function Board({
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-y-contain p-2">
               {items.length === 0 && <p className="px-1 text-xs text-faint">None</p>}
-              {items.map((card) => (
+              {shown.cards.map((card) => (
                 <StageCard
                   key={card.id}
                   card={card}
@@ -82,10 +94,31 @@ export function Board({
                   t3Href={stopT3Href(card, machines)}
                 />
               ))}
+              {shown.hidden > 0 && (
+                <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => onExpand(stage)}>
+                  Show all {items.length}
+                </Button>
+              )}
             </div>
           </section>
         );
       })}
+      {empty.length > 0 && (
+        <div className="flex h-full shrink-0 flex-col">
+          <div className="flex h-9 shrink-0 items-center border-b bg-muted/72 px-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              aria-expanded={showEmpty}
+              title={empty.map((stage) => STAGE_META[stage].label).join(", ")}
+              onClick={onToggleEmpty}
+            >
+              {showEmpty ? "Hide empty stages" : `${empty.length} empty ${empty.length === 1 ? "stage" : "stages"}`}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

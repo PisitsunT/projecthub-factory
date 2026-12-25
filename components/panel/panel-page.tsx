@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { Suspense } from "react";
+import { BOARD_EMPTY_COOKIE, parseShowEmpty } from "@/components/panel/board-columns";
 import { JOB_VIEW_COOKIE, parseJobView } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
@@ -66,6 +67,7 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
     <LivePanel
       view={view}
       jobView={jobView}
+      showEmptyStages={parseShowEmpty(jar.get(BOARD_EMPTY_COOKIE)?.value)}
       repo={repoFilter(repo, jar.get(REPO_FILTER_COOKIE)?.value)}
       archived={view === "jobs" && archived === "1"}
       registry={registry}
