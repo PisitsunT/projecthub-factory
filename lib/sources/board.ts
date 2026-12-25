@@ -9,7 +9,7 @@ import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
 import { checkMachine, checkPick } from "../machine-owner";
 import { claimIntent } from "../task-claims";
-import { FACTORY_AUTHOR, issueRef, taskBrief, taskImagePath, taskImages, taskPath, type TaskStatus } from "../tasks";
+import { issueRef, taskBrief, taskImagePath, taskImages, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
 import type { Job as AnyJob, FiledJob, SourceAdapter } from "./types";
@@ -21,6 +21,8 @@ import { SourceGoneError } from "./types";
 
 type Db = NodePgDatabase<typeof schema>;
 type Job = AnyJob<"board">;
+
+export const FACTORY_AUTHOR = "projecthub-factory";
 
 /** What the task says when its job enters a stage; a stage without an entry stays on the job. */
 const WRITE_BACK: Partial<Record<Stage, { status?: TaskStatus; comment?: (job: Job) => string }>> = {
