@@ -8,6 +8,11 @@ on:
       version:
         type: string
         default: ci
+      # Off for CI: GitHub often has no Apple silicon machine free and fails the job unrun, and the
+      # factory reverts a merge whose checks fail.
+      apple-silicon:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,13 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The baseline builds also start on processors without AVX2, which rented servers can lack.
-        include:
-          - { os: windows-latest, target: bun-windows-x64-baseline }
-          - { os: macos-latest, target: bun-darwin-arm64 }
-          - { os: macos-15-intel, target: bun-darwin-x64-baseline }
-          - { os: ubuntu-latest, target: bun-linux-x64-baseline }
-          - { os: ubuntu-24.04-arm, target: bun-linux-arm64 }
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+        exclude:
+          - os: ${{ inputs.apple-silicon && 'none' || 'macos-latest' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -39,7 +40,15 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
-          TARGET: ${{ matrix.target }}
+          # The baseline builds also start on processors without AVX2, which rented servers can lack.
+          TARGET: >-
+            ${{ fromJSON('{
+              "windows-latest": "bun-windows-x64-baseline",
+              "macos-latest": "bun-darwin-arm64",
+              "macos-15-intel": "bun-darwin-x64-baseline",
+              "ubuntu-latest": "bun-linux-x64-baseline",
+              "ubuntu-24.04-arm": "bun-linux-arm64"
+            }')[matrix.os] }}
       - run: bun scripts/runner-file-check.ts dist --service
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

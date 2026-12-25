@@ -33,6 +33,7 @@ jobs:
     uses: ./.github/workflows/runner-file.yml
     with:
       version: runner-${{ github.run_number }}
+      apple-silicon: true
 
   publish:
     needs: files
