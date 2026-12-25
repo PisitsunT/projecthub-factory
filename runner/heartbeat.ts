@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
-import { join } from "node:path";
 import { promisify } from "node:util";
 import { loadConfig } from "../lib/config";
 import { UNKNOWN, type Heartbeat, type Inventory } from "../lib/machine";
 import { identify, type Machine } from "../lib/machine-id";
 import { isLinux, isWindows } from "../lib/platform";
+import { RUNNER_ROOT, runnerCommit } from "../lib/release";
 import { sandboxReadiness } from "../lib/sandbox";
 import { connectStatus, readHarnesses, readProjects, readT3Runtime } from "../lib/t3-state";
 import { api } from "./api";
@@ -16,7 +16,6 @@ import { config } from "./config";
 import { message, withTimeout } from "./queue";
 
 const run = promisify(execFile);
-const RUNNER_DIR = join(import.meta.dirname, "..");
 const text = async (cmd: string, args: string[], cwd?: string) =>
   (await run(cmd, args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 })).stdout;
 
@@ -81,9 +80,9 @@ export function parseMeminfo(text: string) {
   return { usedBytes: totalBytes - bytes("MemAvailable"), totalBytes };
 }
 
-/** The disk the runner's checkout is on. */
+/** The disk the runner's code is on. */
 async function runnerDisk() {
-  const { bavail, blocks, bsize } = await statfs(RUNNER_DIR);
+  const { bavail, blocks, bsize } = await statfs(RUNNER_ROOT);
   return { freeBytes: bavail * bsize, totalBytes: blocks * bsize };
 }
 
@@ -117,7 +116,7 @@ export function inventoryCollectors(): InventoryCollectors {
   // The runner's own copy, which gains the checkouts it makes while it runs.
   const { factory } = config;
   return {
-    runnerSha: async () => (await text("git", ["rev-parse", "HEAD"], RUNNER_DIR)).trim(),
+    runnerSha: runnerCommit,
     t3: async () => readT3Runtime(),
     connect: connectStatus,
     projects: () => readProjects({ statePath: factory.t3StatePath, repos: factory.repos }),

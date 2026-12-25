@@ -135,7 +135,7 @@ export type SecretsDeps = {
   recordNames: (repo: string, names: string[]) => Promise<void>;
 };
 
-export const secretCommand = (repo: string, name: string) => `bun scripts/repo-secret.ts ${repo} ${name}`;
+export const secretCommand = (repo: string, name: string) => `~/.config/projecthub-factory/bin/factory-runner repo-secret ${repo} ${name}`;
 
 /**
  * Puts the pasted values in the repo's Modal secret, then records their names. The values exist

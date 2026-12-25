@@ -140,11 +140,11 @@ export function readSandboxImage(path = SANDBOX_IMAGE_PATH): SandboxImage | null
 }
 
 /** How an outdated image gets rebuilt: runner/base-image.ts does it on the tick. */
-export const REBUILDS_ITSELF = "the runner rebuilds it on its tick, or run bun scripts/sandbox-image.ts";
+export const REBUILDS_ITSELF = "the runner rebuilds it on its tick, or run factory-runner sandbox-image";
 
 /** Why this image cannot launch jobs under these limits, or undefined when it can. */
 export function imageProblem(image: SandboxImage | null, limits: Pins) {
-  if (!image) return "no sandbox image is built; run bun scripts/sandbox-image.ts";
+  if (!image) return "no sandbox image is built; run factory-runner sandbox-image, or bun scripts/sandbox-image.ts in a checkout";
   const drift = imageDrift(builtVersions(image), pinnedVersions(limits));
   return drift.length > 0 ? `${rebuildText(drift)}; ${REBUILDS_ITSELF}` : undefined;
 }

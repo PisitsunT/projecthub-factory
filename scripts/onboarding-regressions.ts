@@ -508,7 +508,7 @@ try {
     recordNames: (repo: string, names: string[]) => actions.recordSecretNames(db, repo, names, new Date()),
   });
   assert.equal((await actions.saveRepoSecrets(secretDeps(true, null), { repo: AGENT, values: { API_KEY: VALUE } })).ok, false, "only the owner saves secrets");
-  assert.match(JSON.stringify(await actions.saveRepoSecrets(secretDeps(false), { repo: AGENT, values: { API_KEY: VALUE } })), /bun scripts\/repo-secret.ts .+ API_KEY/, "without a Modal token the panel points to the CLI");
+  assert.match(JSON.stringify(await actions.saveRepoSecrets(secretDeps(false), { repo: AGENT, values: { API_KEY: VALUE } })), /factory-runner repo-secret .+ API_KEY/, "without a Modal token the panel points to the CLI");
   assert.match(JSON.stringify(await actions.saveRepoSecrets(secretDeps(), { repo: AGENT, values: { OTHER: VALUE } })), /names no env var OTHER/);
   upsertFails = true;
   const refused = await actions.saveRepoSecrets(secretDeps(), { repo: AGENT, values: { API_KEY: VALUE } });

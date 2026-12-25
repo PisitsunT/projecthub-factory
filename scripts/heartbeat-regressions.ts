@@ -49,7 +49,7 @@ assert.equal(linuxMachineId(etc), linuxMachineId(`${etc}\n`), "the same machine 
 assert.ok(!linuxMachineId(etc)!.replaceAll("-", "").includes(etc.slice(0, 12)), "the machine's own value isn't sent");
 for (const bad of ["", "uninitialized\n"]) assert.equal(linuxMachineId(bad), undefined, "a machine-id that isn't set");
 
-const unit = runnerUnit({ bun: "/home/a b/bun", root: "/srv/100%/$x", path: "/usr/bin:/bin", t3: '/t"3', log: "/var/log/r.log" });
+const unit = runnerUnit({ start: ["/home/a b/bun", "/srv/100%/$x/runner/index.ts"], root: "/srv/100%/$x", path: "/usr/bin:/bin", t3: '/t"3', log: "/var/log/r.log" });
 for (const line of ['ExecStart="/home/a b/bun" "/srv/100%%/$$x/runner/index.ts"', "WorkingDirectory=/srv/100%%/$x", 'Environment="PATH=/usr/bin:/bin"', 'Environment="T3CODE_CLI_PATH=/t\\"3"', "StandardOutput=append:/var/log/r.log"]) {
   assert.ok(unit.split("\n").includes(line), `${line}\n${unit}`);
 }

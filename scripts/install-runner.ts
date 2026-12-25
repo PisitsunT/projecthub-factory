@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { loadConfig } from "../lib/config";
 import { identify } from "../lib/machine-id";
 import { isLinux, isWindows, runnerLogPath } from "../lib/platform";
+import { commandText, RUNNER_ROOT, startCommand } from "../lib/release";
 import { installRunnerLinux } from "./install-runner-linux";
 import { installRunnerWindows } from "./install-runner-windows";
 import { writeShims } from "./write-file";
@@ -13,10 +14,10 @@ import { writeShims } from "./write-file";
 // to ~/Library/Logs/projecthub-factory/runner.log. Re-running with nothing changed leaves it alone.
 // On Windows scripts/install-runner-windows.ts does the same with Task Scheduler, and on Linux
 // scripts/install-runner-linux.ts with systemd.
-//   bun scripts/install-runner.ts [--uninstall]
+//   bun scripts/install-runner.ts [--uninstall | --restart [--if-installed] | --dry-run]
 
 export const LABEL = "com.projecthub-factory.runner";
-const root = join(import.meta.dirname, "..");
+const root = RUNNER_ROOT;
 const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
 const logPath = runnerLogPath();
 const domain = `gui/${userInfo().uid}`;
@@ -38,7 +39,7 @@ async function printMachineId() {
     const { factory, machineKey } = loadConfig();
     const { id, name } = await identify(factory.machineId);
     console.log(`machine ID ${id} (${name})`);
-    if (!machineKey) console.log("It has no key, so its runner stops at once. Run: bun scripts/connect-machine.ts");
+    if (!machineKey) console.log("It has no key, so its runner stops at once. Run: " + commandText("connect", "connect-machine.ts"));
   } catch (error) {
     console.log(`machine ID unknown: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -61,21 +62,35 @@ if (process.argv.includes("--uninstall")) {
   process.exit(0);
 }
 
-writeShims(root);
-// launchd starts with a bare PATH, so carry the directories of every tool the runner calls.
-const tools = ["bun", "git"].map(which);
+const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const start = startCommand("run", "runner/index.ts");
+const startArguments = start.map((part) => `<string>${escape(part)}</string>`).join("");
+// One that runs another copy of the factory is not this program's to restart.
+if (process.argv.includes("--if-installed") && !(loaded() && existsSync(plistPath) && readFileSync(plistPath, "utf8").includes(startArguments))) {
+  console.log(`absent    ${LABEL}`);
+  process.exit(0);
+}
+
+const optional = (bin: string) => {
+  try {
+    return [which(bin)];
+  } catch {
+    return [];
+  }
+};
+// launchd starts with a bare PATH, so carry the directories of every tool the runner and a repo's checks call.
+const tools = [start[0]!, which("git"), ...["gh", "node", "claude"].flatMap(optional)];
 // T3 exports its CLI path only to sessions it starts; the daemon gets it from here.
 // T3 installs its launcher at ~/.t3/bin/t3 and puts it on the login shell's PATH; launchd has neither.
 const t3 = process.env.T3CODE_CLI_PATH ?? [join(homedir(), ".t3/bin/t3")].find(existsSync) ?? which("t3");
 const path = [...new Set([...tools.map(dirname), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
-const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${LABEL}</string>
   <key>ProgramArguments</key>
-  <array><string>${escape(tools[0]!)}</string><string>${escape(join(root, "runner/index.ts"))}</string></array>
+  <array>${startArguments}</array>
   <key>WorkingDirectory</key><string>${escape(root)}</string>
   <key>EnvironmentVariables</key>
   <dict>
@@ -92,9 +107,15 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
+if (process.argv.includes("--dry-run")) {
+  console.log(plist);
+  process.exit(0);
+}
+
+writeShims(root);
 mkdirSync(dirname(plistPath), { recursive: true });
 mkdirSync(dirname(logPath), { recursive: true });
-const changed = !existsSync(plistPath) || readFileSync(plistPath, "utf8") !== plist;
+const changed = process.argv.includes("--restart") || !existsSync(plistPath) || readFileSync(plistPath, "utf8") !== plist;
 if (changed) writeFileSync(plistPath, plist);
 if (changed && loaded()) {
   launchctl("bootout", `${domain}/${LABEL}`);

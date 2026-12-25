@@ -6,6 +6,7 @@ import { stageReportSchema, stageReportShape, type FactoryEvent, type StageRepor
 import { REPORT_SERVER, REPORT_TOOL } from "../lib/factory";
 import { reportEvents } from "../lib/outbox";
 import { slashed } from "../lib/platform";
+import { programPath, readRelease, RUNNER_ROOT } from "../lib/release";
 import { mcpIdentity, mcpPosts, type McpIdentity } from "../lib/report-identity";
 import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 
@@ -13,9 +14,9 @@ import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 // accepted call into the stage event, so the tool only validates. Under any other harness the tool
 // posts the event itself, through the outbox, for the job its env or its branch names.
 const FLUSH_BUDGET_MS = 3000;
-/** This checkout's factory-verify, which the playbook runs on the commit it pushes. */
-const VERIFY_PATH = slashed(join(import.meta.dirname, "..", "hooks/verify.ts"));
-const VERIFY_COMMAND = `bun ${/\s/.test(VERIFY_PATH) ? `"${VERIFY_PATH}"` : VERIFY_PATH}`;
+/** This factory's factory-verify, which the playbook runs on the commit it pushes. */
+const quoted = (path: string) => (/\s/.test(path) ? `"${slashed(path)}"` : slashed(path));
+const VERIFY_COMMAND = readRelease() ? `${quoted(programPath())} verify` : `bun ${quoted(join(RUNNER_ROOT, "hooks/verify.ts"))}`;
 const VERIFY_HINT = `Prove the pushed commit with \`${VERIFY_COMMAND}\` (factory-verify) in the worktree; the factory merges only a head whose checks passed there.`;
 const VERIFY_STAGES = new Set<StageReport["stage"]>(["verifying", "pr"]);
 const server = new McpServer({ name: REPORT_SERVER, version: "0.1.0" });

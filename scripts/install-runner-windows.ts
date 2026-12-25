@@ -2,22 +2,23 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runnerLogPath, runnerStopPath } from "../lib/platform";
+import { RUNNER_ROOT, startCommand } from "../lib/release";
 import { writeShims } from "./write-file";
 
 // The Windows half of scripts/install-runner.ts: a Task Scheduler task that starts runner/supervise.ts
 // when this user logs on, in their session, since T3 and the git and gh sign-ins live there. The
 // supervisor restarts the runner and writes %LOCALAPPDATA%\projecthub-factory\runner.log.
-//   bun scripts/install-runner.ts [--uninstall | --dry-run]
+//   bun scripts/install-runner.ts [--uninstall | --restart [--if-installed] | --dry-run]
 
 const TASK = "projecthub-factory-runner";
 /** Longer than the supervisor gives the runner before it kills it. */
 const STOP_WAIT_MS = 30_000;
-const root = join(import.meta.dirname, "..");
+const root = RUNNER_ROOT;
 
 const task = {
   // conhost gives the supervisor a console without a window; children share it, so none opens one.
   execute: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "conhost.exe"),
-  arguments: `--headless "${process.execPath}" "${join(root, "runner", "supervise.ts")}"`,
+  arguments: `--headless ${startCommand("supervise", "runner/supervise.ts").map((part) => `"${part}"`).join(" ")}`,
   directory: root,
 };
 
@@ -64,8 +65,10 @@ export async function installRunnerWindows(args: readonly string[]) {
     return;
   }
 
+  if (args.includes("--if-installed") && before?.arguments !== task.arguments) return console.log(`absent    ${TASK}`);
+
   writeShims(root);
-  const changed = !before || before.execute !== task.execute || before.arguments !== task.arguments || before.directory !== task.directory;
+  const changed = !before || args.includes("--restart") || before.execute !== task.execute || before.arguments !== task.arguments || before.directory !== task.directory;
   if (changed) {
     if (before?.state === "Running") await stop();
     powershell(`

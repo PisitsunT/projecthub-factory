@@ -9,6 +9,7 @@ import { SANDBOX_IMAGE_PATH, type SandboxLimits } from "./config";
 import { imageDrift, rebuildText, type ImageVersions } from "./machine";
 import type { SandboxHandle } from "./modal-host";
 import { joinOn } from "./platform";
+import { readRelease, RUNNER_ROOT, runnerCommit } from "./release";
 import {
   enabledPstack,
   FACTORY_ROOT,
@@ -38,7 +39,6 @@ import { forbidInTest } from "./test-mode";
 // image id written, so a failed build leaves the old image in place.
 
 const execFileAsync = promisify(execFile);
-const ROOT = join(import.meta.dirname, "..");
 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const install = (path: string, text: string) => `RUN echo ${b64(text)} | base64 -d > ${path} && chmod 755 ${path}`;
@@ -206,9 +206,13 @@ export async function buildSandboxImage({
   let bundleDir: string | undefined;
   let sandbox: SandboxHandle | undefined;
   try {
-    bundleDir = mkdtempSync(join(tmpdir(), "factory-bundle-"));
-    await execFileAsync("bun", ["build", ...IMAGE_BUNDLES, "--target=bun", "--root", ".", "--outdir", bundleDir, "--entry-naming", "[dir]/[name].ts"], { cwd: ROOT });
-    log(`bundled ${IMAGE_BUNDLES.join(", ")}`);
+    // The downloaded factory-runner carries these bundled already, by the same command.
+    if (!readRelease()) {
+      bundleDir = mkdtempSync(join(tmpdir(), "factory-bundle-"));
+      await execFileAsync("bun", ["build", ...IMAGE_BUNDLES, "--target=bun", "--root", ".", "--outdir", bundleDir, "--entry-naming", "[dir]/[name].ts"], { cwd: RUNNER_ROOT });
+      log(`bundled ${IMAGE_BUNDLES.join(", ")}`);
+    }
+    const bundles = bundleDir ?? RUNNER_ROOT;
     if (signal?.aborted) throw new Error("the build was stopped");
     sandbox = await open(limits, log);
     log(`build sandbox ${sandbox.sandboxId} up`);
@@ -216,7 +220,7 @@ export async function buildSandboxImage({
     const end = () => void opened.terminate().catch(() => {});
     signal?.addEventListener("abort", end, { once: true });
     if (signal?.aborted) end();
-    for (const entry of IMAGE_BUNDLES) await sandbox.filesystem.writeText(readFileSync(join(bundleDir, entry), "utf8"), joinOn(FACTORY_ROOT, entry));
+    for (const entry of IMAGE_BUNDLES) await sandbox.filesystem.writeText(readFileSync(join(bundles, entry), "utf8"), joinOn(FACTORY_ROOT, entry));
     const playbooks = await installPlaybooks(sandbox.filesystem);
     log(`playbooks ${PLAYBOOK_FILES.join(", ")} in ${SANDBOX_PLAYBOOKS} at ${playbooks}`);
     const pinned = pinnedVersions(limits);
@@ -238,7 +242,7 @@ export async function buildSandboxImage({
 
     // A stop from here on ends the sandbox under the snapshot, which then fails; one after it records the image, which passed every check.
     const image = await sandbox.snapshotFilesystem({ ttlMs: null, timeoutMs: 300_000 });
-    const factoryCommit = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: ROOT })).stdout.trim();
+    const factoryCommit = await runnerCommit();
     const state: SandboxImage = { imageId: image.imageId, t3Version: limits.t3Version, versions: pinned, factoryCommit, builtAt: new Date().toISOString() };
     writeImage(path, state);
     log(`image ${image.imageId} recorded in ${path}`);
