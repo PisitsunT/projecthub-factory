@@ -22,8 +22,8 @@ if (SERVICE && process.env.GITHUB_ACTIONS !== "true") throw new Error("--service
 const given = process.argv[2];
 if (!given || given.startsWith("--")) throw new Error("usage: bun scripts/runner-file-check.ts <folder with the program> [--service]");
 
-/** A service that restarts after a failed start gets a second try within this. */
-const STEP_MS = SERVICE ? 90_000 : 30_000;
+/** A service that restarts after a failed start gets a second try within this. On GitHub's Windows machines each PowerShell the installer starts can take half a minute. */
+const STEP_MS = !SERVICE ? 30_000 : isWindows ? 240_000 : 90_000;
 const root = join(import.meta.dirname, "..");
 const asset = assetName();
 const built = join(resolve(given), asset);

@@ -39,28 +39,35 @@ function registered(): Registered | undefined {
   return out ? (JSON.parse(out) as Registered) : undefined;
 }
 
-/** Asks the supervisor to end the runner, and ends the task when it does not answer. */
-async function stop() {
+/**
+ * Runs `script` once the runner has ended: asks the supervisor to end it, and ends the task when it
+ * does not answer. All in one PowerShell, which can take half a minute to start.
+ */
+function afterStop(running: boolean, script: string) {
+  if (!running) return void powershell(script);
   writeFileSync(runnerStopPath(), "");
-  const deadline = Date.now() + STOP_WAIT_MS;
-  while (registered()?.state === "Running") {
-    if (Date.now() > deadline) {
-      console.log(`${TASK} did not stop in ${STOP_WAIT_MS / 1000} s; ending the task`);
-      powershell("Stop-ScheduledTask -TaskName $env:MF_TASK");
-      break;
+  const said = powershell(`
+    $deadline = (Get-Date).AddMilliseconds(${STOP_WAIT_MS})
+    while ((Get-ScheduledTask -TaskName $env:MF_TASK).State -eq 'Running') {
+      if ((Get-Date) -gt $deadline) {
+        "$env:MF_TASK did not stop in ${STOP_WAIT_MS / 1000} s; ending the task"
+        Stop-ScheduledTask -TaskName $env:MF_TASK
+        break
+      }
+      Start-Sleep -Milliseconds 500
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
+    ${script}`);
+  if (said) console.log(said);
+  // A supervisor started since has removed it already.
   rmSync(runnerStopPath(), { force: true });
 }
 
-export async function installRunnerWindows(args: readonly string[]) {
+export function installRunnerWindows(args: readonly string[]) {
   if (args.includes("--dry-run")) return console.log(JSON.stringify({ task: TASK, ...task, log: runnerLogPath() }, null, 2));
   mkdirSync(dirname(runnerLogPath()), { recursive: true });
   const before = registered();
   if (args.includes("--uninstall")) {
-    if (before?.state === "Running") await stop();
-    if (before) powershell("Unregister-ScheduledTask -TaskName $env:MF_TASK -Confirm:$false");
+    if (before) afterStop(before.state === "Running", "Unregister-ScheduledTask -TaskName $env:MF_TASK -Confirm:$false");
     console.log(before ? `removed   ${TASK}` : `absent    ${TASK}`);
     return;
   }
@@ -69,17 +76,17 @@ export async function installRunnerWindows(args: readonly string[]) {
 
   writeShims(root);
   const changed = !before || args.includes("--restart") || before.execute !== task.execute || before.arguments !== task.arguments || before.directory !== task.directory;
+  const start = "Start-ScheduledTask -TaskName $env:MF_TASK";
+  const wasRunning = !changed && before?.state === "Running";
   if (changed) {
-    if (before?.state === "Running") await stop();
-    powershell(`
+    afterStop(before?.state === "Running", `
       $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
       $action = New-ScheduledTaskAction -Execute $env:MF_EXECUTE -Argument $env:MF_ARGUMENTS -WorkingDirectory $env:MF_DIRECTORY
       $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
       $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
       $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-      Register-ScheduledTask -TaskName $env:MF_TASK -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null`);
-  }
-  const wasRunning = !changed && before?.state === "Running";
-  if (!wasRunning) powershell("Start-ScheduledTask -TaskName $env:MF_TASK");
+      Register-ScheduledTask -TaskName $env:MF_TASK -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+      ${start}`);
+  } else if (!wasRunning) powershell(start);
   console.log(`${changed ? "installed" : wasRunning ? "unchanged" : "started"} ${TASK}; log ${runnerLogPath()}`);
 }
