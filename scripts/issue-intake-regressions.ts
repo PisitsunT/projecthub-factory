@@ -225,7 +225,7 @@ try {
   assert.equal((await post(delivery("reopened", 20))).task, "restored");
   assert.equal((await rounds()).length, 2);
   assert.ok((await startTask(deps, second.id)).ok);
-  assert.ok((await SOURCES.board.ready()).some((d) => d.externalId === second.id));
+  assert.equal((await SOURCES.board.ready()).find((d) => d.externalId === second.id)?.sourceState.issue_url, urlOf(20), "the job learns its issue, whose images the runner downloads");
   assert.equal((await post(delivery("reopened", 20))).task, undefined);
   assert.equal((await post(labeled(20))).task, undefined);
   assert.equal((await rounds()).length, 2);

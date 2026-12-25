@@ -9,9 +9,9 @@ import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
 import { checkMachine, checkPick } from "../machine-owner";
 import { claimIntent } from "../task-claims";
-import { FACTORY_AUTHOR, issueRef, taskBrief, taskImagePath, taskImages, taskPath, type TaskStatus } from "../tasks";
+import { FACTORY_AUTHOR, issueImages, issueRef, taskBrief, taskImagePath, taskImages, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
-import { ATTACHMENTS_DIR, saveImages } from "./images";
+import { ATTACHMENTS_DIR, saveImages, type LoadedImage } from "./images";
 import type { Job as AnyJob, FiledJob, SourceAdapter } from "./types";
 import { SourceGoneError } from "./types";
 
@@ -41,7 +41,24 @@ const DELETED = "the task was deleted from the Board";
 /** What the Board asks of GitHub; regressions replace it. Loaded when used, since the panel and ingest bundle this adapter too. */
 export const boardRuntime = {
   closeIssue: async (repo: string, number: number) => (await import("../github/issues")).closeIssue(repo as RepoName, number),
+  issueImages: async (repo: string, number: number): Promise<(link: string) => Promise<LoadedImage>> => (await import("../github/issue-images")).issueImageLoader(repo as RepoName, number),
 };
+
+/** Saves the images a task's text embeds: those `stored` with it and, when it came from a GitHub issue, those GitHub keeps. */
+export async function localizeTaskImages(job: Pick<Job, "key" | "source_state">, text: string, stored: (id: string) => Promise<LoadedImage | null>) {
+  const issue = job.source_state.issue_url ? issueRef(job.source_state.issue_url) : undefined;
+  const fromGitHub = issue && (await boardRuntime.issueImages(issue.repo, issue.number));
+  return saveImages(text, {
+    pattern: fromGitHub ? issueImages() : taskImages(),
+    dir: join(/* turbopackIgnore: true */ ATTACHMENTS_DIR, job.key),
+    async load(link) {
+      if (fromGitHub && link.startsWith("https:")) return fromGitHub(link);
+      const image = await stored(link.slice(link.lastIndexOf("/") + 1));
+      if (!image) throw new Error("the Board has no such image");
+      return image;
+    },
+  });
+}
 
 /** `closeIssue` ends the GitHub issue a merged task came from; the runner's API hands that to the runner, which holds the App's key. */
 export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (repo: string, number: number): Promise<unknown> => boardRuntime.closeIssue(repo, number)): SourceAdapter<"board"> {
@@ -86,7 +103,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
         person: t.assignee,
         kind: t.kind,
         writeback: { kind: "board" as const, taskId: t.id },
-        sourceState: { announced: false, overrides: t.overrides },
+        sourceState: { announced: false, overrides: t.overrides, issue_url: t.issue_url },
       }));
     },
 
@@ -185,14 +202,9 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
 
     async localizeImages(job, text) {
       const db = await database();
-      return saveImages(text, {
-        pattern: taskImages(),
-        dir: join(/* turbopackIgnore: true */ ATTACHMENTS_DIR, job.key),
-        async load(link) {
-          const [image] = await db.select().from(images).where(eq(images.id, link.slice(link.lastIndexOf("/") + 1)));
-          if (!image) throw new Error("the Board has no such image");
-          return { contentType: image.content_type, bytes: image.bytes };
-        },
+      return localizeTaskImages(job, text, async (id) => {
+        const [image] = await db.select().from(images).where(eq(images.id, id));
+        return image ? { contentType: image.content_type, bytes: image.bytes } : null;
       });
     },
 

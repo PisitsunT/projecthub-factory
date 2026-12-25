@@ -1,9 +1,7 @@
-import { join } from "node:path";
 import type { Reported } from "../lib/runner-api/board";
 import type { InputOf } from "../lib/runner-api/ops";
-import { ATTACHMENTS_DIR, boardRuntime, linearRuntime, saveImages, SOURCES } from "../lib/sources";
+import { boardRuntime, linearRuntime, localizeTaskImages, SOURCES } from "../lib/sources";
 import type { Job, SourceAdapter } from "../lib/sources/types";
-import { taskImages } from "../lib/tasks";
 import { api } from "./api";
 
 // The sources on a runner. Linear is reached from here with the runner's own key, and only what its
@@ -44,16 +42,7 @@ const remoteBoard: Partial<SourceAdapter<"board">> = {
   labels: (job) => api("board.tags", job.id),
   reopen: (job) => tell(job, { kind: "reopen" }),
   requeue: (job) => tell(job, { kind: "requeue" }),
-  localizeImages: (job, text) =>
-    saveImages(text, {
-      pattern: taskImages(),
-      dir: join(ATTACHMENTS_DIR, job.key),
-      async load(link) {
-        const image = await api("board.image", { key: job.key, image: link.slice(link.lastIndexOf("/") + 1) });
-        if (!image) throw new Error("the Board has no such image");
-        return image;
-      },
-    }),
+  localizeImages: (job, text) => localizeTaskImages(job, text, (image) => api("board.image", { key: job.key, image })),
 };
 
 Object.assign(SOURCES.board, remoteBoard);

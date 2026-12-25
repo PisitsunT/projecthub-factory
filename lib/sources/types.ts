@@ -88,7 +88,7 @@ export interface SourceAdapter<S extends JobSource> {
    * Rewrites the source's private image links in text sent to a thread into files on this machine,
    * since the agent cannot fetch them. Returns the text unchanged when it has none.
    */
-  localizeImages?(job: Pick<Job<S>, "key">, text: string): Promise<string>;
+  localizeImages?(job: Pick<Job<S>, "key" | "source_state">, text: string): Promise<string>;
   /** Posts the answer to a waiting job as a person would; the runner then reads it as a reply. `by` is who answered, for a source that can say so. */
   reply?(job: Job<S>, requestId: string, body: string, by?: string): Promise<void>;
   /** Files a new job in the source as a person would; the source's own intake then claims it. */

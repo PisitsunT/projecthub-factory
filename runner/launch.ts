@@ -13,7 +13,7 @@ import { RECIPE_PATH, UNMERGED_RECIPE_PATH, type Recipe } from "../lib/recipe";
 import { listThreads, showThread, startThread as t3Start } from "../lib/t3-client";
 import { PENDING } from "../lib/binding";
 import { thisMachine } from "./heartbeat";
-import type { JobSource } from "../lib/sources/types";
+import type { Job, JobSource } from "../lib/sources/types";
 import type { Execution } from "../lib/execution";
 import type { HarnessChoice } from "../lib/settings";
 import type { RepoSettingsRow } from "../db/schema";
@@ -163,6 +163,7 @@ export type LaunchEntry = {
   sandbox_id: null;
   attempt: number;
   source: JobSource;
+  source_state: Job["source_state"];
   repo: string;
   branch: string;
   threadTitle: string;
@@ -327,7 +328,7 @@ async function launchLocal(
     start: async (entry) => {
       const host = hosts.forJob(entry);
       const checkout = checkouts.get(entry.repo)!;
-      const message = await withPlaybook(await withLocalImages(entry.source, entry.key, entry.message), "local", host, checkout, entry.base);
+      const message = await withPlaybook(await withLocalImages(entry, entry.message), "local", host, checkout, entry.base);
       return startThread(host, checkout, entry.branch, entry.threadTitle, message, entry.harness, entry.base);
     },
     bind: bindThread,

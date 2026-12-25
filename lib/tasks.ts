@@ -66,6 +66,16 @@ export const taskImagePath = (id: string) => `${IMAGE_PATH}${id}`;
 /** An image stored with a task, as its markdown embeds it: the alt text, the path and the image's id. */
 export const taskImages = () => /!\[([^\]]*)\]\((\/api\/tasks\/images\/([0-9a-f-]{36}))\)/g;
 
+const STORED_LINK = `${IMAGE_PATH}[0-9a-f-]{36}`;
+/** Where GitHub keeps an issue's images: its attachments, now and in older forms, and files of a repo. Its camo host is left out, since that only relays other sites. */
+const issueImageLink = [
+  "https://github\\.com/user-attachments/assets/[\\w-]+",
+  "https://github\\.com/[\\w.-]+/[\\w.-]+/(?:assets|blob|raw)/[^\\s\"'<>()]+",
+  "https://(?:raw|user-images|private-user-images)\\.githubusercontent\\.com/[^\\s\"'<>()]+",
+].join("|");
+/** The images in the text of a task from a GitHub issue, stored with the task or kept by GitHub, as markdown or as the `<img>` tag GitHub writes for a pasted one: what comes before the link, then the link. */
+export const issueImages = () => new RegExp(`(!\\[[^\\]]*\\]\\(|<img\\b[^>]*?\\ssrc=["'])(${STORED_LINK}|${issueImageLink})(?:["'][^>]*>|(?:\\s+["'][^)\\n]*)?\\))`, "gi");
+
 /** The Board's first column: tasks waiting to start. `working` holds the keys of the jobs that haven't failed; those show as their job's card. */
 export const unclaimedTasks = <T extends Pick<TaskRow, "key" | "status">>(tasks: readonly T[], working: ReadonlySet<string>) =>
   tasks.filter((t) => (t.status === "backlog" || t.status === "ready") && !working.has(t.key));
