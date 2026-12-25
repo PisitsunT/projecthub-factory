@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import type { IntentRow } from "../db/schema";
+import { loadEnvFiles, RUNNER_ROOT } from "../lib/release";
 import type { LiveQueries } from "../lib/runner-api/live";
 import type { OpenIntent } from "../lib/runner-api/intents";
 
@@ -10,8 +9,8 @@ import type { OpenIntent } from "../lib/runner-api/intents";
 //   bun runner/index.ts            run as a daemon (launchd starts it this way)
 //   bun runner/index.ts --once     run the startup reconcile once and exit
 
-process.chdir(join(import.meta.dirname, ".."));
-if (existsSync(".env.local")) process.loadEnvFile(".env.local");
+process.chdir(RUNNER_ROOT);
+loadEnvFiles();
 // The runner asks the panel, so a machine needs no database access. What an older setup left behind
 // is dropped here, so nothing this process starts inherits it, and named so the owner removes it.
 const leftover = ["DATABASE_URL", "DATABASE_URL_UNPOOLED", "NEON_REALTIME_SECRET"].filter((name) => process.env[name]);

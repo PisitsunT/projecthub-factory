@@ -32,8 +32,8 @@ function Status({ slack, target }: { slack: SlackReadiness | null; target: Slack
           <XIcon key="i" className="mt-0.5 size-4 shrink-0 text-destructive" />,
           "Slack not connected",
           <>
-            Add <Cmd>SLACK_BOT_TOKEN</Cmd>, <Cmd>SLACK_SIGNING_SECRET</Cmd> and <Cmd>SLACK_OWNER_USER_ID</Cmd> to the runner checkout&apos;s{" "}
-            <Cmd>.env.local</Cmd> and restart the runner.
+            Add <Cmd>SLACK_BOT_TOKEN</Cmd>, <Cmd>SLACK_SIGNING_SECRET</Cmd> and <Cmd>SLACK_OWNER_USER_ID</Cmd> to <Cmd>~/.config/projecthub-factory/.env.local</Cmd> on the runner (a
+            runner started from a checkout also reads the checkout&apos;s <Cmd>.env.local</Cmd>) and restart the runner.
           </>,
         ]
       : !slack.owner && target === "owner"
@@ -41,7 +41,7 @@ function Status({ slack, target }: { slack: SlackReadiness | null; target: Slack
             <TriangleAlertIcon key="i" className="mt-0.5 size-4 shrink-0 text-warning" />,
             "Slack connected, but no runner knows who you are in Slack",
             <>
-              Add your member id as <Cmd>SLACK_OWNER_USER_ID</Cmd> to the runner&apos;s <Cmd>.env.local</Cmd>, or send to a channel.
+              Add your member id as <Cmd>SLACK_OWNER_USER_ID</Cmd> to <Cmd>~/.config/projecthub-factory/.env.local</Cmd> on the runner, or send to a channel.
             </>,
           ]
         : [<CheckIcon key="i" className="mt-0.5 size-4 shrink-0 text-success" />, "Slack connected", null];

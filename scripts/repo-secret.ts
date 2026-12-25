@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { commandText, loadEnvFiles, RUNNER_ROOT } from "../lib/release";
 import { readSecret } from "./read-secret";
 
 // Saves one env value a repo's setup recipe names into the repo's Modal secret, from the runner
@@ -8,8 +7,8 @@ import { readSecret } from "./read-secret";
 //   printf %s "$VALUE" | bun scripts/repo-secret.ts owner/name NAME
 // The value goes from stdin to Modal and nowhere else: not to the panel, a log or the terminal.
 
-process.chdir(join(import.meta.dirname, ".."));
-if (existsSync(".env.local")) process.loadEnvFile(".env.local");
+process.chdir(RUNNER_ROOT);
+loadEnvFiles();
 
 const { modalSecretName, parseDetail } = await import("../lib/onboarding");
 const { modalSecretStore } = await import("../lib/modal-secrets");
@@ -17,7 +16,7 @@ const { api } = await import("../runner/api");
 
 const [repo, name] = process.argv.slice(2);
 if (!repo || !name || !/^[^/\s]+\/[^/\s]+$/.test(repo) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-  console.error("Usage: bun scripts/repo-secret.ts owner/name ENV_NAME");
+  console.error(`Usage: ${commandText("repo-secret", "repo-secret.ts")} owner/name ENV_NAME`);
   process.exit(2);
 }
 
