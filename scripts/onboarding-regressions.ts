@@ -114,6 +114,7 @@ const repoRow = (repo: string, state: RepoRow["onboarding_state"], detail: Onboa
   repo,
   project_id: null,
   display_name: null,
+  task_prefix: "",
   is_default: false,
   enabled: true,
   provider: null,

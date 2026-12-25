@@ -9,7 +9,7 @@ import type { RepoName } from "../github/app";
 import { panelUrl } from "../panel-url";
 import { checkMachine, checkPick } from "../machine-owner";
 import { claimIntent } from "../task-claims";
-import { issueRef, taskBrief, taskImagePath, taskImages, taskKey, taskPath, type TaskStatus } from "../tasks";
+import { issueRef, taskBrief, taskImagePath, taskImages, taskPath, type TaskStatus } from "../tasks";
 import { NO_OVERRIDES, overridesOf } from "../ticket-overrides";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
 import type { Job as AnyJob, FiledJob, SourceAdapter } from "./types";
@@ -80,9 +80,9 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
         .orderBy(asc(tasks.updated_at), asc(tasks.number));
       return rows.map((t) => ({
         externalId: t.id,
-        key: taskKey(t.number),
+        key: t.key,
         title: t.title,
-        url: `${panelUrl()}${taskPath(taskKey(t.number))}`,
+        url: `${panelUrl()}${taskPath(t.key)}`,
         description: taskBrief(t),
         machineId: t.machine_id,
         person: t.assignee,
@@ -228,8 +228,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
         // The insert says which project the task is in; a machine that can't run it takes the insert back.
         if (added) await (by ? checkPick(tx, draft.machineId, by.trim().toLowerCase(), assignee, added.project) : checkMachine(tx, draft.machineId, added.project));
         if (added?.status === "ready") await tx.insert(intents).values(await claimIntent(tx, added));
-        const task = added ?? (await tx.select().from(tasks).where(eq(tasks.id, draft.requestId)))[0]!;
-        const key = taskKey(task.number);
+        const { key } = added ?? (await tx.select().from(tasks).where(eq(tasks.id, draft.requestId)))[0]!;
         return { key, url: `${panelUrl()}${taskPath(key)}` };
       });
     },

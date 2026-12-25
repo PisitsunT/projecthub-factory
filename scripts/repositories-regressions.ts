@@ -28,6 +28,7 @@ const row = (repo: string, over: Partial<RepoRow> = {}): RepoRow => ({
   repo,
   project_id: null,
   display_name: null,
+  task_prefix: "",
   is_default: false,
   enabled: true,
   provider: null,

@@ -10,6 +10,7 @@ import { Refusal, repoInReach, type Ctx } from "./scope";
 const routingOnly = (r: RepoSettingsRow): RepoSettingsRow => ({
   repo: r.repo,
   display_name: r.display_name,
+  task_prefix: r.task_prefix,
   is_default: r.is_default,
   enabled: r.enabled,
   project_id: r.project_id,

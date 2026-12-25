@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, like, ne, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
@@ -14,6 +14,7 @@ import { autonomySchema } from "@/lib/merge-decision";
 import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import { scoped, type Scope } from "@/lib/scope";
 import type { EffectiveHarness, SettingsOutcome } from "@/lib/settings";
+import { RESERVED_PREFIXES, TASK_PREFIX } from "@/lib/tasks";
 import { OVERRIDE_GROUPS, type SourceOverrides } from "@/lib/ticket-overrides";
 import type { RepoPushDetail } from "@/lib/webhooks";
 
@@ -164,6 +165,14 @@ export const repositoryInputSchema = z.object({
     .min(1, "Give the repository a name.")
     .max(60, "Keep the name under 60 characters.")
     .regex(/^[^,\n]+$/, "The name can't contain commas or line breaks."),
+  /** What its new tasks' keys start with; left out, it stays as it is. */
+  taskPrefix: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(TASK_PREFIX, "A task prefix is 1 to 10 letters and digits and starts with a letter.")
+    .refine((prefix) => !RESERVED_PREFIXES.includes(prefix), "The factory uses that task prefix itself. Pick another.")
+    .optional(),
   enabled: z.boolean(),
   /** A harness's provider instance id; null means Settings decide. */
   provider: z.string().trim().min(1).nullable(),
@@ -189,9 +198,15 @@ export async function writeRepository(database: Db, choice: RepositoryChoice, by
     await lockClaims(tx);
     const [row] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, choice.repo)).for("update");
     if (!row) throw new Error(`${choice.repo} is not in the registry`);
+    if (choice.taskPrefix && choice.taskPrefix !== row.task_prefix) {
+      // Another source's keys share the jobs table with the Board's, so the two can't start alike.
+      const [other] = await tx.select({ key: jobs.key }).from(jobs).where(and(ne(jobs.source, "board"), like(jobs.key, `${choice.taskPrefix}-%`))).limit(1);
+      if (other) throw new Error(`${other.key} already uses the task prefix ${choice.taskPrefix}. Pick another.`);
+    }
     await tx
       .update(repoSettings)
       .set({
+        ...(choice.taskPrefix && { task_prefix: choice.taskPrefix }),
         display_name: same(choice.displayName, repoName(choice.repo)) ? null : choice.displayName,
         enabled: choice.enabled,
         provider: choice.provider,
@@ -245,6 +260,8 @@ export async function saveRepository(deps: RepositoryDeps, input: unknown): Prom
   if (row.is_default && !choice.enabled) return invalid("The default repository can't be disabled. Make another one the default first.");
   const taken = registry.find((r) => r.repo !== choice.repo && (same(displayName(r), choice.displayName) || same(r.repo, choice.displayName)));
   if (taken) return invalid(`${taken.repo} is already named ${choice.displayName}.`);
+  const prefixed = registry.find((r) => r.repo !== choice.repo && r.task_prefix === choice.taskPrefix);
+  if (prefixed) return invalid(`${prefixed.repo} already uses the task prefix ${choice.taskPrefix}.`);
   // Only a changed harness is checked: one kept from before may no longer be reported, and other edits must still save.
   if (choice.provider && choice.provider !== row.provider) {
     const harnesses = await deps.harnesses();

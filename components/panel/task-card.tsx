@@ -13,7 +13,7 @@ import { isOnline } from "@/lib/machine";
 import { machineChoices, type MachineChoices, type PickableMachine } from "@/lib/machine-choices";
 import type { TaskOutcome } from "@/lib/task-actions";
 import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
-import { issueRef, TASK_LABELS, taskKey, taskPath } from "@/lib/tasks";
+import { issueRef, TASK_LABELS, taskPath } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
@@ -40,7 +40,7 @@ export function Assignee({ email }: { email: string }) {
   );
 }
 
-type Startable = Pick<TaskRow, "id" | "number" | "kind" | "description" | "done_when" | "assignee" | "machine_id" | "project">;
+type Startable = Pick<TaskRow, "id" | "key" | "kind" | "description" | "done_when" | "assignee" | "machine_id" | "project">;
 
 const CLOCK_TICK_MS = 30_000;
 
@@ -55,7 +55,7 @@ function StartOn({ task, machines, size }: { task: Startable; machines: readonly
   const me = useMe();
   const now = useNow(CLOCK_TICK_MS);
   const { any, options } = machineChoices(machines, me, task.assignee, task.project);
-  const key = taskKey(task.number);
+  const { key } = task;
   const variant = size === "xs" ? "outline" : "default";
   // One of someone else's isn't in the list, and Start doesn't keep it on a task of the viewer's.
   const dropped = task.machine_id !== null && (task.assignee ?? me) === me && !options.some((o) => o.id === task.machine_id);
@@ -111,7 +111,7 @@ export function StartButton({ task, machines, size = "xs" }: { task: Startable; 
 
 /** A task no runner has claimed: its page on click, and Start while it is only written down. */
 export function TaskCard({ task, machines }: { task: TaskRow; machines: ReadonlyMap<string, MachineRow> }) {
-  const key = taskKey(task.number);
+  const { key } = task;
   const issue = task.issue_url && issueRef(task.issue_url);
   const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? HIDDEN_MACHINE);
   return (
@@ -158,7 +158,7 @@ export function TaskRows({ tasks, machines }: { tasks: readonly TaskRow[]; machi
       </div>
       <ul>
         {tasks.map((task) => {
-          const key = taskKey(task.number);
+          const { key } = task;
           return (
             <li key={task.id} className="relative flex h-9 items-center gap-3 border-b px-4 transition-colors hover:bg-accent/60 @3xl:px-5">
               <Link href={taskPath(key)} aria-label={`Open ${key}`} className="absolute inset-0" />

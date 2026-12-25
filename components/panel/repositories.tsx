@@ -227,6 +227,7 @@ function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readon
   const router = useRouter();
   const admin = useCan("admin");
   const [name, setName] = useState(displayName(row));
+  const [prefix, setPrefix] = useState(row.task_prefix);
   const [base, setBase] = useState(row.base_branch ?? "");
   const [enabled, setEnabled] = useState(row.enabled);
   const [provider, setProvider] = useState(row.provider ?? SETTINGS_DEFAULT);
@@ -266,6 +267,7 @@ function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readon
       saveRepository({
         repo: row.repo,
         displayName: name,
+        taskPrefix: prefix,
         enabled,
         provider: provider === SETTINGS_DEFAULT ? null : provider,
         execution: execution === SETTINGS_DEFAULT ? null : execution,
@@ -290,6 +292,11 @@ function TeamRules({ row, harnesses }: { row: RepoSettingsRow; harnesses: readon
             <FieldLabel htmlFor={id("name")}>Display name</FieldLabel>
             <Input id={id("name")} value={name} onChange={(e) => setName(e.target.value)} />
             <FieldDescription>How tasks name it. With Linear on, also its child in the Repository label group; run the label sync after a rename.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={id("prefix")}>Task prefix</FieldLabel>
+            <Input id={id("prefix")} value={prefix} onChange={(e) => setPrefix(e.target.value.toUpperCase())} maxLength={10} spellCheck={false} autoComplete="off" className="font-mono" />
+            <FieldDescription>New tasks for this repository are numbered {prefix.trim() || "PREFIX"}-1, {prefix.trim() || "PREFIX"}-2 and so on. Tasks already filed keep their number.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor={id("base")}>Base branch</FieldLabel>
