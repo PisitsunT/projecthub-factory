@@ -12,7 +12,7 @@ export const ATTACHMENTS_DIR = join(/* turbopackIgnore: true */ homedir(), ".cac
 export type LoadedImage = { contentType: string; bytes: Uint8Array };
 
 /**
- * Saves the images that text embeds, found by `pattern` (alt text, then link), into `dir` and points
+ * Saves the images that text embeds, found by `pattern` (its second group is the link), into `dir` and points
  * the text at the files, with a list the agent is told to open first. A file already saved is
  * reused, so a relaunch costs nothing. An image that cannot be loaded keeps its link and a note; it
  * never blocks the launch.
@@ -44,7 +44,7 @@ export async function saveImages(text: string, { pattern, dir, load }: { pattern
       failed.set(link, error instanceof Error ? error.message : String(error));
     }
   }
-  const rewritten = text.replace(pattern, (whole, alt: string, link: string) => {
+  const rewritten = text.replace(pattern, (whole, _before: string, link: string) => {
     const path = saved.get(link);
     if (path) return `[image: ${path}]`;
     const reason = failed.get(link);

@@ -7,8 +7,8 @@ import type { Job, JobSource, LabelGroupSpec, SourceAdapter } from "./types";
 
 export { jobId } from "./shapes";
 // For the runner's API (lib/runner-api) and the runner's end of it (runner/sources.ts).
-export { boardRuntime, createBoardAdapter } from "./board";
-export { ATTACHMENTS_DIR, saveImages } from "./images";
+export { boardRuntime, createBoardAdapter, localizeTaskImages } from "./board";
+export { ATTACHMENTS_DIR } from "./images";
 export { linearRuntime, linearStore } from "./linear";
 
 // The runner, the panel and the ingest function reach a source only through its adapter, by the

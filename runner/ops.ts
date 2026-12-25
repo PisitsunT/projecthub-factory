@@ -200,7 +200,7 @@ export async function resumeAnswered() {
 
     if (alive) {
       try {
-        await threads.send(job.t3_thread_id!, await withLocalImages(job.source, job.key, resumeMessage(source.describe(job), plan.question, plan.answer, factoryPlaybook(jobExecution(job)))), host);
+        await threads.send(job.t3_thread_id!, await withLocalImages(job, resumeMessage(source.describe(job), plan.question, plan.answer, factoryPlaybook(jobExecution(job)))), host);
       } catch (error) {
         await api("jobs.patch", { id: job.id, set: { delivered_reply_ids: job.delivered_reply_ids, answered_at: job.answered_at, answer: job.answer } });
         throw error;
@@ -511,11 +511,11 @@ export function launchMessage(job: Job) {
  * The text a thread gets, with the source's private images saved on this machine and listed. A
  * failure here keeps the original text: the agent can still work, and a launch is never blocked.
  */
-export async function withLocalImages(source: JobSource, key: string, text: string) {
+export async function withLocalImages(job: Pick<Job, "source" | "key" | "source_state">, text: string) {
   try {
-    return (await sourceFor(source).localizeImages?.({ key }, text)) ?? text;
+    return (await sourceFor(job.source).localizeImages?.(job, text)) ?? text;
   } catch (error) {
-    console.log(JSON.stringify({ at: new Date().toISOString(), event: "images:error", key, error: error instanceof Error ? error.message : String(error) }));
+    console.log(JSON.stringify({ at: new Date().toISOString(), event: "images:error", key: job.key, error: error instanceof Error ? error.message : String(error) }));
     return text;
   }
 }
@@ -527,6 +527,7 @@ export async function toLaunch(machineId: string) {
     sandbox_id: null,
     attempt: job.attempt,
     source: job.source,
+    source_state: job.source_state,
     repo: job.repo,
     branch: attemptBranch(job.key, job.attempt),
     threadTitle: `${job.key} ${job.title}`,

@@ -158,7 +158,7 @@ try {
   await git(dir, "clone", "--quiet", origin, checkout);
   await git(origin, "checkout", "--quiet", "-b", "develop");
   await git(origin, "commit", "--quiet", "--allow-empty", "-m", "two");
-  const entry = (repo: string, base?: string) => ({ key: repo, sandbox_id: null, attempt: 1, source: "linear" as const, repo, branch: "b", threadTitle: "t", message: "m", harness: { provider: "codex", model: "m" }, ticket: null, base });
+  const entry = (repo: string, base?: string) => ({ key: repo, sandbox_id: null, attempt: 1, source: "linear" as const, source_state: { state: null, labels: [], labelGroups: [], factoryCommentIds: [] }, repo, branch: "b", threadTitle: "t", message: "m", harness: { provider: "codex", model: "m" }, ticket: null, base });
   const { origins, failed } = await fetchBases(
     [entry("o/gone", "develop"), entry("o/missing", "nope"), entry("o/dev", "develop"), entry("o/main")],
     new Map([["o/gone", join(dir, "nowhere")], ["o/missing", checkout], ["o/dev", checkout], ["o/main", checkout]]),

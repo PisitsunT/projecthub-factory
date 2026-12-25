@@ -70,12 +70,12 @@ export async function githubRequest(
   auth: string,
   method: string,
   path: string,
-  { body, allow = [] }: { body?: unknown; allow?: number[] } = {},
+  { body, allow = [], accept = "application/vnd.github+json" }: { body?: unknown; allow?: number[]; accept?: string } = {},
 ) {
   const res = await fetch(`${api}${path}`, {
     method,
     headers: {
-      accept: "application/vnd.github+json",
+      accept,
       authorization: `Bearer ${auth}`,
       "user-agent": "projecthub-factory",
       "x-github-api-version": GITHUB_API_VERSION,

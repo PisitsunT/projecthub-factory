@@ -24,6 +24,8 @@ const board = {
     /** Whether this attempt's claim was written on the task; each claim resets it. */
     announced: z.boolean(),
     overrides: z.object({ harness: z.array(z.string()), runsOn: z.array(z.string()), repository: z.array(z.string()) }),
+    /** The GitHub issue the task came from, whose images the runner downloads; rows stored before it was kept have none. */
+    issue_url: z.string().nullable().default(null),
   }),
 };
 
