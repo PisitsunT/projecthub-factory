@@ -11,6 +11,15 @@ export function formatTokens(n: number) {
 
 export const formatUsd = (n: number) => `$${n.toFixed(n < 10 ? 2 : 1)}`;
 
+/** A duration in its largest whole unit: "<1m", "5m", "3h", "2d". */
+export function formatAge(ms: number) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
 type Tokens = Pick<
   RunRow,
   "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_write_tokens"

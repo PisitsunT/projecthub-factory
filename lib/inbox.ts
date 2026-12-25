@@ -38,7 +38,7 @@ export const isDismissed = (job: Pick<JobRow, "dismissed_at" | "stage_at" | "upd
   job.dismissed_at !== null && job.dismissed_at.getTime() >= (job.stage_at ?? job.updated_at).getTime();
 
 /** A PR the factory will not merge on its own; a pending decision or a merge in flight is still the factory's. */
-function handedOver(decision: MergeDecision | null) {
+export function handedOver(decision: MergeDecision | null) {
   if (!decision) return true;
   if (decision.merging || decision.merged) return false;
   if (decision.autonomy === "off") return true;

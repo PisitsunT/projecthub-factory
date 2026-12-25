@@ -1,21 +1,19 @@
-import { CloudIcon, ExternalLinkIcon, MonitorIcon } from "lucide-react";
+import { CloudIcon, MonitorIcon } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import type { AgentRow, RunRow } from "@/db/schema";
 import type { SandboxState } from "@/lib/execution";
 import type { Tracking } from "@/lib/harness";
-import type { MergeDecision } from "@/lib/merge-decision";
 import { activityHref } from "@/lib/run-links";
-import { stopLine, type StopView } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import { cardHref, showsDecision, whereLine, type BoardCard } from "./cards";
-import { EvidenceLine } from "./evidence";
+import { cardStatus } from "./card-status";
+import { cardHref, whereLine, type BoardCard } from "./cards";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
-import { decisionLine } from "./merge-decision";
 import { ModelChip } from "./model-chip";
+import { STAGE_META } from "./stages";
 import { Assignee } from "./task-card";
-import { Time } from "./time";
+import { Age } from "./time";
 
 const cardClass = (selected: boolean) =>
   cn(
@@ -77,42 +75,36 @@ export function SandboxBadge({ state, bare = false }: { state: SandboxState; bar
   );
 }
 
-function MergeLine({ decision }: { decision: MergeDecision | null }) {
-  const line = decisionLine(decision);
+/** Cost of the attempt, or why there is none; an amount is never cut, the words only once the assignee has given way. */
+function CardCost({ card, agents }: { card: BoardCard; agents: readonly AgentRow[] }) {
+  const tracking = card.harness?.tracking ?? "full";
+  if (tracking === "full") {
+    const cost = formatUsd(attemptCost(card.attemptRuns, agents));
+    return (
+      <span className="shrink-0 font-mono" title="Spend of this attempt">
+        {cost}
+      </span>
+    );
+  }
+  const text = tracking === "stages" ? "cost unknown" : "not tracked";
   return (
-    <p className={cn("line-clamp-2 text-xs", line.tone)}>
-      {line.text}
-      {line.link && (
-        <>
-          {" · "}
-          <a href={line.link.href} target="_blank" rel="noreferrer" className="relative underline underline-offset-2">
-            {line.link.label}
-          </a>
-        </>
-      )}
-    </p>
+    <span className="min-w-0 truncate" title={`${text} · ${TRACKING_HINT[tracking]}`}>
+      {text}
+    </span>
   );
 }
 
-const STOP_TONE: Record<StopView["kind"], string> = {
-  stopping: "text-warning",
-  confirmed: "text-muted-foreground",
-  unconfirmed: "text-destructive",
-};
-
-/** Where the job's stop is; an unconfirmed one links to its thread in T3 when the card knows the link. */
-export function StopLine({ view, t3Href }: { view: StopView; t3Href?: string }) {
+/** Where the attempt runs, with a dot for its sandbox's state. */
+function Where({ card, machineName }: { card: BoardCard; machineName: string | null }) {
+  if (!card.runsOn) return null;
+  const where = whereLine(card.runsOn, machineName);
+  const sandbox = card.runsOn.kind === "modal" ? card.runsOn.sandbox : null;
+  const Icon = card.runsOn.kind === "modal" ? CloudIcon : MonitorIcon;
   return (
-    <p className={cn("flex flex-wrap items-center gap-x-1.5 text-xs", STOP_TONE[view.kind])} title={view.kind === "stopping" ? undefined : view.kind === "confirmed" ? view.evidence : view.reason}>
-      {view.kind === "stopping" && <Spinner className="size-2.5" />}
-      {stopLine(view)}
-      {view.kind === "unconfirmed" && t3Href && (
-        <a href={t3Href} className="relative inline-flex items-center gap-0.5 underline underline-offset-2">
-          Open in T3
-          <ExternalLinkIcon className="size-3" />
-        </a>
-      )}
-    </p>
+    <span title={sandbox ? `${where} · ${sandbox}` : where} className="relative flex shrink-0 items-center gap-0.5">
+      <Icon className="size-3.5" aria-label={where} />
+      {sandbox && <span role="img" className={cn("size-1.5 rounded-full", sandbox === "running" ? "bg-success" : "bg-muted-foreground/50")} aria-label={sandbox} />}
+    </span>
   );
 }
 
@@ -136,10 +128,10 @@ export function StageCard({
   /** The job's thread in its machine's T3, for a stop that couldn't be confirmed. */
   t3Href?: string;
 }) {
-  const { latest } = card;
   const href = cardHref(card, "board");
-  const where = card.runsOn && whereLine(card.runsOn, machineName);
-  const sandbox = card.runsOn?.kind === "modal" ? card.runsOn.sandbox : null;
+  const status = cardStatus(card);
+  const harness = card.harness?.name;
+  const runner = [harness, card.model?.replace(/^claude-/, "")].filter(Boolean).join(" · ");
   return (
     <div data-card={card.id} className={cn(cardClass(selected), "gap-1.5")}>
       {href && (
@@ -150,36 +142,49 @@ export function StageCard({
           className="absolute inset-0 rounded-lg"
         />
       )}
-      <div className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</div>
-      {showsDecision(card) && <MergeLine decision={card.mergeDecision} />}
-      {card.evidence && <EvidenceLine line={card.evidence} />}
-      {card.stop && <StopLine view={card.stop.view} t3Href={t3Href} />}
-      {card.nudgedAt && (
-        <p className="text-xs text-warning">
-          Stuck · nudged <Time date={card.nudgedAt} />
-        </p>
-      )}
-      {card.stage === "waiting" && card.question && <p className="line-clamp-2 text-xs text-warning">{card.question}</p>}
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {latest?.status === "active" && <Spinner className="size-2.5 shrink-0" aria-label="Working" />}
+      <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
         <span className="shrink-0 font-mono">{card.jobKey ?? card.id.slice(0, 8)}</span>
-        {repoLabel && <span className="min-w-0 truncate">{repoLabel}</span>}
-        {assignee && <Assignee email={assignee} />}
-        <span className="ms-auto flex shrink-0 items-center gap-2">
-          {card.attempt > 1 && <span>attempt {card.attempt}</span>}
-          {!card.harness || card.harness.tracking === "full" ? (
-            <span className="font-mono" title="Spend of this attempt">
-              {formatUsd(attemptCost(card.attemptRuns, agents))}
-            </span>
-          ) : (
-            <span title={TRACKING_HINT[card.harness.tracking]}>{card.harness.tracking === "stages" ? "cost unknown" : "not tracked"}</span>
-          )}
-          {where && (
-            <span title={sandbox ? `${where} · ${sandbox}` : where} className="flex items-center gap-1">
-              {card.runsOn?.kind === "modal" ? <CloudIcon className="size-3.5" aria-label={where} /> : <MonitorIcon className="size-3.5" aria-label={where} />}
-              {sandbox === "hibernated" && <span className="size-1.5 rounded-full bg-muted-foreground/50" aria-label="hibernated" />}
-            </span>
-          )}
+        {card.attempt > 1 && <span className="shrink-0">attempt {card.attempt}</span>}
+        {repoLabel && (
+          <span className="min-w-8 shrink-[4] truncate" title={repoLabel}>
+            {repoLabel}
+          </span>
+        )}
+        {runner && (
+          <span className="ms-auto min-w-0 truncate" title={[harness, card.model].filter(Boolean).join(" · ")}>
+            {runner}
+          </span>
+        )}
+      </div>
+      <div className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</div>
+      <div className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
+        {status && (
+          // Static, so a click on it reaches the card's link.
+          <Badge variant={status.tone} size="sm" className="static" title={status.title} data-status={status.label}>
+            {status.busy && <Spinner className="size-2.5" aria-hidden />}
+            {status.label}
+          </Badge>
+        )}
+        {card.stop?.view.kind === "unconfirmed" && t3Href && (
+          <a href={t3Href} aria-label="Open in T3" title="Open in T3" className="relative shrink-0 underline underline-offset-2">
+            T3
+          </a>
+        )}
+        {card.prUrl && card.prNumber !== null && (
+          <a href={card.prUrl} target="_blank" rel="noreferrer" aria-label={`Pull request #${card.prNumber}`} className="relative shrink-0 underline-offset-2 hover:underline">
+            #{card.prNumber}
+          </a>
+        )}
+        {assignee && (
+          // Gives way before anything else, down to its icon.
+          <span className="flex min-w-3.5 shrink-[999] overflow-hidden">
+            <Assignee email={assignee} />
+          </span>
+        )}
+        <span className="ms-auto flex min-w-0 items-center gap-1">
+          <Where card={card} machineName={machineName} />
+          <CardCost card={card} agents={agents} />
+          <Age since={card.stageAt} label={STAGE_META[card.stage].label} />
         </span>
       </div>
     </div>

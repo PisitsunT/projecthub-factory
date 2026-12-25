@@ -49,7 +49,7 @@ export function BoardSkeleton() {
       <StatsSkeleton />
       <div className="flex min-h-0 flex-1 divide-x overflow-hidden">
         {[{ label: "Backlog", dot: "bg-faint" }, ...STAGES.filter((stage) => stage !== "failed").map((stage) => STAGE_META[stage])].map(({ label, dot }, i) => (
-          <section key={label} className="flex h-full min-w-64 flex-1 basis-0 flex-col">
+          <section key={label} className="flex h-full min-w-72 flex-1 basis-0 flex-col">
             <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
               <span className={cn("size-2 rounded-full", dot)} />
               {label}
