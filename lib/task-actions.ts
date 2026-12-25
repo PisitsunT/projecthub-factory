@@ -69,7 +69,7 @@ async function lockTask(tx: Tx, id: string, me: Me): Promise<{ ok: true; task: T
  * The backlog task a runner should work now, once it says enough to work from. One nobody has, as an
  * imported issue is, becomes the starter's. A failed one starts again with Retry in the inbox.
  * `machine` pins it to one machine, null to none; left out, it keeps the one it has, unless that is
- * neither the starter's nor the assignee's: an assignee doesn't start work on the assigner's machine.
+ * someone's other than the assignee's.
  */
 export async function startTask(deps: TaskDeps, id: string, machine?: unknown): Promise<TaskOutcome> {
   const me = await worker(deps);
@@ -87,7 +87,7 @@ export async function startTask(deps: TaskDeps, id: string, machine?: unknown): 
     const assignee = asked.assignee ?? starter;
     const problems = [...missingToStart(asked), ...[repoProblem(asked, registry) ?? []].flat()];
     if (problems.length > 0) return refuse(`${taskKey(asked.number)} can't start yet. ${problems.join(" ")}`);
-    const pin = await pinOf(picked === undefined ? checkMachine(tx, asked.machine_id, asked.project, [starter, assignee]) : checkPick(tx, picked, starter, asked.project));
+    const pin = await pinOf(picked === undefined ? checkMachine(tx, asked.machine_id, asked.project, [assignee]) : checkPick(tx, picked, starter, assignee, asked.project));
     if (!pin.ok) return pin;
     const { machine_id } = pin;
     const moved = await move(tx, id, ["backlog"], "ready");
@@ -166,12 +166,10 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
   // Someone who left the project keeps their tasks, so saving one with its assignee unchanged is fine, but not taking it to another project.
   const people = assignee === kept.assignee && project === kept.project ? ({ ok: true } as const) : await jobPeople(deps.newJob, me.user, { assignee: assignee ?? undefined }, project);
   if (!people.ok) return refuse(people.message);
-  // A machine it already names may be one the viewer doesn't see, so only another choice is held to
-  // theirs. It doesn't go along to a new assignee unless it is one of the two's.
+  // A machine it already names may be the assignee's, which the viewer doesn't see, so only another
+  // choice is held to theirs. It goes along to a new assignee only when it is shared, and to nobody never.
   const picked = parsed.data.machineId ?? null;
-  const pin = await pinOf(
-    picked === kept.machine_id ? checkMachine(deps.db, picked, project, assignee === kept.assignee && project === kept.project ? undefined : [assignee, editor]) : checkPick(deps.db, picked, editor, project),
-  );
+  const pin = await pinOf(picked === kept.machine_id ? checkMachine(deps.db, assignee && picked, project, [assignee]) : checkPick(deps.db, picked, editor, assignee, project));
   if (!pin.ok) return pin;
   const target = pin.machine_id;
   return deps.db.transaction(async (tx) => {
@@ -198,6 +196,6 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
       await closeClaims(tx, id);
       await tx.insert(intents).values(await claimIntent(tx, task));
     }
-    return { ok: true, message: `Saved ${taskKey(task.number)}.${target === picked ? "" : DROPPED}` };
+    return { ok: true, message: `Saved ${taskKey(task.number)}.${target === picked ? "" : assignee ? DROPPED : " Nobody has it, so it no longer names a machine."}` };
   });
 }

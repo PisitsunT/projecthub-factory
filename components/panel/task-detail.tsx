@@ -113,7 +113,7 @@ function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) 
         </DialogHeader>
         <form onSubmit={submit} className="contents">
           <DialogPanel className="flex flex-col gap-5">
-            <TaskFields form={form} images={images} choices={choices} unassigned="Nobody" />
+            <TaskFields form={form} images={images} choices={choices} unassigned="nobody" />
             {failure && (
               <p role="alert" className="text-sm text-destructive">
                 {failure}
@@ -276,7 +276,7 @@ export function TaskDetail({
                   Move to backlog
                 </Button>
               )}
-              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: manage || ownsTask(me, task.created_by) ? people : [] }} />}
+              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: manage || ownsTask(me, task.created_by) ? people : null }} />}
               {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
             </div>}
             {problems.length > 0 && (

@@ -94,7 +94,7 @@ export function NewJobButton({ choices }: { choices: TaskChoices }) {
             </DialogHeader>
             <form onSubmit={submit(false)} className="contents">
               <DialogPanel className="flex flex-col gap-5">
-                <TaskFields form={form} images={images} choices={choices} unassigned="Me" />
+                <TaskFields form={form} images={images} choices={choices} unassigned="me" />
                 {failure && (
                   <p role="alert" className="text-sm text-destructive">
                     {failure}

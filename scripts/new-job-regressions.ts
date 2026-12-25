@@ -5,6 +5,7 @@ const OWNER = "owner@example.com";
 process.env.FACTORY_OWNER_EMAILS = OWNER;
 
 const { createJob, uploadJobImage } = await import("../lib/new-job");
+const { assigneeChoices } = await import("../lib/people");
 const { linearFiler, linearUploader } = await import("../lib/sources/linear");
 type FileDraft = Parameters<Parameters<typeof createJob>[0]["file"]>[0];
 
@@ -131,6 +132,28 @@ const draft = { title: "Show the item count", description: "On the weight sort b
   assert.equal(puts[0]!.headers.get("x-goog-meta"), "m", "and the headers Linear asked for");
   storageStatus = 403;
   await assert.rejects(upload({ filename: "s.png", contentType: "image/png", bytes }), /storage answered 403/, "a refused upload is reported");
+}
+
+{
+  const [ADMIN, ME, ANN] = ["admin@example.com", "me@example.com", "ann@example.com"];
+  const people = [{ email: ADMIN, projects: null }, { email: ME, projects: ["shop"] }, { email: ANN, projects: ["shop"] }];
+  const labels = (choices: ReturnType<typeof assigneeChoices>) => choices.items.map((i) => i.label);
+
+  const fresh = assigneeChoices(people, "shop", ME, null, "me");
+  assert.deepEqual([labels(fresh), fresh.hint], [["Me", ADMIN, ANN], undefined], "a new job offers the viewer once");
+  const edited = assigneeChoices(people, "shop", ME, ME, "nobody");
+  assert.deepEqual(edited.items.slice(0, 2), [{ email: null, label: "Nobody" }, { email: ME, label: "Me" }], "an edit can leave it to nobody or to the viewer, once each");
+  assert.deepEqual(labels(edited), ["Nobody", "Me", ADMIN, ANN]);
+
+  const alone = assigneeChoices([{ email: ADMIN, projects: null }], "shop", ADMIN, null, "me");
+  assert.deepEqual(labels(alone), ["Me"]);
+  assert.match(alone.hint!, /Projects page/, "someone alone is told how to add people");
+  assert.match(assigneeChoices(people, null, ADMIN, null, "me").hint!, /in no project/, "and why a repository in no project has only admins");
+
+  assert.deepEqual(labels(assigneeChoices(people, "books", ADMIN, ANN, "nobody")), ["Nobody", "Me", `${ANN} (not in this project)`], "whoever has the task stays in the list");
+  const locked = assigneeChoices(null, "shop", ME, ME, "nobody");
+  assert.deepEqual(labels(locked), ["Nobody", "Me"], "someone who may not change it sees who has it");
+  assert.match(locked.hint!, /can change this/);
 }
 
 console.log("new job regressions passed");

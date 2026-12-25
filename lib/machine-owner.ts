@@ -71,15 +71,17 @@ export async function checkMachine(db: Reader, machineId: string | null | undefi
 const cantRun = (machineId: string) => new Error(`no machine ${machineId} that can run this task has reported in`);
 
 /**
- * The machine `picker` chose for a task of `project`, or null for none. Throws unless it is their own
- * or shared with them, or no machine is set up yet. Whose the task is doesn't matter; someone else's
- * machine reads as one that never reported in.
+ * The machine `picker` chose for a task of `project` that `assignee` has, or null for none. Throws
+ * unless it is shared with them, or their own and the task is theirs, or no machine is set up yet.
+ * Someone else's machine reads as one that never reported in, the assignee's too: only they pick it.
  */
-export async function checkPick(db: Reader, machineId: string | null | undefined, picker: string, project: string | null): Promise<string | null> {
+export async function checkPick(db: Reader, machineId: string | null | undefined, picker: string, assignee: string | null, project: string | null): Promise<string | null> {
   if (!machineId) return null;
+  if (!assignee) throw new Error("Give the task an assignee before picking its machine.");
   const known = await readKnown(db);
   const machine = known.find((m) => m.id === machineId);
   if (!machine || (machine.person && machine.person !== picker)) throw cantRun(machineId);
+  if (machine.person && machine.person !== assignee) throw new Error("Your own machine runs only your own tasks. Pick a shared one, or leave the machine to its assignee.");
   if (machine.project && machine.project !== project) throw new Error("This machine is shared with another project, so it can't run this task.");
   if (!isSetUp(machine) && known.some(isSetUp)) {
     throw new Error("This machine isn't set up yet. Make it yours or share it on the Machines page first.");
