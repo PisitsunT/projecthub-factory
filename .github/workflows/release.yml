@@ -1,0 +1,63 @@
+name: Release runner
+
+# Publishes factory-runner for every system, once each has set a machine up. Machines get it with
+# `factory-runner update`; the panel's Add machine page links to the latest release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cli/**"
+      - "db/schema.ts"
+      - "hooks/**"
+      - "lib/**"
+      - "mcp/**"
+      - "playbooks/**"
+      - "runner/**"
+      - "scripts/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/runner-file.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time and none cut short, so the last push is the one that ends up latest.
+concurrency:
+  group: release
+
+jobs:
+  files:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/runner-file.yml
+    with:
+      version: runner-${{ github.run_number }}
+
+  publish:
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: factory-runner-*
+          path: dist
+          merge-multiple: true
+      - run: bun scripts/release-manifest.ts dist "$VERSION" "$GITHUB_SHA"
+        env:
+          VERSION: runner-${{ github.run_number }}
+      # A draft until every file is up, so no machine finds a release that lacks its own.
+      - run: |
+          gh release create "$VERSION" dist/* --draft --target "$GITHUB_SHA" --title "$VERSION" --notes "factory-runner built from $GITHUB_SHA. README, More machines, says how to install it; a machine that has it runs factory-runner update."
+          gh release edit "$VERSION" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: runner-${{ github.run_number }}

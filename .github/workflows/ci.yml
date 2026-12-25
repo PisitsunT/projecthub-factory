@@ -56,6 +56,9 @@ jobs:
           NEON_AUTH_BASE_URL: https://auth.invalid/ci/auth
           NEON_AUTH_COOKIE_SECRET: placeholder-for-ci-builds-only-0000
 
+  runner-file:
+    uses: ./.github/workflows/runner-file.yml
+
   # Runs only once the repository has the NEON_PROJECT_ID variable, and never for a fork's pull request.
   regressions:
     if: >-
