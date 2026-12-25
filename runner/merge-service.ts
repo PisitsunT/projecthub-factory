@@ -1,16 +1,14 @@
-import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { db } from "../db/client";
-import { auditLog, jobs, type AuditRow } from "../db/schema";
 import { parseAssessment } from "../lib/assessment";
 import { wrongBase } from "../lib/base-branch";
 import type { RepoName } from "../lib/github/app";
 import { github, type MergeCandidate } from "../lib/github/pulls";
 import { DECISION_MARKER, fingerprint, prCommentBody, sourceCommentBody } from "../lib/merge-comments";
 import { blockedReason, mergeDecisionSchema, type MergeDecision, type MergeMethod, type MergeVia } from "../lib/merge-decision";
+import type { RunnerAudit } from "../lib/runner-api/jobs";
 import { parseJobs, sourceFor } from "../lib/sources";
 import type { Job } from "../lib/sources/types";
 import { runnerEventId } from "../lib/stages";
+import { api } from "./api";
 import { config } from "./config";
 import { postMerged } from "./ops";
 
@@ -47,27 +45,34 @@ function auditDetail({ outcome, reasons, autonomy }: MergeDecision) {
   }
 }
 
-type Tx = Pick<typeof db, "insert">;
+/** The audit row that goes in with a change to the job. */
+export const factoryAudit = (job: Job, at: Date, action: RunnerAudit["action"], headSha: string, detail: string, result: RunnerAudit["result"] = null, actor = "factory"): RunnerAudit => ({
+  at,
+  actor,
+  action,
+  target: job.pr_url!,
+  head_sha: headSha,
+  result,
+  detail: detail.slice(0, 2000),
+});
 
-export const auditFactory = (tx: Tx, job: Job, at: Date, action: AuditRow["action"], headSha: string, detail: string, result: AuditRow["result"] = null, actor = "factory") =>
-  tx.insert(auditLog).values({ id: randomUUID(), at, actor, action, job_id: job.id, target: job.pr_url!, head_sha: headSha, result, detail: detail.slice(0, 2000) });
+/** The job is still at the report the decision was made for. */
+const atReport = (job: Job) => ({ stage: "pr" as const, stage_event_id: job.stage_event_id });
 
 /** Who a merge is audited for: the factory for its own, the owner who approved it otherwise. */
 const actorOf = (via: MergeVia, decision: MergeDecision) => (via === "auto" ? "factory" : (decision.approvedBy ?? "factory"));
 
 /** Stores the decision unless the job left the report it was made for; audits it when it changed. */
 export async function storeDecision(job: Job, previous: MergeDecision | null, next: MergeDecision): Promise<"gone" | "same" | "changed"> {
-  return db.transaction(async (tx) => {
-    const updated = await tx
-      .update(jobs)
-      .set({ merge_decision: next })
-      .where(and(eq(jobs.id, job.id), eq(jobs.stage, "pr"), sql`${jobs.stage_event_id} is not distinct from ${job.stage_event_id}`))
-      .returning({ id: jobs.id });
-    if (updated.length === 0) return "gone";
-    if (sameDecision(previous, next)) return "same";
-    await auditFactory(tx, job, new Date(next.evaluatedAt), "merge_decided", next.headSha ?? "", auditDetail(next));
-    return "changed";
+  const same = sameDecision(previous, next);
+  const stored = await api("jobs.patch", {
+    id: job.id,
+    expect: atReport(job),
+    set: { merge_decision: next },
+    ...(!same && { audit: factoryAudit(job, new Date(next.evaluatedAt), "merge_decided", next.headSha ?? "", auditDetail(next)) }),
   });
+  if (!stored) return "gone";
+  return same ? "same" : "changed";
 }
 
 /**
@@ -88,10 +93,7 @@ export async function syncComments(job: Job, decision: MergeDecision): Promise<M
     comments.source = fingerprint(sourceBody);
   }
   if (comments.pr === decision.comments?.pr && comments.source === decision.comments?.source) return decision;
-  await db
-    .update(jobs)
-    .set({ merge_decision: sql`jsonb_set(${jobs.merge_decision}, '{comments}', ${JSON.stringify(comments)}::jsonb)` })
-    .where(eq(jobs.id, job.id));
+  await api("jobs.patch", { id: job.id, set: {}, decision: { comments } });
   return { ...decision, comments };
 }
 
@@ -109,8 +111,6 @@ function mergeSnapshot(decision: MergeDecision, sha: string, method: MergeMethod
     .join(" · ");
 }
 
-const notMerged = sql`not (coalesce(${jobs.merge_decision}, '{}'::jsonb) ? 'merged')`;
-
 /** Records the merge, starts the watch and posts the comments once; null when an earlier pass already recorded it. */
 async function recordMerge(job: Job, decision: MergeDecision, pull: MergeCandidate, method: MergeMethod, sha: string, via: MergeVia, now: number) {
   const at = new Date(now);
@@ -120,11 +120,11 @@ async function recordMerge(job: Job, decision: MergeDecision, pull: MergeCandida
     merged: { sha, method, at: at.toISOString(), base: pull.baseRef, title: pull.title, commits: pull.commits, via },
     watch: { state: "watching", until: new Date(now + config.factory.postMergeWatchMinutes * 60_000).toISOString(), failed: [], revertPr: null, reason: null },
   };
-  const recorded = await db.transaction(async (tx) => {
-    const updated = await tx.update(jobs).set({ merge_decision: next }).where(and(eq(jobs.id, job.id), notMerged)).returning({ id: jobs.id });
-    if (updated.length === 0) return false;
-    await auditFactory(tx, job, at, "merge_succeeded", pull.headSha, mergeSnapshot(decision, sha, method, via, job), "ok", actorOf(via, decision));
-    return true;
+  const recorded = await api("jobs.patch", {
+    id: job.id,
+    is: ["notMerged"],
+    set: { merge_decision: next },
+    audit: factoryAudit(job, at, "merge_succeeded", pull.headSha, mergeSnapshot(decision, sha, method, via, job), "ok", actorOf(via, decision)),
   });
   if (!recorded) return null;
   await postMerged(job.key, job.pr_url!, job.session_id ?? runnerEventId("merged", job.external_id));
@@ -134,12 +134,7 @@ async function recordMerge(job: Job, decision: MergeDecision, pull: MergeCandida
 /** Stores the intent to merge this head; null when the job left the report the decision was made for. */
 async function markMerging(job: Job, decision: MergeDecision, method: MergeMethod, via: MergeVia, now: number): Promise<MergeDecision | null> {
   const next: MergeDecision = { ...decision, merging: { headSha: decision.headSha!, method, at: new Date(now).toISOString(), via } };
-  const updated = await db
-    .update(jobs)
-    .set({ merge_decision: next })
-    .where(and(eq(jobs.id, job.id), eq(jobs.stage, "pr"), sql`${jobs.stage_event_id} is not distinct from ${job.stage_event_id}`, notMerged))
-    .returning({ id: jobs.id });
-  return updated.length === 0 ? null : next;
+  return (await api("jobs.patch", { id: job.id, expect: atReport(job), is: ["notMerged"], set: { merge_decision: next } })) ? next : null;
 }
 
 async function block(job: Job, decision: MergeDecision, detail: string) {
@@ -188,22 +183,8 @@ export async function mergeNow(job: Job, evaluated: MergeDecision, via: MergeVia
  * after the merge call; checkPullRequests may already have moved the job to merged. Only a merge
  * of the intended head by an App counts; anything else drops the intent.
  */
-export async function recoverMerges(machineId: string, only: string[] | undefined, now: number, changed: string[], errors: { key: string; error: string }[]) {
-  const rows = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(
-        and(
-          eq(jobs.machine_id, machineId),
-          inArray(jobs.stage, ["pr", "merged"]),
-          isNotNull(jobs.pr_url),
-          sql`${jobs.merge_decision} ? 'merging'`,
-          notMerged,
-          only ? inArray(jobs.key, only) : undefined,
-        ),
-      ),
-  );
+export async function recoverMerges(only: string[] | undefined, now: number, changed: string[], errors: { key: string; error: string }[]) {
+  const rows = parseJobs(await api("jobs.find", { held: "mine", stages: ["pr", "merged"], set: ["pr_url"], is: ["merging", "notMerged"], keys: only }));
   for (const job of rows) {
     try {
       const decision = storedDecision(job);
@@ -217,10 +198,7 @@ export async function recoverMerges(machineId: string, only: string[] | undefine
         if (recorded) changed.push(`${job.key}:merged`);
         continue;
       }
-      await db
-        .update(jobs)
-        .set({ merge_decision: sql`${jobs.merge_decision} - 'merging'` })
-        .where(and(eq(jobs.id, job.id), notMerged));
+      await api("jobs.patch", { id: job.id, is: ["notMerged"], set: {}, decision: { drop: "merging" } });
     } catch (error) {
       errors.push({ key: job.key, error: error instanceof Error ? error.message : String(error) });
     }

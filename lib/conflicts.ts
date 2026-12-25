@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne, notInArray, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, notInArray, or, type SQL } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema";
 import { jobs, runs } from "../db/schema";
@@ -20,8 +20,8 @@ export async function claimConflict(db: NodePgDatabase<typeof schema>, id: JobId
   return claimed.length > 0;
 }
 
-/** Hand-started runs: a PR and a job key, but no claimed job that the PR check would see. */
-export function unclaimedRunsWithPr(db: NodePgDatabase<typeof schema>) {
+/** Hand-started runs: a PR and a job key, but no claimed job that the PR check would see. `within` narrows them to a machine's reach. */
+export function unclaimedRunsWithPr(db: NodePgDatabase<typeof schema>, within?: SQL) {
   return db
     .select()
     .from(runs)
@@ -31,6 +31,7 @@ export function unclaimedRunsWithPr(db: NodePgDatabase<typeof schema>) {
         isNotNull(runs.job_key),
         or(isNull(runs.stage), ne(runs.stage, "merged")),
         notInArray(runs.job_key, db.select({ key: jobs.key }).from(jobs)),
+        within,
       ),
     );
 }

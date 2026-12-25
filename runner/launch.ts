@@ -11,7 +11,7 @@ import { baseImageBuild } from "./base-image";
 import { modalSecretName, parseDetail, repoImage } from "../lib/onboarding";
 import { RECIPE_PATH, UNMERGED_RECIPE_PATH, type Recipe } from "../lib/recipe";
 import { listThreads, showThread, startThread as t3Start } from "../lib/t3-client";
-import { PENDING } from "./binding";
+import { PENDING } from "../lib/binding";
 import { thisMachine } from "./heartbeat";
 import type { JobSource } from "../lib/sources/types";
 import type { Execution } from "../lib/execution";

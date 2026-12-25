@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import { transport } from "../lib/runner-api/transport";
 import { endpointOf, TEST_BRANCH_ENV, TEST_ENDPOINT_ENV } from "../lib/test-mode";
 
 const ENV_FILE = ".env.local";
@@ -26,3 +27,10 @@ for (const name of DB_VARS) {
   if (!url) refuse(`${name} is not set`);
   if (endpointOf(url) !== endpoint) refuse(`${name} targets ${endpointOf(url)}, not test branch ${branch} (${endpoint})`);
 }
+
+// The runner asks the panel for everything; here the same operations answer in this process, on the
+// test branch and through the same encoding. Loaded when first used, after a script has set its env.
+transport.send = async (name, body, machine) => {
+  const [{ serve }, { db }] = await Promise.all([import("../lib/runner-api/ops"), import("../db/client")]);
+  return serve(db, machine, name, body);
+};

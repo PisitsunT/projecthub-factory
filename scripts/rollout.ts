@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { loadLimits } from "../lib/config";
+import { CONFIG_PATH, loadLimits } from "../lib/config";
 import { runnerLogPath } from "../lib/platform";
 import { readRollout, ROLLOUT_PATH, startupVerdict, touchedInputs } from "../lib/rollout";
 import { imageProblem, IMAGE_BUNDLES, readSandboxImage } from "../lib/sandbox";
@@ -12,7 +12,7 @@ import { imageProblem, IMAGE_BUNDLES, readSandboxImage } from "../lib/sandbox";
 //   1. wait for Vercel's production deploy of origin/main, which also migrates the database
 //   2. refuse while this machine's runner has jobs in flight (--wait waits for them instead)
 //   3. stop the runner, pull main and bun install in the checkout
-//   4. bun run db:migrate
+//   4. connect this machine to the panel if it has no key yet, which asks for one from the Machines page
 //   5. redeploy the ingest Function when its bundle's inputs changed since the last rollout
 //   6. rebuild the sandbox image when its pins drifted or its bundles' inputs changed since it was built
 //   7. reinstall the runner and wait for its first clean tick
@@ -74,6 +74,15 @@ async function waitForVercel(sha: string) {
   });
 }
 
+/** The secrets this machine keeps for its runner, if it has any; the database password isn't one of them. */
+const loadEnv = () => existsSync(".env.local") && process.loadEnvFile(".env.local");
+
+/** The runner signs in to the panel with a key, which a machine from before there were keys doesn't have. */
+function connect() {
+  const config = existsSync(CONFIG_PATH) ? (JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as { machineKey?: string }) : {};
+  if (!config.machineKey) run("bun", ["scripts/connect-machine.ts"]);
+}
+
 /** This machine's jobs whose thread is working or stopping, counted as the runner counts them. */
 async function inFlight() {
   const { machineInFlight } = await import(join(checkout, "runner/ops.ts"));
@@ -96,7 +105,9 @@ async function beforePull() {
   await waitForVercel(target);
 
   process.chdir(checkout);
-  process.loadEnvFile(".env.local");
+  loadEnv();
+  // A rollout that stopped at this step is run again from the pulled checkout, which counts through the panel.
+  if (existsSync("scripts/connect-machine.ts")) connect();
   let busy = await inFlight();
   if (busy > 0 && !flag("--wait")) throw new StepError(`${busy} job(s) in flight on this machine; rerun with --wait to wait for them`);
   if (busy > 0) {
@@ -140,11 +151,11 @@ function changedSince(commit: string | undefined) {
 
 async function afterPull() {
   process.chdir(checkout);
-  process.loadEnvFile(".env.local");
+  loadEnv();
   const head = git("rev-parse", "HEAD");
   const last = readRollout();
 
-  run("bun", ["run", "db:migrate"]);
+  connect();
 
   const ingestChanged = changedSince(last?.commit);
   const ingestTouched = ingestChanged && touchedInputs(ingestChanged, bundleInputs(["functions/ingest/index.ts"]));

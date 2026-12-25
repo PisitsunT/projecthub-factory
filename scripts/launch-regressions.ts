@@ -11,7 +11,7 @@ const { jobId, sourceFor } = await import("../lib/sources");
 const { linearJob } = await import("./fixtures");
 const { createLinearAdapter } = await import("../lib/sources/linear");
 const { factorySchema, TEST_MACHINE_ID } = await import("../lib/config");
-const { canReclaim, canReclaimSql, stopDeliverable, stopDeliverableSql } = await import("../runner/binding");
+const { canReclaim, canReclaimSql, stopDeliverable, stopDeliverableSql } = await import("../lib/binding");
 const { and, sql } = await import("drizzle-orm");
 const { launchEntries, maybeStarted, MaybeStartedError, parseThreadId, startThread } = await import("../runner/launch");
 const { hosts, localHost } = await import("../lib/host");
@@ -37,7 +37,7 @@ try {
   assert.equal((await db.select().from(jobs).where(eq(jobs.key, id)))[0]!.t3_thread_id, "pending:1", "only the holder's marker is released");
   await releaseLaunch(id, "pending:1");
   assert.equal(await claimLaunch(id, "pending:3", slot), true, "a released job can launch again");
-  // The binding × stop state space (runner/binding.ts). Each cell checks the predicate, its SQL
+  // The binding × stop state space (lib/binding.ts). Each cell checks the predicate, its SQL
   // twin, what deliverStops does, and whether a retry claim may start a new attempt.
   const stop = { stage: "failed" as const, stage_event_id: `stop:${id}:1:x`, stop_event_id: `stop:${id}:1:x`, stage_summary: "Stopped: test." };
   const watchdogFail = { stage: "failed" as const, stage_event_id: `watchdog:${id}:1:x`, stop_event_id: null, stage_summary: "Watchdog." };

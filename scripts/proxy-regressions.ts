@@ -87,10 +87,10 @@ for (const who of ["admin", "added", "owner", "member", "viewer"] as const) {
 }
 
 const matcher = new RegExp(`^${config.matcher[0]}$`);
-for (const path of ["/", "/api/live/runs", "/api/live/jobs/FAC-7/stages", "/machines", "/projects", "/authors", "/auth/settings", "/auth/sign-in-evil", "/auth/sign-upx", "/auth/forbiddenx", "/favicon.icox", "/faviconxico", "/api/authx", "/api/slackx", "/_next/staticx", "/auth/sign-in.evil"]) {
+for (const path of ["/", "/api/live/runs", "/api/live/jobs/FAC-7/stages", "/machines", "/projects", "/authors", "/auth/settings", "/auth/sign-in-evil", "/auth/sign-upx", "/auth/forbiddenx", "/favicon.icox", "/faviconxico", "/api/authx", "/api/slackx", "/api/runnerx", "/_next/staticx", "/auth/sign-in.evil"]) {
   assert.ok(matcher.test(path), `the proxy guards ${path}`);
 }
-for (const path of ["/auth/sign-in", "/auth/sign-in/", "/auth/sign-in.rsc", "/auth/sign-in.segments/_tree.segment.rsc", "/auth/sign-up", "/auth/forbidden", "/api/auth/sign-in/email", "/api/slack/interactions", "/api/slack/commands", "/_next/static/chunk.js", "/_next/image", "/favicon.ico"]) {
+for (const path of ["/auth/sign-in", "/auth/sign-in/", "/auth/sign-in.rsc", "/auth/sign-in.segments/_tree.segment.rsc", "/auth/sign-up", "/auth/forbidden", "/api/auth/sign-in/email", "/api/slack/interactions", "/api/slack/commands", "/api/runner/jobs.find", "/_next/static/chunk.js", "/_next/image", "/favicon.ico"]) {
   assert.ok(!matcher.test(path), `the proxy lets ${path} through without a session`);
 }
 

@@ -1,7 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
-import { db } from "../db/client";
-import { auditLog, intents, jobs, type IntentRow } from "../db/schema";
-import { attemptBranch, parseBranch } from "../lib/factory";
+import type { IntentRow } from "../db/schema";
 import { github } from "../lib/github/pulls";
 import { ensureAwake } from "../lib/host";
 import { changesMessage, type CloseDetail, type FeedbackDetail, type RetryDetail, type ReviewComment } from "../lib/inbox";
@@ -9,6 +6,7 @@ import { parseJob, sourceFor } from "../lib/sources";
 import type { Job, JobId } from "../lib/sources/types";
 import { canTransition, runnerEventId } from "../lib/stages";
 import { requestedStop } from "../lib/stop";
+import { api } from "./api";
 import { claim, finishStop, IN_FLIGHT, postEvent, threads } from "./ops";
 
 // The inbox's actions on the job's own machine. Requested changes reach the thread once per
@@ -24,7 +22,7 @@ type Waiting = { waiting: string };
 export const REVIEW_WAIT_MS = 24 * 3_600_000;
 
 const readJob = async (id: JobId) => {
-  const [row] = await db.select().from(jobs).where(eq(jobs.id, id));
+  const [row] = await api("jobs.find", { ids: [id] });
   return row ? parseJob(row) : null;
 };
 
@@ -48,19 +46,11 @@ async function deliver(job: Job, feedback: FeedbackDetail): Promise<ChangesResul
   if ((await threads.state(job.t3_thread_id, host)) === "gone") {
     return { refused: "The job's thread is gone, so it can't take the feedback. Close the job, or retry the issue as a new attempt." };
   }
-  const claimed = await db
-    .update(jobs)
-    .set({ delivered_feedback_ids: sql`${jobs.delivered_feedback_ids} || ${JSON.stringify([feedback.id])}::jsonb`, updated_at: new Date() })
-    .where(and(eq(jobs.id, job.id), eq(jobs.stage, job.stage), sql`not (${jobs.delivered_feedback_ids} ? ${feedback.id})`))
-    .returning({ key: jobs.key });
-  if (claimed.length === 0) return { skipped: "already sent, or the job moved on" };
+  if (!(await api("jobs.claimFeedback", { id: job.id, feedback: feedback.id, stage: job.stage }))) return { skipped: "already sent, or the job moved on" };
   try {
     await threads.send(job.t3_thread_id!, changesMessage({ prUrl: job.pr_url, feedback, comments }), host);
   } catch (error) {
-    await db
-      .update(jobs)
-      .set({ delivered_feedback_ids: sql`${jobs.delivered_feedback_ids} - ${feedback.id}` })
-      .where(eq(jobs.id, job.id));
+    await api("jobs.releaseFeedback", { id: job.id, feedback: feedback.id });
     throw error;
   }
   if (mode !== "move") return { sent: job.key, moved: false };
@@ -90,20 +80,6 @@ export async function requestChanges(id: JobId | null, feedback: FeedbackDetail)
 type GithubFeedback = Extract<FeedbackDetail, { from: "github" }>;
 type ReviewIntent = Pick<IntentRow, "id" | "job_id" | "pr_url" | "created_at">;
 
-/** The job a review is about: by the intent's job, else its PR, else the attempt branch it was left on. */
-async function reviewedJob(intent: ReviewIntent, feedback: GithubFeedback) {
-  const byId = intent.job_id ? await readJob(intent.job_id) : null;
-  const [byPr] = !byId && intent.pr_url ? await db.select().from(jobs).where(eq(jobs.pr_url, intent.pr_url)) : [];
-  const key = parseBranch(feedback.branch)?.key;
-  const [byBranch] = !byId && !byPr && key ? await db.select().from(jobs).where(eq(jobs.key, key)) : [];
-  const row = byPr ?? byBranch;
-  const job = byId ?? (row ? parseJob(row) : null);
-  if (!job) return null;
-  // A review on an earlier attempt's PR is not for the attempt at work now.
-  if (job.pr_url ? job.pr_url !== intent.pr_url : feedback.branch !== undefined && feedback.branch !== attemptBranch(job.key, job.attempt)) return null;
-  return job;
-}
-
 /**
  * Forwards a person's GitHub review. Reviews keep coming once a PR is up, so one can land before
  * its job records the PR, while it waits on a question, or while its sandbox fails to wake; those
@@ -112,30 +88,35 @@ async function reviewedJob(intent: ReviewIntent, feedback: GithubFeedback) {
  * REVIEW_WAIT_MS of waiting the review is dropped with an audit row.
  */
 export async function forwardReview(intent: ReviewIntent, feedback: GithubFeedback, machineId: string, now = Date.now()): Promise<ChangesResult | Waiting> {
-  const job = await reviewedJob(intent, feedback);
-  if (!job) return { skipped: "the pull request is not a factory job's" };
-  // Owner routing sends the retry to the job's machine, the only one that reaches its thread.
-  if (intent.job_id !== job.id) await db.update(intents).set({ job_id: job.id }).where(eq(intents.id, intent.id));
+  // The intent names the job from here on, so owner routing sends the retry to the machine that reaches its thread.
+  const row = await api("intents.reviewedJob", { id: intent.id, job_id: intent.job_id, pr_url: intent.pr_url, branch: feedback.branch }, machineId);
+  if (!row) return { skipped: "the pull request is not a factory job's" };
+  // Out of this machine's reach, so its own machine also says when it waited too long.
+  if (row === "elsewhere") return { waiting: "the job runs on another machine" };
+  const job = parseJob(row);
   const result: ChangesResult | Waiting =
     job.machine_id && job.machine_id !== machineId
       ? { waiting: "the job runs on another machine" }
       : await deliver(job, feedback).catch((error: unknown) => ({ waiting: error instanceof Error ? error.message : String(error) }));
   if (!("waiting" in result) || now - intent.created_at.getTime() < REVIEW_WAIT_MS) return result;
   const detail = `@${feedback.reviewer}'s review never reached the agent: after 24 hours ${result.waiting}.`;
-  await db
-    .insert(auditLog)
-    .values({
-      id: `${intent.id}:dropped`,
-      at: new Date(now),
-      actor: `@${feedback.reviewer} on GitHub`,
-      action: "review_dropped",
-      job_id: job.id,
-      target: intent.pr_url ?? job.pr_url ?? job.url,
-      head_sha: "",
-      result: "refused",
-      detail: detail.slice(0, 2000),
-    })
-    .onConflictDoNothing();
+  await api(
+    "jobs.audit",
+    {
+      id: job.id,
+      row: {
+        id: `${intent.id}:dropped`,
+        at: new Date(now),
+        actor: `@${feedback.reviewer} on GitHub`,
+        action: "review_dropped",
+        target: intent.pr_url ?? job.pr_url ?? job.url,
+        head_sha: "",
+        result: "refused",
+        detail: detail.slice(0, 2000),
+      },
+    },
+    machineId,
+  );
   return { refused: detail };
 }
 
@@ -159,14 +140,15 @@ export async function closeJob(id: JobId, { actor, reason }: CloseDetail, now = 
       pr = pull.state === "open" ? "closed" : "already closed";
     }
     if (!failing) {
-      await db.update(jobs).set({ dismissed_at: now }).where(eq(jobs.id, job.id));
+      await api("jobs.patch", { id: job.id, set: { dismissed_at: now } });
       return { closed: job.key, pr };
     }
     const eventId = runnerEventId("stop", job.external_id, job.attempt, "closed", job.stage_event_id ?? job.stage);
     const summary = `Closed in the inbox by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}.`;
-    const [stopped] = await db
-      .update(jobs)
-      .set({
+    const stopped = await api("jobs.patch", {
+      id,
+      expect: { stage: job.stage, stage_event_id: job.stage_event_id },
+      set: {
         stage: "failed",
         stage_at: now,
         stage_summary: summary,
@@ -176,9 +158,8 @@ export async function closeJob(id: JobId, { actor, reason }: CloseDetail, now = 
         stop: requestedStop({ at: now, by: actor, reason: summary, reopen: false }),
         dismissed_at: now,
         updated_at: now,
-      })
-      .where(and(eq(jobs.id, id), eq(jobs.stage, job.stage), sql`${jobs.stage_event_id} is not distinct from ${job.stage_event_id}`))
-      .returning();
+      },
+    });
     if (!stopped) continue;
     await finishStop(parseJob(stopped));
     return { closed: job.key, pr };
@@ -204,10 +185,7 @@ export async function retryJob(id: JobId, { actor, attempt, note }: RetryDetail,
   const next = job.attempt + 1;
   const text = note.trim();
   if (text) {
-    await db
-      .update(jobs)
-      .set({ attempt_note: { attempt: next, text }, updated_at: new Date() })
-      .where(and(eq(jobs.id, job.id), eq(jobs.stage, "failed"), eq(jobs.attempt, job.attempt)));
+    await api("jobs.patch", { id: job.id, expect: { stage: "failed", attempt: job.attempt }, set: { attempt_note: { attempt: next, text }, updated_at: new Date() } });
   }
   const source = sourceFor(job.source);
   await source.requeue(job);

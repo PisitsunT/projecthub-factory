@@ -12,7 +12,7 @@ import { forbidInTest } from "../test-mode";
 import { OVERRIDE_GROUPS, type SourceOverrides } from "../ticket-overrides";
 import { hmacHex, sameHex, type IntentDraft, type Verdict } from "../webhooks";
 import { ATTACHMENTS_DIR, saveImages } from "./images";
-import { jobId, type SourceStateDraftOf } from "./shapes";
+import { jobId, type JobId, type SourceStateDraftOf } from "./shapes";
 import type { Job as AnyJob, FileDraft, FiledJob, ImageFile, LabelGroupSpec, Reply, ResumePlan, SourceAdapter, SourceWebhook } from "./types";
 import { SourceGoneError } from "./types";
 
@@ -161,11 +161,36 @@ export function linearOverrides(state: SourceStateDraftOf<"linear">): SourceOver
   return { harness: inGroup(OVERRIDE_GROUPS.harness), runsOn: inGroup(OVERRIDE_GROUPS.runsOn), repository: inGroup(OVERRIDE_GROUPS.repository) };
 }
 
-export type LinearDeps = {
-  client: LinearClient;
-  db: NodePgDatabase<typeof schema>;
-  limits: FactoryLimits;
+/** What the adapter keeps on the job about its issue: the comments it wrote, and the state it left the issue in. */
+export type LinearStore = {
+  comment(job: { id: JobId }, id: string): Promise<void>;
+  state(job: { id: JobId }, state: string, at?: Date): Promise<void>;
 };
+
+const commentIds = sql`coalesce(${jobs.source_state}->'factoryCommentIds', '[]'::jsonb)`;
+
+export const linearStore = (db: NodePgDatabase<typeof schema>): LinearStore => ({
+  async comment(job, id) {
+    await db
+      .update(jobs)
+      .set({
+        source_state: sql`jsonb_set(${jobs.source_state}, '{factoryCommentIds}', case when ${commentIds} ? ${id} then ${commentIds} else ${commentIds} || jsonb_build_array(${id}::text) end)`,
+      })
+      .where(eq(jobs.id, job.id));
+  },
+  async state(job, state, at) {
+    await db
+      .update(jobs)
+      .set({ source_state: sql`jsonb_set(${jobs.source_state}, '{state}', to_jsonb(${state}::text))`, ...(at && { updated_at: at }) })
+      .where(eq(jobs.id, job.id));
+  },
+});
+
+/** Where the shipped adapter keeps it; the runner, which has no database, sets its own. */
+export const linearRuntime = { store: async (): Promise<LinearStore> => linearStore((await import("../../db/client")).db) };
+
+export type LinearDeps = { client: LinearClient; limits: FactoryLimits } & ({ db: NodePgDatabase<typeof schema> } | { store: LinearStore });
+const storeOf = (deps: LinearDeps) => ("store" in deps ? deps.store : linearStore(deps.db));
 
 const runnerKey = (config = loadConfig()) => {
   if (!config.linearApiKey) throw new Error("the runner's config has no linearApiKey, so Linear is off");
@@ -174,8 +199,7 @@ const runnerKey = (config = loadConfig()) => {
 
 async function runtimeDeps(): Promise<LinearDeps> {
   const config = loadConfig();
-  const { db } = await import("../../db/client");
-  return { client: linearClient(runnerKey(config)), db, limits: config.factory };
+  return { client: linearClient(runnerKey(config)), store: await linearRuntime.store(), limits: config.factory };
 }
 
 type Team = Awaited<ReturnType<LinearClient["team"]>>;
@@ -221,25 +245,13 @@ const writeBackTable = (factoryLabel: string): Partial<Record<Stage, WriteBack>>
   merged: { state: "Done" },
 });
 
-const commentIds = sql`coalesce(${jobs.source_state}->'factoryCommentIds', '[]'::jsonb)`;
-
 /** Records the id before posting, so a crash in between can never make our own comment look like a reply. */
-async function postComment({ db, client }: LinearDeps, job: Job, id: string, body: string) {
-  await db
-    .update(jobs)
-    .set({
-      source_state: sql`jsonb_set(${jobs.source_state}, '{factoryCommentIds}', case when ${commentIds} ? ${id} then ${commentIds} else ${commentIds} || jsonb_build_array(${id}::text) end)`,
-    })
-    .where(eq(jobs.id, job.id));
-  await client.comment(job.writeback.issueId, id, body);
+async function postComment(deps: LinearDeps, job: Job, id: string, body: string) {
+  await storeOf(deps).comment(job, id);
+  await deps.client.comment(job.writeback.issueId, id, body);
 }
 
-async function recordState({ db }: LinearDeps, job: Job, state: string, extra: { updated_at?: Date } = {}) {
-  await db
-    .update(jobs)
-    .set({ source_state: sql`jsonb_set(${jobs.source_state}, '{state}', to_jsonb(${state}::text))`, ...extra })
-    .where(eq(jobs.id, job.id));
-}
+const recordState = (deps: LinearDeps, job: Job, state: string, at?: Date) => storeOf(deps).state(job, state, at);
 
 const ANNOUNCED = "In Progress";
 
@@ -299,7 +311,7 @@ export function createLinearAdapter(load: () => LinearDeps | Promise<LinearDeps>
           ? `Picked up by projecthub-factory again (attempt ${job.attempt}, branch ${attemptBranch(job.key, job.attempt)}).`
           : "Picked up by projecthub-factory.",
       );
-      await recordState(d, job, ANNOUNCED, { updated_at: new Date() });
+      await recordState(d, job, ANNOUNCED, new Date());
     },
 
     async writeBack(job, transition) {

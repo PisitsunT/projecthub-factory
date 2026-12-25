@@ -440,6 +440,22 @@ export const machines = pgTable("machines", {
   check("machines_project_check", sql`${t.project} is null or (${t.person} is null and not ${t.shared})`),
 ]);
 
+/**
+ * The key each machine's runner signs in to the panel with; see lib/machine-keys.ts. Its own table,
+ * since `machines` rows go to browsers. Only hashes are kept, and deleting a row revokes the key.
+ */
+export const machineKeys = pgTable("machine_keys", {
+  machine_id: text("machine_id")
+    .primaryKey()
+    .references(() => machines.id, { onDelete: "cascade" }),
+  key_hash: text("key_hash").notNull().unique(),
+  /** Of the token its hooks and sandboxes report to ingest with, which is derived from the key and opens nothing else. */
+  report_hash: text("report_hash").notNull().unique(),
+  created_at: ts("created_at").notNull().defaultNow(),
+  /** The email of whoever issued it. */
+  created_by: text("created_by").notNull(),
+});
+
 /** Factory-wide settings the panel edits; the one row has id "factory". */
 export const settings = pgTable("settings", {
   id: text("id").primaryKey(),

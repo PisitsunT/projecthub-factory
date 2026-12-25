@@ -418,6 +418,8 @@ try {
     assert.equal(await ops.claimLaunch(T.ann.key, "m1", slot(M.ben) as never), false);
     assert.equal(await ops.claimLaunch(T.ann.key, "m1", slot(M.ann) as never), true);
     await ops.releaseLaunch(T.ann.key, "m1");
+    assert.equal((await jobOf(jobId("board", T.ann.id))).machine_id, M.ann, "another machine can't release a launch it doesn't hold");
+    await db.update(jobs).set({ t3_thread_id: null, machine_id: null }).where(eq(jobs.key, T.ann.key));
     await db.update(machines).set({ shared: false }).where(eq(machines.id, TEST_MACHINE_ID));
   }
 

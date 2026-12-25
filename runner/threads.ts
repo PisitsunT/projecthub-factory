@@ -1,7 +1,7 @@
 import { z } from "zod";
+import { bindingOf } from "../lib/binding";
 import { HostGoneError, type JobHost } from "../lib/host";
 import type { ThreadState } from "../lib/watchdog";
-import { bindingOf } from "./binding";
 import { interruptThread, listSubagents, sendMessage, showThread as showCli, type InterruptOutcome, type SubagentThread } from "../lib/t3-client";
 
 /** What `t3 thread show` says about a thread: its state, the status of its last run, and its last assistant message. */

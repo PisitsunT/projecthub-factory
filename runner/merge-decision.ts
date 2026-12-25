@@ -1,7 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { and, eq, isNotNull, inArray } from "drizzle-orm";
-import { db } from "../db/client";
-import { auditLog, jobEvidence, jobs, type AuditRow, type RepoSettingsRow } from "../db/schema";
+import type { RepoSettingsRow } from "../db/schema";
 import { parseAssessment } from "../lib/assessment";
 import { wrongBase } from "../lib/base-branch";
 import { headEvidence, type EvidenceRow, type HeadEvidence, type PlannedCheck } from "../lib/evidence";
@@ -25,11 +22,12 @@ import {
   type RunnerVerification,
   type RunnerVerificationRecord,
 } from "../lib/merge-decision";
-import { readRepoSettings, resolvePolicy } from "../lib/settings";
+import type { RunnerAudit } from "../lib/runner-api/jobs";
+import { resolvePolicy } from "../lib/settings";
 import { parseJob, parseJobs, sourceFor } from "../lib/sources";
 import type { Job, JobId } from "../lib/sources/types";
-import { thisMachine } from "./heartbeat";
-import { mergeNow, recoverMerges, storeDecision, storedDecision, syncComments } from "./merge-service";
+import { api } from "./api";
+import { mergeNow,recoverMerges, storeDecision, storedDecision, syncComments } from "./merge-service";
 import { config } from "./config";
 import { ingestClient } from "./ops";
 import { runnerVerification, startVerification } from "./verify";
@@ -69,10 +67,7 @@ export function requiredChecks(rows: readonly RepoSettingsRow[], repo: string): 
 
 /** This attempt's evidence, one row per commit. */
 async function attemptEvidence(job: Job): Promise<EvidenceRow[]> {
-  const rows = await db
-    .select()
-    .from(jobEvidence)
-    .where(and(eq(jobEvidence.job_key, job.key), eq(jobEvidence.attempt, job.attempt)));
+  const rows = await api("jobs.evidence", { key: job.key, attempt: job.attempt });
   return rows.map((r) => ({ sha: r.sha, clean: r.clean, producer: r.producer, source: r.source, checks: r.checks, recordedAt: r.recorded_at }));
 }
 
@@ -134,18 +129,12 @@ function verificationRecord(job: Job, previous: MergeDecision | null, result: Ex
 }
 
 export async function decideMerges({ now = Date.now(), only }: { now?: number; only?: string[] } = {}) {
-  const machine = await thisMachine();
   const changed: string[] = [];
   const errors: { key: string; error: string }[] = [];
-  await recoverMerges(machine.id, only, now, changed, errors);
-  const rows = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(and(eq(jobs.machine_id, machine.id), eq(jobs.stage, "pr"), isNotNull(jobs.pr_url), only ? inArray(jobs.key, only) : undefined)),
-  );
+  await recoverMerges(only, now, changed, errors);
+  const rows = parseJobs(await api("jobs.find", { held: "mine", stages: ["pr"], set: ["pr_url"], keys: only }));
   if (rows.length === 0) return errors.length > 0 ? { changed, errors } : changed;
-  const policies = await readRepoSettings(db);
+  const policies = await api("repos.read");
   for (const job of rows) {
     try {
       const policy = resolvePolicy(policies, job.repo);
@@ -204,12 +193,12 @@ const APPROVED_IN = { inbox: "the inbox", run_detail: "run detail" } as const sa
  * asked, merge_failed when it stops. A replay after the merge finds it recorded and changes nothing.
  */
 export async function approveMerge(id: JobId, { actor, headSha, via }: ApproveDetail, now = Date.now()): Promise<Approval> {
-  const [row] = await db.select().from(jobs).where(eq(jobs.id, id));
+  const [row] = await api("jobs.find", { ids: [id] });
   if (!row) return { refused: `No job ${id}.` };
   const job = parseJob(row);
-  const audit = (action: AuditRow["action"], result: AuditRow["result"], head: string, detail: string) =>
-    db.insert(auditLog).values({ id: randomUUID(), at: new Date(now), actor, action, job_id: job.id, target: job.pr_url ?? job.url, head_sha: head, result, detail: `${detail} · via ${via}`.slice(0, 2000) });
-  const stop = async (result: Exclude<AuditRow["result"], "ok" | null>, head: string, outcome: Approval & ({ blocked: string } | { refused: string })) => {
+  const audit = (action: RunnerAudit["action"], result: RunnerAudit["result"], head: string, detail: string) =>
+    api("jobs.audit", { id: job.id, row: { at: new Date(now), actor, action, target: job.pr_url ?? job.url, head_sha: head, result, detail: `${detail} · via ${via}`.slice(0, 2000) } });
+  const stop = async (result: Exclude<RunnerAudit["result"], "ok" | null>, head: string, outcome: Approval & ({ blocked: string } | { refused: string })) => {
     await audit("merge_failed", result, head, "blocked" in outcome ? outcome.blocked : outcome.refused);
     return outcome;
   };
@@ -228,7 +217,7 @@ export async function approveMerge(id: JobId, { actor, headSha, via }: ApproveDe
   const person = mergeOnGithub(pr.files.map((f) => f.path));
   const blockers = [...(target ? [target] : []), ...(person ? [person] : []), ...approvalBlockers(pr)];
   if (blockers.length > 0) return stop("not_mergeable", detail.headSha, { blocked: blockers.join(" ") });
-  const policy = resolvePolicy(await readRepoSettings(db), job.repo);
+  const policy = resolvePolicy(await api("repos.read"), job.repo);
   const iso = new Date(now).toISOString();
   const approved: MergeDecision = {
     ...previous,
@@ -249,7 +238,7 @@ export async function approveMerge(id: JobId, { actor, headSha, via }: ApproveDe
   if (merged?.merged) return { merged: merged.merged.sha };
   if (merged) return stop("refused", detail.headSha, { blocked: merged.reasons.join(" ") });
   // The timer's own pass may have merged this head first.
-  const [after] = await db.select().from(jobs).where(eq(jobs.id, id));
+  const [after] = await api("jobs.find", { ids: [id] });
   const recorded = after && storedDecision(parseJob(after))?.merged;
   if (recorded) return { merged: recorded.sha };
   return stop("head_moved", detail.headSha, { refused: "The pull request changed while it was merging. Review it again." });

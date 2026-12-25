@@ -6,6 +6,10 @@ import { isRegisteredSource, jobId, SOURCE_SHAPES, type SourceShape } from "./sh
 import type { Job, JobSource, LabelGroupSpec, SourceAdapter } from "./types";
 
 export { jobId } from "./shapes";
+// For the runner's API (lib/runner-api) and the runner's end of it (runner/sources.ts).
+export { boardRuntime, createBoardAdapter } from "./board";
+export { ATTACHMENTS_DIR, saveImages } from "./images";
+export { linearRuntime, linearStore } from "./linear";
 
 // The runner, the panel and the ingest function reach a source only through its adapter, by the
 // job's `source`. Adding a source is an adapter and a shape here; nothing outside lib/sources changes.

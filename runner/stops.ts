@@ -1,11 +1,10 @@
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { db } from "../db/client";
-import { jobs, type JobRow } from "../db/schema";
+import type { JobRow } from "../db/schema";
+import { bindingOf } from "../lib/binding";
 import { hosts } from "../lib/host";
 import { parseJob, sourceFor } from "../lib/sources";
 import type { JobId } from "../lib/sources/shapes";
-import { parseStop, stopSchema, type StopRecord, type StopTimings } from "../lib/stop";
-import { bindingOf, stoppingSql } from "./binding";
+import { parseStop, type StopRecord, type StopTimings } from "../lib/stop";
+import { api } from "./api";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
 import { ACTIVE_RUN_STATUSES, threads, type InterruptOutcome, type SubagentThread, type ThreadActivity } from "./threads";
@@ -33,23 +32,7 @@ const ms = (iso: string) => new Date(iso).getTime();
 const message = (error: unknown) => (error instanceof Error ? error.message.split("\n")[0]! : String(error)).slice(0, 300);
 
 /** Writes `next` if the stored record is still `from`; false when another pass moved it first. */
-async function advance(id: JobId, from: StopRecord, next: StopRecord) {
-  const moved = await db
-    .update(jobs)
-    .set({ stop: stopSchema.parse(next) })
-    .where(
-      and(
-        eq(jobs.id, id),
-        sql`${jobs.stop}->>'state' = ${from.state}`,
-        sql`${jobs.stop}->>'requestedAt' = ${from.requestedAt}`,
-        sql`${jobs.stop}->>'checkedAt' is not distinct from ${from.checkedAt}`,
-        sql`${jobs.stop}->>'thread' is not distinct from ${from.thread}`,
-        sql`coalesce((${jobs.stop}->>'retries')::int, 0) = ${from.retries}`,
-      ),
-    )
-    .returning({ key: jobs.key });
-  return moved.length > 0;
-}
+const advance = (id: JobId, from: StopRecord, next: StopRecord) => api("jobs.advanceStop", { id, from, next });
 
 /**
  * Ends the stop. The source is reopened first, so a failure there leaves the stop pending and the
@@ -64,7 +47,7 @@ async function settle(row: JobRow, stop: StopRecord, state: "confirmed" | "uncon
 
 /** Records that the stop message reached `threadId`; a new binding starts the clock again. */
 export async function stopDelivered(id: JobId, threadId: string, now = Date.now()) {
-  const [row] = await db.select({ stop: jobs.stop }).from(jobs).where(eq(jobs.id, id));
+  const [row] = await api("jobs.find", { ids: [id] });
   const stop = parseStop(row?.stop);
   if (!stop || (stop.state !== "requested" && stop.thread === threadId)) return false;
   if (stop.state === "confirmed" || stop.state === "unconfirmed") return false;
@@ -183,10 +166,7 @@ async function step(row: JobRow, me: string, timings: StopTimings, now: number) 
  */
 export async function confirmStops({ only, now = Date.now(), timings = stopTimings() }: { only?: JobId[]; now?: number; timings?: StopTimings } = {}) {
   const me = (await thisMachine()).id;
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(and(stoppingSql, or(eq(jobs.machine_id, me), isNull(jobs.machine_id)), only ? inArray(jobs.id, only) : undefined));
+  const rows = await api("jobs.find", { held: "mine or free", is: ["stopping"], ids: only });
   const done: string[] = [];
   const errors: { key: string; error: string }[] = [];
   for (const row of rows) {
@@ -204,7 +184,7 @@ export type RetryStopResult = { retried: string } | { refused: string };
 
 /** The owner's Retry stop on an unconfirmed stop: interrupt again at once and give it a fresh timeout. */
 export async function retryStop(id: JobId, now = Date.now()): Promise<RetryStopResult> {
-  const [row] = await db.select().from(jobs).where(eq(jobs.id, id));
+  const [row] = await api("jobs.find", { ids: [id] });
   if (!row) return { refused: `No job ${id}.` };
   const stop = parseStop(row.stop);
   if (stop?.state !== "unconfirmed") return { refused: "The stop is not waiting on you." };

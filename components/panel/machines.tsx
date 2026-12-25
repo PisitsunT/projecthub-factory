@@ -21,7 +21,8 @@ import {
 import type { MachineOutcome } from "@/lib/machine-owner";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
-import { AddMachine } from "./add-machine";
+import { AddMachine, type Setup } from "./add-machine";
+import { MachineKey } from "./machine-key";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { Time, useNow } from "./time";
@@ -182,7 +183,7 @@ function Workspaces({ inventory }: { inventory: Inventory | null }) {
 }
 
 /** The facts that say whether the machine can take work, in one line under its name. */
-function Facts({ machine, inventory }: { machine: MachineRow; inventory: Inventory | null }) {
+function Facts({ machine, keyed, inventory }: { machine: MachineRow; keyed: boolean; inventory: Inventory | null }) {
   const t3 = known(inventory?.t3);
   const sha = known(inventory?.runnerSha);
   const connect = inventory ? known(inventory.connect) : null;
@@ -203,6 +204,10 @@ function Facts({ machine, inventory }: { machine: MachineRow; inventory: Invento
         <dt>Runner</dt>
         <dd className="font-mono">{sha ? sha.slice(0, 7) : "unknown"}</dd>
       </div>
+      <div className="flex gap-1.5">
+        <dt>Key</dt>
+        <dd className={cn(!keyed && "text-warning")}>{keyed ? "issued" : "none"}</dd>
+      </div>
       <div className="flex min-w-0 gap-1.5">
         <dt>ID</dt>
         <dd className="truncate font-mono text-faint">{machine.id}</dd>
@@ -221,7 +226,7 @@ function ownerText(machine: MachineRow, mine: boolean, project: string | undefin
 }
 
 /** Whose the machine is, with what the viewer can do about it. The live feed brings the change back. */
-function MachineOwner({ machine, me, projects }: { machine: MachineRow; me: string; projects: readonly ShareTarget[] }) {
+function MachineOwner({ machine, keyed, me, projects }: { machine: MachineRow; keyed: boolean; me: string; projects: readonly ShareTarget[] }) {
   const mayWork = useCan("work");
   const admin = useCan("admin");
   const access = useAccess();
@@ -229,6 +234,7 @@ function MachineOwner({ machine, me, projects }: { machine: MachineRow; me: stri
   const mine = machine.person === me;
   const isNew = machine.person === null && !machine.shared && machine.project === null;
   const mayShareIn = projects.length > 0 && (mine || (admin && isNew));
+  const mayKey = machine.project !== null ? projects.some((p) => p.id === machine.project) : mine ? mayWork : admin;
   const name = [...projects, ...(access?.projects ?? [])].find((p) => p.id === machine.project)?.name;
   const run = (send: (id: string) => Promise<MachineOutcome>) =>
     startTransition(async () => {
@@ -236,7 +242,7 @@ function MachineOwner({ machine, me, projects }: { machine: MachineRow; me: stri
       toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
     });
   return (
-    <span className="ml-auto flex items-center gap-2">
+    <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
       <Badge variant={mine ? "secondary" : "outline"} className="rounded-md font-normal">
         {ownerText(machine, mine, name)}
       </Badge>
@@ -280,11 +286,12 @@ function MachineOwner({ machine, me, projects }: { machine: MachineRow; me: stri
           Release
         </Button>
       )}
-    </span>
+      {mayKey && <MachineKey machine={machine} keyed={keyed} />}
+</span>
   );
 }
 
-function MachineSection({ machine, me, projects, now }: { machine: MachineRow; me: string; projects: readonly ShareTarget[]; now: number | null }) {
+function MachineSection({ machine, keyed, me, projects, now }: { machine: MachineRow; keyed: boolean; me: string; projects: readonly ShareTarget[]; now: number | null }) {
   const heartbeat = parseHeartbeat(machine.heartbeat);
   const inventory = parseInventory(machine.inventory);
   const online = now === null ? null : isOnline(machine.last_seen_at, now);
@@ -302,13 +309,17 @@ function MachineSection({ machine, me, projects, now }: { machine: MachineRow; m
               {online ? "Online" : "Offline"}
             </Badge>
           )}
-          <span className="text-xs text-muted-foreground">
-            Last heartbeat <Time date={machine.last_seen_at} />
-            {now !== null && ` · ${ago(now - machine.last_seen_at.getTime())}`}
-          </span>
-          <MachineOwner machine={machine} me={me} projects={projects} />
+          {machine.last_seen_at.getTime() === 0 ? (
+            <span className="text-xs text-muted-foreground">Its runner has not started yet</span>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              Last heartbeat <Time date={machine.last_seen_at} />
+              {now !== null && ` · ${ago(now - machine.last_seen_at.getTime())}`}
+            </span>
+          )}
+          <MachineOwner machine={machine} keyed={keyed} me={me} projects={projects} />
         </div>
-        <Facts machine={machine} inventory={inventory} />
+        <Facts machine={machine} keyed={keyed} inventory={inventory} />
       </header>
       {/* An offline machine's numbers are its last heartbeat's, so they fade. */}
       <div className={cn(online === false && "opacity-60")}>
@@ -319,7 +330,20 @@ function MachineSection({ machine, me, projects, now }: { machine: MachineRow; m
   );
 }
 
-export function Machines({ machines, me, projects, repoUrl }: { machines: Feed<MachineRow>; me: string; projects: readonly ShareTarget[]; repoUrl: string }) {
+/** `keyed` holds the ids of the machines that have a key; the page reads it again after a change. */
+export function Machines({
+  machines,
+  keyed,
+  me,
+  projects,
+  setup,
+}: {
+  machines: Feed<MachineRow>;
+  keyed: readonly string[];
+  me: string;
+  projects: readonly ShareTarget[];
+  setup: Setup;
+}) {
   const { rows, status } = useFeed(machines, "/api/live/machines");
   const mayWork = useCan("work");
   const now = useNow(CLOCK_TICK_MS);
@@ -342,7 +366,7 @@ export function Machines({ machines, me, projects, repoUrl }: { machines: Feed<M
 
   return (
     <>
-      <PanelHeader title="Machines" actions={mayWork && <AddMachine repoUrl={repoUrl} />} />
+      <PanelHeader title="Machines" actions={mayWork && <AddMachine setup={setup} />} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-6xl p-4 md:p-6">
           {rows.length === 0 ? (
@@ -361,7 +385,7 @@ export function Machines({ machines, me, projects, repoUrl }: { machines: Feed<M
                   </h2>
                   <div className="flex flex-col divide-y">
                     {of.map((machine) => (
-                      <MachineSection key={machine.id} machine={machine} me={me} projects={projects} now={now} />
+                      <MachineSection key={machine.id} machine={machine} keyed={keyed.includes(machine.id)} me={me} projects={projects} now={now} />
                     ))}
                   </div>
                 </section>

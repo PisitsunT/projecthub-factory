@@ -1,33 +1,30 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { db } from "../db/client";
-import { agents, jobs, runs, type JobRow, type RunRow } from "../db/schema";
-import { STAGES, type Stage, type Usage } from "../lib/events";
-import { allSources, jobId, parseJob, parseJobs, sourceFor } from "../lib/sources";
+import type { JobRow, RunRow } from "../db/schema";
+import { STAGES, type Usage } from "../lib/events";
+import { allSources, parseJob, parseJobs, sourceFor } from "../lib/sources";
 import { parseJobId, SOURCE_SHAPES } from "../lib/sources/shapes";
 import { SourceGoneError, type Job, type JobDraft, type JobId, type JobSource, type SourceAdapter } from "../lib/sources/types";
-import { canTransition, runnerEventId } from "../lib/stages";
+import { canTransition, IN_FLIGHT, runnerEventId } from "../lib/stages";
 import { subagentTranscripts, sumUsage, transcriptPathFor } from "../lib/transcript";
 import { checkoutRepo, cleanupRepo, cleanupSubagentWorktrees } from "../lib/worktrees";
 import { github } from "../lib/github/pulls";
-import { claimConflict, conflictMessage, unclaimedRunsWithPr } from "../lib/conflicts";
+import { conflictMessage } from "../lib/conflicts";
 import { attemptBranch, isJobKey, isMcpSession } from "../lib/factory";
 import { ownerNoteSection } from "../lib/inbox";
-import { attemptBranchSql } from "../lib/branch-sql";
 import { nudgeMessage, watch } from "../lib/watchdog";
 import { factoryPlaybook, jobExecution, kindSection } from "../lib/playbook";
 import { isTracked } from "../lib/harness";
 import { readHarnesses } from "../lib/t3-state";
-import { readSettings, resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
+import { resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
 import type { Execution } from "../lib/execution";
 import type { TicketRecord } from "../lib/ticket-overrides";
-import { mayRun } from "../lib/machine-owner";
-import { readPrefsOf } from "../lib/person-settings";
 import { NO_PREFS } from "../lib/personal-registry";
-import { readRegistry, registerRepos, routeRepo, type Registry } from "../lib/repositories";
+import { routeRepo, type Registry } from "../lib/repositories";
 import { ensureAwake, HostGoneError, hosts, isHibernated, WakeDeferredError, type JobHost } from "../lib/host";
 import { modalHost } from "../lib/modal-host";
 import { requestedStop } from "../lib/stop";
-import { canReclaimSql, heldStoppingSql, isStopped, PENDING, stopDeliverableSql, stoppingSql } from "./binding";
+import { isStopped } from "../lib/binding";
+import "./sources";
+import { api } from "./api";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
 import { leaseSlot, teardownSandbox } from "./lifecycle";
@@ -37,24 +34,17 @@ import { recordCodexUsage } from "./codex-usage";
 
 export { ingestClient, postEvent } from "./ingest-client";
 import { threads } from "./threads";
-import { claimReplies, qaBlock, resumeMessage } from "../lib/resume";
+import { qaBlock, resumeMessage } from "../lib/resume";
 
 // The factory's deterministic work. The runner calls these from webhook intents, its timer and
 // its startup reconcile; every one of them is idempotent, so calling one twice changes nothing.
 // Each acts only on this machine's jobs: another machine's thread, worktree and transcripts are
 // out of reach here, so its own runner watches, bills, writes back and stops them.
 
-export { config, threads };
+export { config, IN_FLIGHT, threads };
 
 hosts.sandbox = modalHost;
 
-const mine = async () => eq(jobs.machine_id, (await thisMachine()).id);
-
-/** The job is pinned to no other machine, and its person's jobs in its project may run here. */
-const launchableOn = (machineId: string) => mayRun(machineId, sql`${jobs.person}`, sql`${jobs.target_machine_id}`, sql`${jobs.project}`);
-
-/** Stages where a thread is working; waiting, pr, merged and failed free the slot. */
-export const IN_FLIGHT: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
 const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"));
 
 /**
@@ -66,13 +56,7 @@ const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"
  * such as a resume waiting for a fresh thread, has no thread to send back, but its merge counts.
  */
 export async function checkPullRequests({ only }: { only?: readonly string[] } = {}) {
-  const open = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(and(or(await mine(), isNull(jobs.machine_id)), isNotNull(jobs.pr_url), ne(jobs.stage, "merged"), only ? inArray(jobs.key, [...only]) : undefined))
-      .orderBy(asc(jobs.key)),
-  );
+  const open = parseJobs(await api("jobs.find", { held: "mine or free", set: ["pr_url"], not_merged_stage: true, keys: only }));
   const conflicts: string[] = [];
   const errors: { key: string; prUrl: string; error: string }[] = [];
   const each = async (key: string, prUrl: string, step: () => Promise<void>) =>
@@ -89,7 +73,7 @@ export async function checkPullRequests({ only }: { only?: readonly string[] } =
     });
   }
 
-  for (const run of (await unclaimedRunsWithPr(db)).filter((r) => !only || only.includes(r.job_key!))) {
+  for (const run of (await api("runs.unclaimed")).filter((r) => !only || only.includes(r.job_key!))) {
     await each(run.job_key!, run.pr_url!, async () => {
       if ((await github.pullRequest(run.pr_url!)).state === "merged") await postMerged(run.job_key!, run.pr_url!, run.session_id);
     });
@@ -121,8 +105,8 @@ async function sendBackForConflict(job: Job, head: string, base: string) {
   });
   if (!host) return false;
   const thread = await threads.state(job.t3_thread_id, host);
-  if (!(await claimConflict(db, job.id, head))) return false;
-  const release = () => db.update(jobs).set({ conflict_head: job.conflict_head }).where(eq(jobs.id, job.id));
+  if (!(await api("jobs.claimConflict", { id: job.id, head }))) return false;
+  const release = () => api("jobs.patch", { id: job.id, set: { conflict_head: job.conflict_head } });
 
   const now = Date.now();
   const eventId = runnerEventId("conflict", job.external_id, head);
@@ -165,7 +149,7 @@ const threadAlive = async (threadId: string | null, host: JobHost) => (await thr
  * the database before anything is sent, so a replayed or concurrent pass never delivers twice.
  */
 export async function resumeAnswered() {
-  const waiting = parseJobs(await db.select().from(jobs).where(and(await mine(), eq(jobs.stage, "waiting"))));
+  const waiting = parseJobs(await api("jobs.find", { held: "mine", stages: ["waiting"] }));
   const resumed: string[] = [];
   for (const job of waiting) {
     const source = sourceFor(job.source);
@@ -175,9 +159,10 @@ export async function resumeAnswered() {
     const now = new Date();
     if (plan.kind === "close") {
       const closed = runnerEventId("closed", plan.state);
-      await db
-        .update(jobs)
-        .set({
+      await api("jobs.patch", {
+        id: job.id,
+        expect: { stage: "waiting" },
+        set: {
           stage: "failed",
           stage_at: now,
           stage_summary: `Moved to ${plan.state} in ${SOURCE_SHAPES[job.source].label} while waiting; not resumed.`,
@@ -186,8 +171,8 @@ export async function resumeAnswered() {
           stage_event_id: closed,
           synced_event_id: closed,
           updated_at: now,
-        })
-        .where(and(eq(jobs.id, job.id), eq(jobs.stage, "waiting")));
+        },
+      });
       resumed.push(`${job.key}:closed`);
       continue;
     }
@@ -205,22 +190,19 @@ export async function resumeAnswered() {
     // A fresh thread launches in a fresh sandbox, so the dead one's sandbox, snapshot and slot go
     // first, as they are now: a wake replaced the snapshot with a sandbox and a slot.
     if (!alive) {
-      const [current] = await db.select().from(jobs).where(eq(jobs.id, job.id));
+      const [current] = await api("jobs.find", { ids: [job.id] });
       if (current) await teardownSandbox(current);
     }
     // A dead thread is unlinked in the same update that claims the replies, so the relaunch
     // cannot be lost to a later failure in this pass.
     const relaunch = alive ? undefined : qaBlock(plan.question, plan.answer);
-    if (!(await claimReplies(db, job.id, replyIds, plan.answer, now, relaunch))) continue;
+    if (!(await api("jobs.claimReplies", { id: job.id, replyIds, answer: plan.answer, at: now, relaunch }))) continue;
 
     if (alive) {
       try {
         await threads.send(job.t3_thread_id!, await withLocalImages(job.source, job.key, resumeMessage(source.describe(job), plan.question, plan.answer, factoryPlaybook(jobExecution(job)))), host);
       } catch (error) {
-        await db
-          .update(jobs)
-          .set({ delivered_reply_ids: job.delivered_reply_ids, answered_at: job.answered_at, answer: job.answer })
-          .where(eq(jobs.id, job.id));
+        await api("jobs.patch", { id: job.id, set: { delivered_reply_ids: job.delivered_reply_ids, answered_at: job.answered_at, answer: job.answer } });
         throw error;
       }
     }
@@ -246,16 +228,7 @@ export async function resumeAnswered() {
 
 /** Nudges stuck runs once, then fails them; see lib/watchdog.ts for when a run counts as stuck. */
 export async function watchdog() {
-  const working = await db
-    .select({
-      job: jobs,
-      // Only the current attempt's runs: an earlier attempt's thread must not keep a retry looking alive.
-      lastEventAt: sql<Date | null>`(select max(${runs.last_event_at}) from ${runs} where ${runs.job_key} = ${jobs.key} and ${runs.branch} = ${attemptBranchSql})`.mapWith(
-        (v: string | null) => (v ? new Date(v) : null),
-      ),
-    })
-    .from(jobs)
-    .where(and(await mine(), inArray(jobs.stage, IN_FLIGHT), or(isNotNull(jobs.t3_thread_id), isNotNull(jobs.session_id))));
+  const working = await api("jobs.working");
   const actions: string[] = [];
   const drivers = harnessDrivers();
   for (const { job, lastEventAt } of working) {
@@ -277,29 +250,21 @@ export async function watchdog() {
     );
     if (action.kind === "ok") continue;
     if (action.kind === "reset") {
-      await db.update(jobs).set({ nudged_at: null, nudged_stage: null }).where(eq(jobs.id, job.id));
+      await api("jobs.patch", { id: job.id, set: { nudged_at: null, nudged_stage: null } });
       continue;
     }
     if (action.kind === "nudge") {
-      const claimed = await db
-        .update(jobs)
-        .set({ nudged_at: now, nudged_stage: job.stage, updated_at: now })
-        .where(
-          and(
-            eq(jobs.id, job.id),
-            eq(jobs.stage, job.stage),
-            or(isNull(jobs.nudged_stage), ne(jobs.nudged_stage, job.stage)),
-          ),
-        )
-        .returning({ key: jobs.key });
-      if (claimed.length === 0) continue;
+      const claimed = await api("jobs.patch", {
+        id: job.id,
+        expect: { stage: job.stage },
+        differs: { nudged_stage: job.stage },
+        set: { nudged_at: now, nudged_stage: job.stage, updated_at: now },
+      });
+      if (!claimed) continue;
       try {
         await threads.send(job.t3_thread_id!, nudgeMessage(job.key, job.stage, action.idleMinutes, factoryPlaybook(jobExecution(job))), host);
       } catch (error) {
-        await db
-          .update(jobs)
-          .set({ nudged_at: job.nudged_at, nudged_stage: job.nudged_stage })
-          .where(eq(jobs.id, job.id));
+        await api("jobs.patch", { id: job.id, set: { nudged_at: job.nudged_at, nudged_stage: job.nudged_stage } });
         throw error;
       }
       actions.push(`${job.key}:nudged`);
@@ -327,18 +292,12 @@ export const jobTracked = (job: Pick<JobRow, "provider">, drivers: ReadonlyMap<s
 export async function watchdogFail(job: Pick<JobRow, "id" | "key" | "external_id" | "attempt" | "stage" | "stage_event_id" | "session_id">, reason: string, now = new Date()) {
   const eventId = runnerEventId("watchdog", job.external_id, job.attempt, job.stage_event_id ?? job.stage);
   const summary = `Watchdog stopped this run: ${reason}.`;
-  const failed = await db
-    .update(jobs)
-    .set({ stage: "failed", stage_at: now, stage_summary: summary, question: null, stage_event_id: eventId, updated_at: now })
-    .where(
-      and(
-        eq(jobs.id, job.id),
-        eq(jobs.stage, job.stage),
-        sql`${jobs.stage_event_id} is not distinct from ${job.stage_event_id}`,
-      ),
-    )
-    .returning({ key: jobs.key });
-  if (failed.length === 0) return false;
+  const failed = await api("jobs.patch", {
+    id: job.id as JobId,
+    expect: { stage: job.stage, stage_event_id: job.stage_event_id },
+    set: { stage: "failed", stage_at: now, stage_summary: summary, question: null, stage_event_id: eventId, updated_at: now },
+  });
+  if (!failed) return false;
   await postEvent({
     eventId,
     sessionId: job.session_id ?? runnerEventId("watchdog", job.external_id),
@@ -359,17 +318,7 @@ export async function watchdogFail(job: Pick<JobRow, "id" | "key" | "external_id
  * run whose sandbox is gone has no transcripts left to read; it is skipped and the rest go on.
  */
 export async function reconcileUsage({ only }: { only?: string[] } = {}) {
-  const recent = await db
-    .select({ run: runs, sandbox_id: jobs.sandbox_id, sandbox_snapshot: jobs.sandbox_snapshot, stage: jobs.stage })
-    .from(runs)
-    .leftJoin(jobs, eq(jobs.key, runs.job_key))
-    .where(
-      and(
-        isNotNull(runs.job_key),
-        gt(runs.last_event_at, new Date(Date.now() - 7 * 86_400_000)),
-        only ? inArray(runs.job_key, only) : undefined,
-      ),
-    );
+  const recent = await api("runs.recent", { keys: only });
   const fixed: string[] = [];
   for (const { run, sandbox_id, sandbox_snapshot, stage } of recent) {
     // A hibernated job's transcripts are in its snapshot; its thread is settled, so nothing is behind.
@@ -395,7 +344,7 @@ async function reconcileRun(run: RunRow, host: JobHost) {
   const usage = sumUsage(transcript);
   if (usage.model === "unknown") return false;
   const subagents = await subagentTranscripts(path, run.session_id, host);
-  const rows = await db.select().from(agents).where(eq(agents.session_id, run.session_id));
+  const rows = await api("runs.agents", run.session_id);
   const lags = (u: Usage, row: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number } | undefined) =>
     !row ||
     u.input > row.input_tokens ||
@@ -422,36 +371,18 @@ async function reconcileRun(run: RunRow, host: JobHost) {
 
 /**
  * Reports each job's new stage to its source. A job no machine holds can still move, as when its PR
- * merges, so every machine writes it back; source writes are keyed on the stage event, so two
- * machines writing the same one converge.
+ * merges, so every machine that may run it writes it back; source writes are keyed on the stage
+ * event, so two machines writing the same one converge.
  */
 export async function writeBack({ only }: { only?: readonly string[] } = {}) {
-  const pending = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(
-        and(
-          or(await mine(), isNull(jobs.machine_id)),
-          isNotNull(jobs.stage_event_id),
-          or(isNull(jobs.synced_event_id), ne(jobs.synced_event_id, jobs.stage_event_id)),
-          // A stop is written back once it is confirmed or marked unconfirmed, not while it is on its way.
-          sql`not ${stoppingSql}`,
-          only ? inArray(jobs.key, [...only]) : undefined,
-        ),
-      )
-      .orderBy(asc(jobs.key)),
-  );
+  // A stop is written back once it is confirmed or marked unconfirmed, not while it is on its way.
+  const pending = parseJobs(await api("jobs.find", { held: "mine or free", is: ["unsynced", "notStopping"], keys: only }));
   const synced: string[] = [];
   const gaveUp: { key: string; reason: string }[] = [];
   const failures = await eachJob(pending, async (job) => {
     const eventId = job.stage_event_id!;
-    const settle = () =>
-      // Only this event counts as synced; a newer one that landed meanwhile goes next pass.
-      db
-        .update(jobs)
-        .set({ synced_event_id: eventId })
-        .where(and(eq(jobs.id, job.id), eq(jobs.stage_event_id, eventId)));
+    // Only this event counts as synced; a newer one that landed meanwhile goes next pass.
+    const settle = () => api("jobs.patch", { id: job.id, expect: { stage_event_id: eventId }, set: { synced_event_id: eventId } });
     try {
       const written = await sourceFor(job.source).writeBack(job, { stage: job.stage, eventId });
       await settle();
@@ -491,22 +422,22 @@ const factoryRepos = async () => [...(await factoryCheckouts()).keys()];
 /** Adds this machine's checkouts to the repository registry; the first becomes the default when none is. */
 export async function registerCheckouts() {
   const repos = await factoryRepos();
-  await registerRepos(db, repos, `runner ${(await thisMachine()).name}`, new Date());
+  await api("repos.register", { repos, by: `runner ${(await thisMachine()).name}` });
   return repos;
 }
 
 /**
  * Claims ready jobs this machine has room for: its own working jobs plus the queued jobs no
  * machine holds yet in the repos it can launch stay under maxInFlight, so each machine queues only
- * what it could launch and the rest waits for one with room. The row insert is the claim; the
- * advisory lock serializes claimers. Each job goes to the repo its Repository label names, else to
+ * what it could launch and the rest waits for one with room. The panel does the claim itself
+ * (lib/runner-api/claim.ts). Each job goes to the repo its Repository label names, else to
  * the default repo (see lib/repositories.ts); with an empty registry, to this machine's first checkout.
  * A retry routes again from the labels the issue has now. A job pinned to a machine is claimed by that machine alone.
  */
 export async function claim({
   sources = allSources(),
   repos = factoryRepos,
-  registry = () => readRegistry(db),
+  registry = () => api("repos.read"),
 }: { sources?: readonly SourceAdapter<JobSource>[]; repos?: () => Promise<string[]>; registry?: () => Promise<Registry> } = {}) {
   const ready: { source: SourceAdapter<JobSource>; draft: JobDraft }[] = [];
   const failed: string[] = [];
@@ -531,120 +462,16 @@ async function claimDrafts(ready: readonly { source: SourceAdapter<JobSource>; d
   const targets = [...new Set([...checkouts, ...known.filter((r) => r.enabled).map((r) => r.repo)])];
   if (targets.length === 0) throw new Error("no repository is registered and factory.repos is empty, so there is no repository to claim work for");
   const targetOf = (source: SourceAdapter<JobSource>, draft: JobDraft) => routeRepo(source.overrides(draft.sourceState), known).repo ?? checkouts[0] ?? targets[0]!;
-  const { id: machineId } = await thisMachine();
-  const me = eq(jobs.machine_id, machineId);
-  return db.transaction(async (tx) => {
-    // The lock's name predates other sources; runners on older code take the same one.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
-    const [{ count }] = await tx
-      .select({ count: sql<number>`count(*)::int` })
-      .from(jobs)
-      .where(
-        or(
-          and(me, or(inArray(jobs.stage, IN_FLIGHT), stoppingSql)),
-          and(isNull(jobs.machine_id), eq(jobs.stage, "queued"), inArray(jobs.repo, targets), launchableOn(machineId)),
-        ),
-      );
-    let inFlight = count;
-    const claimed: string[] = [];
-    const asked = new Map<string, boolean>();
-    const runsHere = async ({ person, machineId: pinned }: JobDraft, repo: string) => {
-      if (!person) return true;
-      const project = known.find((r) => r.repo === repo)?.project_id ?? null;
-      const key = `${person} ${pinned ?? ""} ${project ?? ""}`;
-      if (!asked.has(key)) {
-        const { rows } = await tx.execute<{ ok: boolean }>(sql`select ${mayRun(machineId, sql`${person}::text`, sql`${pinned ?? null}::text`, sql`${project}::text`)} as ok`);
-        asked.set(key, rows[0]!.ok === true);
-      }
-      return asked.get(key)!;
-    };
-    for (const { source, draft } of ready) {
-      if (inFlight >= config.factory.maxInFlight) break;
-      if (draft.machineId && draft.machineId !== machineId) continue;
-      const target = targetOf(source, draft);
-      if (!(await runsHere(draft, target))) continue;
-      const now = new Date();
-      const inserted = await tx
-        .insert(jobs)
-        .values({
-          id: jobId(source.source, draft.externalId),
-          source: source.source,
-          external_id: draft.externalId,
-          key: draft.key,
-          title: draft.title,
-          url: draft.url,
-          description: draft.description,
-          repo: target,
-          target_machine_id: draft.machineId ?? null,
-          kind: draft.kind ?? null,
-          writeback: draft.writeback,
-          source_state: draft.sourceState,
-          // Unused, but NOT NULL without a default until migration 0034 has run.
-          budget_usd: 5,
-          claimed_at: now,
-          updated_at: now,
-        })
-        // A failed job that got its label back is retried as a fresh attempt on a new branch.
-        .onConflictDoUpdate({
-          target: jobs.id,
-          set: {
-            attempt: sql`${jobs.attempt} + 1`,
-            previous_failure: sql`${jobs.stage_summary}`,
-            stage: "queued",
-            stage_at: null,
-            stage_summary: null,
-            question: null,
-            pr_url: null,
-            stage_event_id: null,
-            synced_event_id: null,
-            t3_thread_id: null,
-            machine_id: null,
-            provider: null,
-            model: null,
-            execution: null,
-            ticket_overrides: null,
-            session_id: null,
-            nudged_at: null,
-            nudged_stage: null,
-            conflict_head: null,
-            resume_context: null,
-            stop_sent_to: null,
-            stop_event_id: null,
-            stop: null,
-            answered_at: null,
-            answer: null,
-            merge_assessment: null,
-            merge_decision: null,
-            title: draft.title,
-            url: draft.url,
-            description: draft.description,
-            repo: target,
-            target_machine_id: draft.machineId ?? null,
-            kind: draft.kind ?? null,
-            writeback: draft.writeback,
-            source_state: sql`${jobs.source_state} || excluded.source_state`,
-            claimed_at: now,
-            updated_at: now,
-          },
-          // No new attempt while a launch is pending or a stop is owed; see runner/binding.ts.
-          setWhere: canReclaimSql,
-        })
-        .returning({ key: jobs.key });
-      if (inserted.length === 0) continue;
-      inFlight++;
-      claimed.push(draft.key);
-    }
-    return { claimed, inFlight };
+  return api("jobs.claim", {
+    ready: ready.map(({ source, draft }) => ({ source: source.source, draft, target: targetOf(source, draft) })),
+    targets,
+    maxInFlight: config.factory.maxInFlight,
   });
 }
 
 /** Tells each queued job's source it was picked up; the adapter skips jobs it already announced. */
 export async function announceClaims() {
-  const queued = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), eq(jobs.stage, "queued")))
-    .orderBy(asc(jobs.claimed_at), asc(jobs.key));
+  const queued = await api("jobs.find", { held: "mine", stages: ["queued"], order: "claimed" });
   const failed = await eachJob(parseJobs(queued), (job) => sourceFor(job.source).announceClaim(job));
   // Thrown so the intent is retried and the timer reports it.
   if (failed.length > 0) throw new Error(`could not announce ${failed.join("; ")}`);
@@ -694,25 +521,7 @@ export async function withLocalImages(source: JobSource, key: string, text: stri
 }
 
 export async function toLaunch(machineId: string) {
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(
-      and(
-        // A waiting job whose thread died and whose question was answered relaunches too.
-        or(eq(jobs.stage, "queued"), and(eq(jobs.stage, "waiting"), isNotNull(jobs.resume_context))),
-        isNull(jobs.t3_thread_id),
-        isNull(jobs.session_id),
-        isNull(jobs.machine_id),
-        launchableOn(machineId),
-        // An earlier attempt's sandbox still holds its login until teardown hands it back.
-        isNull(jobs.sandbox_id),
-        isNull(jobs.sandbox_snapshot),
-        isNull(jobs.codex_slot),
-      ),
-    )
-    .orderBy(asc(jobs.claimed_at), asc(jobs.key));
-  return parseJobs(rows).map((job) => ({
+  return parseJobs(await api("jobs.toLaunch", null, machineId)).map((job) => ({
     job,
     key: job.key,
     sandbox_id: null,
@@ -726,14 +535,15 @@ export async function toLaunch(machineId: string) {
 }
 
 export async function cleanup(dryRun = false) {
-  const all = await db.select().from(jobs);
-  const byKey = new Map(all.map((j) => [j.key, j]));
+  const { jobs, elsewhere } = await api("jobs.states");
+  const byKey = new Map(jobs.map((j) => [j.key, j]));
+  const others = new Set(elsewhere);
   // One after the other: both edit the same repo's worktree list and refs, and git locks them.
   // Each on its own, so a repo GitHub or T3 cannot answer for still gets its subagent worktrees cleaned.
   const reports = [];
   const errors: { repo: string; step: string; error: string }[] = [];
   const steps = [
-    ["factory", (repo: string) => cleanupRepo(repo, byKey, config.factory.cleanupGraceDays, { dryRun })],
+    ["factory", (repo: string) => cleanupRepo(repo, byKey, config.factory.cleanupGraceDays, { dryRun, elsewhere: others })],
     ["subagents", (repo: string) => cleanupSubagentWorktrees(repo, config.factory.subagentIdleHours, { dryRun })],
   ] as const;
   for (const repo of config.factory.repos) {
@@ -758,11 +568,7 @@ export async function cleanup(dryRun = false) {
  * stop recorded while the launch was pending reaches the thread however the binding happened.
  */
 export async function bindThread(key: string, threadId: string) {
-  const [bound] = await db
-    .update(jobs)
-    .set({ t3_thread_id: threadId, updated_at: new Date() })
-    .where(eq(jobs.key, key))
-    .returning({ id: jobs.id });
+  const bound = await api("jobs.patch", { key, set: { t3_thread_id: threadId, updated_at: new Date() } });
   if (!bound) throw new Error(`No claimed job ${key}`);
   const stopped = await deliverStops(bound.id);
   return { bound: key, threadId, stopped: stopped.length > 0 };
@@ -770,7 +576,7 @@ export async function bindThread(key: string, threadId: string) {
 
 /** True when GitHub has finished computing mergeability for every open factory PR. */
 export async function pullRequestsSettled() {
-  const open = await db.select().from(jobs).where(and(await mine(), eq(jobs.stage, "pr"), isNotNull(jobs.pr_url)));
+  const open = await api("jobs.find", { held: "mine", stages: ["pr"], set: ["pr_url"] });
   for (const job of open) {
     if ((await github.pullRequest(job.pr_url!)).mergeable === "unknown") return false;
   }
@@ -792,7 +598,7 @@ export async function stopJob(id: JobId, detail: string) {
 
   // A stage report can land between the read and the claim; read again and retry the claim.
   for (let tries = 0; tries < 3; tries++) {
-    const [row] = await db.select().from(jobs).where(eq(jobs.id, id));
+    const [row] = await api("jobs.find", { ids: [id] });
     if (!row) return "not claimed";
     const job = parseJob(row);
     // Stopped already, perhaps by a retry whose side effects failed: finish them, they are idempotent.
@@ -806,9 +612,10 @@ export async function stopJob(id: JobId, detail: string) {
 
     const eventId = runnerEventId("stop", job.external_id, job.attempt, job.stage_event_id ?? job.stage);
     const now = new Date();
-    const [stopped] = await db
-      .update(jobs)
-      .set({
+    const stopped = await api("jobs.patch", {
+      id,
+      expect: { stage: job.stage, stage_event_id: job.stage_event_id },
+      set: {
         stage: "failed",
         stage_at: now,
         stage_summary: `Stopped: ${detail}.`,
@@ -818,9 +625,8 @@ export async function stopJob(id: JobId, detail: string) {
         stop_event_id: eventId,
         stop: requestedStop({ at: now, by: SOURCE_SHAPES[job.source].label, reason: detail, reopen }),
         updated_at: now,
-      })
-      .where(and(eq(jobs.id, id), eq(jobs.stage, job.stage), sql`${jobs.stage_event_id} is not distinct from ${job.stage_event_id}`))
-      .returning();
+      },
+    });
     if (!stopped) continue;
     return finishStop(parseJob(stopped));
   }
@@ -853,99 +659,61 @@ export type LaunchSlot = { id: string; repos: readonly string[]; maxInFlight: nu
 
 /** The harness new threads start on: the panel's saved settings, else this runner's config. */
 export async function effectiveHarness() {
-  return resolveHarness(await readSettings(db), config.factory);
+  return resolveHarness(await api("settings.read"), config.factory);
 }
 
 /** One read of the settings for a launch pass: the harness, and where threads start. */
 export async function launchSettings() {
-  const saved = await readSettings(db);
+  const saved = await api("settings.read");
   return { harness: resolveHarness(saved, config.factory), execution: resolveExecution(saved) };
 }
 
 /** What the people with these jobs set for their own, looked up by a job's person. */
 export async function prefsOf(people: readonly (string | null)[]) {
-  const found = await readPrefsOf(db, people.filter((p) => p !== null));
+  const found = new Map(await api("prefs.of", [...new Set(people.filter((p) => p !== null))]));
   return (person: string | null) => (person ? found.get(person) : undefined) ?? NO_PREFS;
 }
 
 /**
  * Marks a queued job as being launched by this machine, as one compare-and-set: false when another
  * launch or machine holds the job, it is pinned to another machine, the machine has no checkout of its repo, or the machine is full.
- * The capacity count is read in the same statement, which holds because one machine runs one
- * runner and its launches run one at a time. The harness, where it runs and the ticket's overrides
+ * The harness, where it runs and the ticket's overrides
  * are recorded with the marker, so a launch that launch recovery binds later still says what it ran on.
  */
-export async function claimLaunch(
+export const claimLaunch = (
   key: string,
   marker: string,
-  machine: LaunchSlot,
+  { id, repos, maxInFlight }: LaunchSlot,
   harness?: HarnessChoice,
   where?: { execution: Execution; ticket: TicketRecord | null; base?: string },
-) {
-  if (machine.repos.length === 0) return false;
-  const working = sql.join(IN_FLIGHT.map((stage) => sql`${stage}`), sql`, `);
-  const claimed = await db
-    .update(jobs)
-    .set({
-      t3_thread_id: marker,
-      machine_id: machine.id,
-      ...(harness && { provider: harness.provider, model: harness.model }),
-      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null }),
-    })
-    .where(
-      and(
-        eq(jobs.key, key),
-        isNull(jobs.t3_thread_id),
-        isNull(jobs.session_id),
-        isNull(jobs.machine_id),
-        launchableOn(machine.id),
-        inArray(jobs.repo, [...machine.repos]),
-        sql`(select count(*) from jobs held where held.machine_id = ${machine.id} and (held.stage in (${working}) or ${heldStoppingSql})) < ${machine.maxInFlight}`,
-      ),
-    )
-    .returning({ key: jobs.key });
-  return claimed.length > 0;
-}
+) => api("jobs.claimLaunch", { key, marker, repos, maxInFlight, harness: harness && { provider: harness.provider, model: harness.model }, where }, id);
 
 /** Clears a launch that made no thread, with any sandbox and login slot it held; the caller ends the sandbox first. */
 export async function releaseLaunch(key: string, marker: string) {
-  await db
-    .update(jobs)
-    .set({ t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, base_branch: null, sandbox_id: null, codex_slot: null })
-    .where(and(eq(jobs.key, key), eq(jobs.t3_thread_id, marker)));
+  await api("jobs.patch", {
+    key,
+    expect: { t3_thread_id: marker },
+    set: { t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, base_branch: null, sandbox_id: null, codex_slot: null },
+  });
 }
 
 /** Leases a free login slot to a launch that holds its marker; undefined when every slot is held. */
-export const leaseCodexSlot = (key: string, marker: string, slots: readonly string[]) =>
-  leaseSlot(and(eq(jobs.key, key), eq(jobs.t3_thread_id, marker)), slots);
+export const leaseCodexSlot = (key: string, marker: string, slots: readonly string[]) => leaseSlot({ key, expect: { t3_thread_id: marker } }, slots);
 
 /** Records the harness a launch fell back to after its sandbox refused the one it was claimed with. */
 export async function recordHarness(key: string, marker: string, { provider, model }: HarnessChoice) {
-  await db.update(jobs).set({ provider, model }).where(and(eq(jobs.key, key), eq(jobs.t3_thread_id, marker)));
+  await api("jobs.patch", { key, expect: { t3_thread_id: marker }, set: { provider, model } });
 }
 
 export async function recordSandbox(key: string, marker: string, sandboxId: string) {
-  const recorded = await db
-    .update(jobs)
-    .set({ sandbox_id: sandboxId })
-    .where(and(eq(jobs.key, key), eq(jobs.t3_thread_id, marker)))
-    .returning({ key: jobs.key });
-  if (recorded.length === 0) throw new Error(`${key} no longer holds launch ${marker}`);
+  const recorded = await api("jobs.patch", { key, expect: { t3_thread_id: marker }, set: { sandbox_id: sandboxId } });
+  if (!recorded) throw new Error(`${key} no longer holds launch ${marker}`);
 }
 
-export async function machineInFlight(machineId: string) {
-  const [{ count }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(jobs)
-    .where(and(eq(jobs.machine_id, machineId), or(inArray(jobs.stage, IN_FLIGHT), stoppingSql)));
-  return count;
-}
+export const machineInFlight = (machineId: string) => api("jobs.inFlight", null, machineId);
 
 export async function pendingLaunches() {
-  const rows = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), sql`${jobs.t3_thread_id} like ${`${PENDING}%`}`));
+  const rows = await api("jobs.find", { held: "mine", is: ["pendingLaunch"] });
   return rows.map((i) => ({
     key: i.key,
     repo: i.repo,
@@ -965,18 +733,11 @@ export async function pendingLaunches() {
  * ended and interrupts what does not.
  */
 export async function deliverStops(id?: JobId) {
-  const due = await db
-    .select()
-    .from(jobs)
-    .where(and(await mine(), stopDeliverableSql, id ? eq(jobs.id, id) : undefined));
+  const due = await api("jobs.find", { held: "mine", is: ["stopDeliverable"], ids: id && [id] });
   const delivered: string[] = [];
   for (const job of due) {
     const threadId = job.t3_thread_id!;
-    const [claimed] = await db
-      .update(jobs)
-      .set({ stop_sent_to: threadId })
-      .where(and(eq(jobs.id, job.id), eq(jobs.t3_thread_id, threadId), sql`${jobs.stop_sent_to} is distinct from ${threadId}`))
-      .returning({ key: jobs.key });
+    const claimed = await api("jobs.patch", { id: job.id, expect: { t3_thread_id: threadId }, differs: { stop_sent_to: threadId }, set: { stop_sent_to: threadId } });
     if (!claimed) continue;
     // A hibernated thread settled before its sandbox was snapshotted, and teardown discards it: nothing to stop.
     if (isHibernated(job)) {
@@ -994,10 +755,7 @@ export async function deliverStops(id?: JobId) {
         );
       }
     } catch (error) {
-      await db
-        .update(jobs)
-        .set({ stop_sent_to: job.stop_sent_to })
-        .where(and(eq(jobs.id, job.id), eq(jobs.stop_sent_to, threadId)));
+      await api("jobs.patch", { id: job.id, expect: { stop_sent_to: threadId }, set: { stop_sent_to: job.stop_sent_to } });
       throw error;
     }
     await stopDelivered(job.id, threadId);
@@ -1025,9 +783,8 @@ export async function reconcileStops({
   const stopped: { key: string; reason: string; result: string }[] = [];
   const unknown: string[] = [];
   for (const source of sources) {
-    // A job no machine holds yet has no thread, so any machine may record its stop.
-    const unfinished = and(eq(jobs.source, source.source), inArray(jobs.stage, STOPPABLE), or(await mine(), isNull(jobs.machine_id)));
-    const open = parseJobs(await db.select().from(jobs).where(only ? and(unfinished, inArray(jobs.id, only)) : unfinished));
+    // A job no machine holds yet has no thread, so any machine that may run it may record its stop.
+    const open = parseJobs(await api("jobs.find", { held: "mine or free", source: source.source, stages: STOPPABLE, ids: only }));
     if (open.length === 0) continue;
     let wanted: Awaited<ReturnType<typeof source.stopWanted>>;
     try {

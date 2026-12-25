@@ -43,7 +43,8 @@ export const boardRuntime = {
   closeIssue: async (repo: string, number: number) => (await import("../github/issues")).closeIssue(repo as RepoName, number),
 };
 
-export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<"board"> {
+/** `closeIssue` ends the GitHub issue a merged task came from; the runner's API hands that to the runner, which holds the App's key. */
+export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (repo: string, number: number): Promise<unknown> => boardRuntime.closeIssue(repo, number)): SourceAdapter<"board"> {
   let loaded: Db | undefined;
   const database = async () => (loaded ??= await load());
 
@@ -110,7 +111,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>): SourceAdapter<
       if (action.status) await setStatus(job.external_id, action.status, stage === "merged" ? undefined : ne(tasks.status, "canceled"));
       // Last, so GitHub being down holds back nothing on the Board; the write-back is then tried again.
       const issue = stage === "merged" && task.issue_url ? issueRef(task.issue_url) : undefined;
-      if (issue) await boardRuntime.closeIssue(issue.repo, issue.number);
+      if (issue) await closeIssue(issue.repo, issue.number);
       return true;
     },
 

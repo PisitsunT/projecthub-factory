@@ -5,7 +5,9 @@ import nextTs from "eslint-config-next/typescript";
 const LINEAR = "Only the Linear adapter (lib/sources/linear.ts) may import the Linear client. Go through sourceFor(source).";
 const ADAPTER = "Only lib/sources may import a source adapter. Go through sourceFor(job.source), allSources() or panelSource() from lib/sources.";
 const NAMED = "Pick the source from the job, as in sourceFor(job.source); only lib/sources names a source.";
-const SUFFIX = "(\\.[jt]s|/index(\\.[jt]s)?)?$";
+const DATABASE = "The runner has no database access. Add an operation to lib/runner-api and call it through runner/api.ts.";
+const CLIENT = "^((@/|(\\.\\.?/)+)db/client(\\.[jt]s)?|pg)$";
+const SUFFIX ="(\\.[jt]s|/index(\\.[jt]s)?)?$";
 const ANYWHERE = "^(@/|(\\.\\.?/)+)lib/linear";
 // Every module in lib/sources except the boundary itself: index, shapes and types.
 const ADAPTERS = "^(@/lib/|(\\.\\.?/)+(lib/)?)sources/(?!(index|shapes|types)(\\.[jt]s)?$)[^/]+$";
@@ -16,9 +18,13 @@ const dynamicImports = (regex, message) => [
   { selector: `CallExpression[callee.name='require'] > ${literal(regex)}.arguments`, message },
 ];
 
-/** The import boundaries for a set of files: the Linear client by these prefixes, and optionally adapter modules and sources named by a literal. */
-const boundary = ({ linear, adapters = false, named = false }) => {
-  const paths = [...linear.map((prefix) => ({ regex: prefix + SUFFIX, message: LINEAR })), ...(adapters ? [{ regex: ADAPTERS, message: ADAPTER }] : [])];
+/** The import boundaries for a set of files: the Linear client by these prefixes, and optionally adapter modules, sources named by a literal, and the database client. */
+const boundary = ({ linear, adapters = false, named = false, database = false }) => {
+  const paths = [
+    ...linear.map((prefix) => ({ regex: prefix + SUFFIX, message: LINEAR })),
+    ...(adapters ? [{ regex: ADAPTERS, message: ADAPTER }] : []),
+    ...(database ? [{ regex: CLIENT, message: DATABASE }] : []),
+  ];
   return {
     "no-restricted-imports": ["error", { patterns: paths }],
     "no-restricted-syntax": [
@@ -48,6 +54,7 @@ const eslintConfig = defineConfig([
     "convex/_generated/**",
   ]),
   { rules: boundary({ linear: [ANYWHERE], adapters: true, named: true }) },
+  { files: ["runner/**/*.ts"], rules: boundary({ linear: [ANYWHERE], adapters: true, named: true, database: true }) },
   { files: ["lib/*.ts"], rules: boundary({ linear: [ANYWHERE, "^\\./linear"], adapters: true, named: true }) },
   { files: ["lib/sources/**/*.ts"], rules: boundary({ linear: [ANYWHERE, "^\\.\\./linear"] }) },
   // Regressions drive adapters directly with fake clients.

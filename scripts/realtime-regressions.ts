@@ -2,7 +2,7 @@ import "./test-guard";
 import assert from "node:assert/strict";
 import type { LiveQueryError, LiveQueryState } from "@neon/realtime/client";
 
-const { keepSubscribed } = await import("../runner/realtime");
+const { keepRenewed, keepSubscribed } =await import("../runner/realtime");
 
 // A client that, like @neon/realtime's, fails every later subscription once its connection failed.
 class FakeClient {
@@ -112,5 +112,30 @@ assert.equal(clients.at(-1)!.closed, true, "close closes the current client");
 clients.at(-1)!.subscriptions.forEach((s) => s.set(errorState("protocol_error")));
 assert.equal(timers.length, 0, "nothing restarts after close");
 assert.ok(logged.some((l) => l.status === "restarting" && l.code === "protocol_error"), "a restart is logged with its cause");
+
+// The panel seals the queries, so the runner asks it for new ones halfway to their end.
+{
+  let [now, closed, expires] = [1_000_000, false, 0];
+  let renewals = 0;
+  const due: { run: () => void; ms: number }[] = [];
+  const said: Record<string, unknown>[] = [];
+  let answer: () => Promise<number> = async () => expires;
+  const next = async () => {
+    due.shift()!.run();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  keepRenewed({ renew: () => (renewals++, answer()), closed: () => closed, log: (d) => void said.push(d), schedule: (run, ms) => void due.push({ run, ms }), now: () => now }, now + 300_000);
+  assert.deepEqual(due.map((d) => d.ms), [150_000], "halfway to the end");
+  now += 150_000;
+  expires = now + 100_000;
+  await next();
+  assert.deepEqual([renewals, due.map((d) => d.ms)], [1, [50_000]], "and again halfway to the next one");
+  answer = async () => Promise.reject(new Error("401"));
+  await next();
+  assert.deepEqual([due.map((d) => d.ms), said.length], [[15_000], 1], "a refused renewal is logged and tried again soon");
+  closed = true;
+  await next();
+  assert.deepEqual([renewals, due.length], [2, 0], "a closed connection renews nothing");
+}
 
 console.log("realtime regressions passed");

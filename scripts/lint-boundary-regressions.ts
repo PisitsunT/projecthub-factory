@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ESLint } from "eslint";
 
 // The source boundary as ESLint enforces it: outside lib/sources nothing imports an adapter or the
-// Linear client, and nothing picks a source by name.
+// Linear client, and nothing picks a source by name. And the runner's: it never opens the database.
 const root = join(import.meta.dirname, "..");
 const eslint = new ESLint({ cwd: root });
 const messages = async (file: string, code: string) =>
@@ -20,7 +20,12 @@ const cases: { file: string; code: string; want: string[] }[] = [
   { file: "runner/x.ts", code: 'import { linearClient } from "../lib/linear";\nvoid linearClient;\n', want: RESTRICTED },
   { file: "runner/x.ts", code: 'import { sourceFor } from "../lib/sources";\nexport const s = sourceFor("linear");\n', want: SYNTAX },
   { file: "app/x.ts", code: 'import { sourceFor } from "@/lib/sources";\nexport const s = sourceFor(`linear`);\n', want: SYNTAX },
+  { file: "runner/x.ts", code: 'import { db } from "../db/client";\nvoid db;\n', want: RESTRICTED },
+  { file: "runner/x.ts", code: 'export const m = import("../db/client");\n', want: SYNTAX },
+  { file: "runner/x.ts", code: 'import { Pool } from "pg";\nvoid Pool;\n', want: RESTRICTED },
   // What the boundary allows.
+  { file: "runner/x.ts", code: 'import type { JobRow } from "../db/schema";\nexport const s = (job: JobRow) => job.key;\n', want: [] },
+  { file: "lib/x.ts", code: 'import { db } from "../db/client";\nvoid db;\n', want: [] },
   { file: "runner/x.ts", code: 'import { sourceFor } from "../lib/sources";\nimport type { Job } from "../lib/sources/types";\nexport const s = (job: Job) => sourceFor(job.source);\n', want: [] },
   { file: "app/x.ts", code: 'import { sourceLink } from "@/lib/sources/shapes";\nvoid sourceLink;\n', want: [] },
   { file: "lib/sources/index.ts", code: 'import { linear } from "./linear";\nexport const s = linear;\n', want: [] },

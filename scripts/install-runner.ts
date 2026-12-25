@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { loadConfig } from "../lib/config";
+import { identify } from "../lib/machine-id";
 import { isLinux, isWindows, runnerLogPath } from "../lib/platform";
 import { installRunnerLinux } from "./install-runner-linux";
 import { installRunnerWindows } from "./install-runner-windows";
@@ -30,12 +32,13 @@ const loaded = () => {
   }
 };
 
-/** What to enter on the panel's Machines page to make this machine yours; a config that can't be read doesn't fail the install. */
+/** Which machine this is on the panel's Machines page, and whether its runner can sign in there; a config that can't be read doesn't fail the install. */
 async function printMachineId() {
   try {
-    const { thisMachine } = await import("../runner/heartbeat");
-    const { id, name } = await thisMachine();
-    console.log(`machine ID ${id} (${name}); add it on the panel's Machines page`);
+    const { factory, machineKey } = loadConfig();
+    const { id, name } = await identify(factory.machineId);
+    console.log(`machine ID ${id} (${name})`);
+    if (!machineKey) console.log("It has no key, so its runner stops at once. Run: bun scripts/connect-machine.ts");
   } catch (error) {
     console.log(`machine ID unknown: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -102,5 +105,3 @@ const wasLoaded = loaded();
 if (changed || !wasLoaded) launchctl("bootstrap", domain, plistPath);
 console.log(`${changed ? "installed" : wasLoaded ? "unchanged" : "loaded"} ${LABEL}; log ${logPath}`);
 await printMachineId();
-// The database client the import above opens would keep this process alive.
-process.exit(0);

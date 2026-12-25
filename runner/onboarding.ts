@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../db/client";
-import { repoSettings, type RepoSettingsRow } from "../db/schema";
+import type { RepoSettingsRow } from "../db/schema";
 import type { RepoName } from "../lib/github/app";
 import { baseBranch, withBaseBranch } from "../lib/base-branch";
 import { fileOnBranch } from "../lib/github/installation";
@@ -41,11 +39,12 @@ import { recipeHash, sha256 } from "../lib/recipe-hash";
 import { builtVersions, GITHUB_TOKEN_PATH, imageProblem, REPO_DIR, type SandboxImage } from "../lib/sandbox";
 import { matchesAny } from "../lib/globs";
 import type { RepoPushDetail } from "../lib/webhooks";
+import { api, PanelError } from "./api";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
 import { startThread } from "./launch";
 import { launchSettings } from "./ops";
-import { leasedSlots, loginFailed, TOKEN_REFRESH_MS, uniqueViolation, writeBackLogin } from "./lifecycle";
+import { leasedSlots, loginFailed, TOKEN_REFRESH_MS, writeBackLogin } from "./lifecycle";
 import { cloneRepo, CodexLoginError, sandboxHarness, sandboxRuntime, sandboxSecrets, setupSandbox, usableSlots, writeGithubToken } from "./sandbox";
 import { threads } from "./threads";
 
@@ -90,28 +89,38 @@ const resultSchema = z.union([
   z.object({ failed: z.string() }),
 ]);
 
-type Change = { state?: OnboardingState | null; detail: OnboardingDetail };
+type Change = { state?: OnboardingState | null; detail: OnboardingDetail; requireBugbot?: boolean };
 type StartedRun = OnboardingRun & { sandboxId: string };
 const hasSandbox = (run: OnboardingRun): run is StartedRun => run.sandboxId !== undefined;
 
 /** Repos whose agent run this runner is creating a sandbox for. */
 const starting = new Set<string>();
 
-/** Reads the row under a lock and writes what `change` returns; null leaves it as it is. */
+const readRow = async (repo: string) => (await api("repos.read")).find((r) => r.repo === repo);
+
+/** Tries at a row that other machines or the panel keep changing in between. */
+const UPDATE_TRIES = 10;
+
+/**
+ * Writes what `change` makes of the row, if the row is still as it was read; else reads it again,
+ * so `change` may run more than once. Null leaves the row as it is.
+ */
 async function update(repo: string, change: (row: RepoSettingsRow, detail: OnboardingDetail) => Change | null) {
-  return db.transaction(async (tx) => {
-    const [row] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, repo)).for("update");
+  for (let tries = 0; tries < UPDATE_TRIES; tries++) {
+    const row = await readRow(repo);
     if (!row) return null;
     const next = change(row, parseDetail(row.onboarding_detail));
     if (!next) return null;
     const state = next.state === undefined ? row.onboarding_state : next.state;
-    const at = onboardingRuntime.now();
-    await tx
-      .update(repoSettings)
-      .set({ onboarding_detail: next.detail, onboarding_state: state, ...(state !== row.onboarding_state && { onboarding_at: at }) })
-      .where(eq(repoSettings.repo, repo));
-    return { ...row, onboarding_state: state, onboarding_detail: next.detail };
-  });
+    const written = await api("repos.onboarding", {
+      repo,
+      from: { state: row.onboarding_state, detail: row.onboarding_detail },
+      to: { state, detail: next.detail, ...(next.requireBugbot !== undefined && { require_bugbot: next.requireBugbot }) },
+      at: onboardingRuntime.now(),
+    });
+    if (written) return { ...row, onboarding_state: state, onboarding_detail: next.detail };
+  }
+  throw new Error(`${repo}'s onboarding kept changing; it is tried again`);
 }
 
 const failure = (reason: string, logText?: string) => ({ reason, ...(logText && { log: logText }), at: onboardingRuntime.now().toISOString() });
@@ -179,13 +188,15 @@ const secretsFor = (repo: string, detail: OnboardingDetail) => ((detail.secretsS
  * the run frees it. "taken" when another run is on the row; undefined when every slot is held.
  */
 async function claimSlot(repo: string, machine: string): Promise<OnboardingRun | "taken" | undefined> {
-  const held = await leasedSlots();
-  for (const slot of usableSlots(config.factory.sandbox).filter((s) => !held.has(s))) {
+  const usable = usableSlots(config.factory.sandbox);
+  const held = await leasedSlots(usable);
+  for (const slot of usable.filter((s) => !held.has(s))) {
     const run: OnboardingRun = { kind: "agent", machine, startedAt: onboardingRuntime.now().toISOString(), slot };
     try {
       return (await claimRun(repo, run, "analyzing")) ? run : "taken";
     } catch (error) {
-      if (!uniqueViolation(error)) throw error;
+      // Someone took the slot in between; the next one is tried.
+      if (!(error instanceof PanelError && error.code === "23505")) throw error;
     }
   }
   return undefined;
@@ -233,7 +244,7 @@ function agentMessage(repo: string, detail: OnboardingDetail, committedError: st
  * one. A runner that cannot start sandboxes says why on the row; the owner retries from the panel.
  */
 export async function onboardRepo(repo: string) {
-  const [row] = await db.select().from(repoSettings).where(eq(repoSettings.repo, repo));
+  const row = await readRow(repo);
   if (!row) return { repo, skipped: "not registered" };
   const detail = parseDetail(row.onboarding_detail);
   if (detail.run && !(leftBehind(repo, detail.run, (await thisMachine()).id) && (await clearLeasing(repo, detail.run)))) {
@@ -269,7 +280,7 @@ async function startAgent(repo: string, committedError: string | undefined) {
 
 /** The leasing run's sandbox, recorded on its run; undefined when the run was cleared meanwhile. */
 async function agentSandbox(repo: string, leasing: OnboardingRun, image: SandboxImage) {
-  const [row] = await db.select().from(repoSettings).where(eq(repoSettings.repo, repo));
+  const row = await readRow(repo);
   const created = await onboardingSandbox(repo, "agent", image.imageId, secretsFor(repo, parseDetail(row?.onboarding_detail)));
   const run: StartedRun = { ...leasing, sandboxId: created.sandboxId, tokenAt: onboardingRuntime.now().toISOString() };
   if (!(await update(repo, (_r, d) => (sameLeasing(d.run, leasing) ? { detail: { ...d, run } } : null)))) {
@@ -286,7 +297,7 @@ async function runAgent(repo: string, run: StartedRun, host: JobHost, committedE
     const { harness } = await launchSettings();
     const claudeToken = sandboxRuntime.claudeToken();
     const { choice } = sandboxHarness(harness, sandboxRuntime.driverOf(harness.provider), Boolean(claudeToken), limits.codexModel);
-    const [row] = await db.select().from(repoSettings).where(eq(repoSettings.repo, repo));
+    const row = await readRow(repo);
     const detail = parseDetail(row?.onboarding_detail);
     const githubToken = await sandboxRuntime.githubToken(repo as RepoName);
     const base = row?.base_branch ?? null;
@@ -494,7 +505,7 @@ export async function requestRebuild(repo: string, reason: string) {
  * still writing its recipe is left alone.
  */
 export async function repoPushed(push: RepoPushDetail) {
-  const [row] = await db.select().from(repoSettings).where(sql`lower(${repoSettings.repo}) = lower(${push.repo})`);
+  const row = (await api("repos.read")).find((r) => r.repo.toLowerCase() === push.repo.toLowerCase());
   if (!row?.onboarding_state) return { repo: push.repo, skipped: "not onboarded" };
   const base = baseBranch(row);
   const detail = parseDetail(row.onboarding_detail);
@@ -526,7 +537,8 @@ export async function repoPushed(push: RepoPushDetail) {
  */
 export async function startBuilds({ only }: { only?: readonly string[] } = {}) {
   const machine = await thisMachine();
-  const rows = await db.select().from(repoSettings).where(onlyRepos(only)).orderBy(asc(repoSettings.onboarding_at));
+  const at = (r: RepoSettingsRow) => r.onboarding_at?.getTime() ?? Infinity;
+  const rows = (await readRows(only)).toSorted((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
   if (rows.some((r) => parseDetail(r.onboarding_detail).run?.kind === "build" && parseDetail(r.onboarding_detail).run?.machine === machine.id)) return undefined;
   const base = launchable();
   if ("problem" in base) return undefined;
@@ -549,7 +561,7 @@ export async function startBuilds({ only }: { only?: readonly string[] } = {}) {
 }
 
 /** Regressions name their own repos, so rows a test branch copied from a real database never take part. */
-const onlyRepos = (only: readonly string[] | undefined) => (only ? inArray(repoSettings.repo, [...only]) : undefined);
+const readRows = async (only?: readonly string[]) => (await api("repos.read")).filter((r) => !only || only.includes(r.repo));
 
 /** Sandboxes the last reap found with no row pointing at them; a second sighting ends them. */
 let suspects = new Set<string>();
@@ -578,13 +590,9 @@ async function probeBugbot(rows: readonly RepoSettingsRow[]) {
     try {
       const verdict = bugbotVerdict(await onboardingRuntime.bugbotRan(probe.pr), probe.since, onboardingRuntime.now().getTime(), graceMs);
       if (verdict === undefined) continue;
-      const set = await db.transaction(async (tx) => {
-        const [current] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, row.repo)).for("update");
-        const detail = parseDetail(current?.onboarding_detail);
-        if (detail.bugbotProbe?.pr !== probe.pr || detail.bugbotProbe.since !== probe.since) return false;
-        await tx.update(repoSettings).set({ require_bugbot: verdict, onboarding_detail: { ...detail, bugbotProbe: undefined } }).where(eq(repoSettings.repo, row.repo));
-        return true;
-      });
+      const set = await update(row.repo, (_r, d) =>
+        d.bugbotProbe?.pr === probe.pr && d.bugbotProbe.since === probe.since ? { requireBugbot: verdict, detail: { ...d, bugbotProbe: undefined } } : null,
+      );
       if (!set) continue;
       log("onboarding:bugbot", { repo: row.repo, requireBugbot: verdict, pr: probe.pr });
       results.push({ repo: row.repo, requireBugbot: verdict });
@@ -602,15 +610,10 @@ let lastReap = 0;
 /** The timer's onboarding pass: this machine's runs move on, then a build starts if one is due. */
 export async function advanceOnboarding({ only }: { only?: readonly string[] } = {}) {
   const machine = await thisMachine();
-  const rows = await db
-    .select()
-    .from(repoSettings)
-    .where(
-      and(
-        sql`${repoSettings.onboarding_detail} ? 'run' or ${repoSettings.onboarding_detail} ? 'bugbotProbe' or ${repoSettings.onboarding_state} in ('building', 'rebuilding', 'ready')`,
-        onlyRepos(only),
-      ),
-    );
+  const rows = (await readRows(only)).filter((r) => {
+    const { run, bugbotProbe } = parseDetail(r.onboarding_detail);
+    return run || bugbotProbe || ["building", "rebuilding", "ready"].includes(r.onboarding_state ?? "");
+  });
   const results: unknown[] = await probeBugbot(rows);
   for (const row of rows) {
     const run = parseDetail(row.onboarding_detail).run;
@@ -640,7 +643,7 @@ export async function advanceOnboarding({ only }: { only?: readonly string[] } =
   }
   const started = await startBuilds({ only });
   const reapDue = (rows.length > 0 || suspects.size > 0) && Date.now() - lastReap >= REAP_EVERY_MS;
-  const reaped = reapDue ? await reapOnboarding(await db.select().from(repoSettings)) : [];
+  const reaped = reapDue ? await reapOnboarding(await readRows()) : [];
   if (reapDue) lastReap = Date.now();
   return { ...(results.length > 0 && { advanced: results }), ...(started && { started }), ...(reaped.length > 0 && { reaped }) };
 }

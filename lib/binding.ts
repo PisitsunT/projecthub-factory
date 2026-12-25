@@ -1,6 +1,6 @@
 import { and, isNotNull, sql } from "drizzle-orm";
 import { jobs, type JobRow } from "../db/schema";
-import { isStopPending, parseStop, PENDING_STOP_STATES, stopNeedsOwner } from "../lib/stop";
+import { isStopPending, parseStop, PENDING_STOP_STATES, stopNeedsOwner } from "./stop";
 
 // How a job relates to its T3 thread, and when a stop is still owed to it.
 //

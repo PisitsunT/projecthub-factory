@@ -410,7 +410,7 @@ try {
     mark = calls.length;
     result = await pass();
     assert.equal(since(mark, "chat.postMessage").length, 1);
-    assert.match(result.errors!.join("\n"), /save .*connection reset/);
+    assert.match(result.errors!.join("\n"), /save .*slack\.save failed in the panel/);
     assert.equal((await rowsFor(n))[0]!.state, "posting", "the row stays rather than being deleted for a repost");
     mark = calls.length;
     await pass();

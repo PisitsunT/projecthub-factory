@@ -1,8 +1,5 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { db } from "../db/client";
-import { jobs } from "../db/schema";
 import { branchTitle } from "../lib/base-branch";
 import { installationTokens, type RepoName } from "../lib/github/app";
 import { github, parsePullUrl } from "../lib/github/pulls";
@@ -10,9 +7,9 @@ import { localHost, type JobHost } from "../lib/host";
 import type { FactoryMerge, MergeDecision, MergeWatch } from "../lib/merge-decision";
 import { parseJobs } from "../lib/sources";
 import type { Job } from "../lib/sources/types";
+import { api } from "./api";
 import { config } from "./config";
-import { thisMachine } from "./heartbeat";
-import { auditFactory, mergeRevert, storedDecision, syncComments } from "./merge-service";
+import { factoryAudit,mergeRevert, storedDecision, syncComments } from "./merge-service";
 import { factoryCheckouts } from "./ops";
 
 // After the factory merges a PR, the timer watches the merge commit's checks on the base branch
@@ -106,15 +103,11 @@ export async function revertMerge(prUrl: string, merged: FactoryMerge, failed: r
 /** Ends the watch once: the update only lands while the job is still watching. */
 async function endWatch(job: Job, decision: MergeDecision, watch: MergeWatch, detail: string, now: number) {
   const next: MergeDecision = { ...decision, watch };
-  const ended = await db.transaction(async (tx) => {
-    const updated = await tx
-      .update(jobs)
-      .set({ merge_decision: next })
-      .where(and(eq(jobs.id, job.id), sql`${jobs.merge_decision}->'watch'->>'state' = 'watching'`))
-      .returning({ id: jobs.id });
-    if (updated.length === 0) return false;
-    await auditFactory(tx, job, new Date(now), "merge_decided", decision.merged!.sha, detail);
-    return true;
+  const ended = await api("jobs.patch", {
+    id: job.id,
+    is: ["watchingMerge"],
+    set: { merge_decision: next },
+    audit: factoryAudit(job, new Date(now), "merge_decided", decision.merged!.sha, detail),
   });
   return ended ? next : null;
 }
@@ -145,20 +138,7 @@ async function watchOne(job: Job, decision: MergeDecision & { merged: FactoryMer
 
 /** The timer's pass over the PRs this machine merged recently; also posts any decision comment still owed. */
 export async function watchMerges({ now = Date.now(), only }: { now?: number; only?: string[] } = {}) {
-  const machine = await thisMachine();
-  const rows = parseJobs(
-    await db
-      .select()
-      .from(jobs)
-      .where(
-        and(
-          eq(jobs.machine_id, machine.id),
-          sql`${jobs.merge_decision} ? 'merged'`,
-          sql`(${jobs.merge_decision}->'merged'->>'at')::timestamptz > ${new Date(now - KEEP_MS).toISOString()}::timestamptz`,
-          only ? inArray(jobs.key, only) : undefined,
-        ),
-      ),
-  );
+  const rows = parseJobs(await api("jobs.find", { held: "mine", is: ["merged"], merged_since: new Date(now - KEEP_MS), keys: only }));
   const changed: string[] = [];
   const errors: { key: string; error: string }[] = [];
   for (const job of rows) {
