@@ -21,6 +21,7 @@ const { eventSchema, stageReportSchema } = await import("../lib/events");
 const { ingest } = await import("../lib/ingest");
 const { parseAssessment } = await import("../lib/assessment");
 const { appendEvent, flushOutbox, localFs } = await import("../lib/outbox");
+const { isWindows } = await import("../lib/platform");
 const { decideMerge, DEFAULT_POLICY } = await import("../lib/merge-decision");
 const { MAX_SCREENSHOT_BYTES, screenshotUrl, sniffType, uiFiles } = await import("../lib/screenshots");
 const { readScreenshot, screenshotEvents, unreadable } = await import("../lib/screenshot-files");
@@ -43,7 +44,9 @@ writeFileSync(join(browser, "empty.jpeg"), JPEG);
 writeFileSync(join(browser, "notes.txt"), "not an image");
 writeFileSync(join(browser, "huge.png"), Buffer.concat([PNG, Buffer.alloc(MAX_SCREENSHOT_BYTES)]));
 writeFileSync(join(dir, "outside.png"), PNG);
-symlinkSync(join(dir, "outside.png"), join(browser, "escape.png"));
+// Windows lets only an administrator link a file; a junction, a link to a folder, needs no rights.
+if (!isWindows) symlinkSync(join(dir, "outside.png"), join(browser, "escape.png"));
+symlinkSync(dir, join(browser, "linked"), "junction");
 
 const assessment = (over: Partial<MergeAssessment> = {}): MergeAssessment => ({
   recommendation: "merge",
@@ -75,7 +78,8 @@ try {
   assert.match(refusal("huge.png")!, /over the 1000000 limit/);
   assert.match(refusal(join(dir, "outside.png"))!, /not inside/, "a file outside the browser's dir");
   assert.match(refusal("../outside.png")!, /not inside/, "a relative path out of the dir");
-  assert.match(refusal("escape.png")!, /not inside/, "a symlink out of the dir");
+  if (!isWindows) assert.match(refusal("escape.png")!, /not inside/, "a symlink out of the dir");
+  assert.match(refusal("linked/outside.png")!, /not inside/, "a file behind a linked folder out of the dir");
   assert.deepEqual(unreadable([...shots, { file: "notes.txt", caption: "x" }], browser), ["notes.txt is not a PNG, JPEG or WebP image"], "only the bad file is named");
 
   // --- the report_stage shape

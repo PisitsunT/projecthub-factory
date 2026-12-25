@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { JobHost } from "../lib/host";
 
 const { factorySchema } = await import("../lib/config");
+const { slashed } = await import("../lib/platform");
 const { factoryPlaybook, jobExecution, REPO_PLAYBOOK, withPlaybook } = await import("../lib/playbook");
 const { imageProblem, installPlaybooks, pinnedVersions, playbooksVersion, SANDBOX_PLAYBOOKS } = await import("../lib/sandbox");
 const { conflictMessage } = await import("../lib/conflicts");
@@ -16,7 +17,7 @@ const pins = factorySchema.parse({}).sandbox;
 
 // Where the playbook is: the image's copy in a sandbox, the runner's checkout on its own machine.
 assert.equal(factoryPlaybook("modal"), "/opt/projecthub-factory/playbooks/factory.md");
-assert.equal(factoryPlaybook("local"), join(root, "playbooks/factory.md"));
+assert.equal(factoryPlaybook("local"), slashed(join(root, "playbooks/factory.md")));
 assert.ok(existsSync(factoryPlaybook("local")), "the local path is a file the runner's thread can open");
 const none = { sandbox_id: null, sandbox_snapshot: null };
 assert.equal(jobExecution({ execution: "modal", ...none }), "modal");

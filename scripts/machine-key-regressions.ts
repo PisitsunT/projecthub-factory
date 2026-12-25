@@ -343,6 +343,7 @@ try {
     PROJECTHUB_FACTORY_GITHUB_APP: join(home, "github-app.json"),
     // Bun reads .env.local by itself; where one names a database, the runner has to do without it all the same.
     DATABASE_URL: "",
+    DATABASE_URL_UNPOOLED: "",
   };
   assert.ok(![TEST_BRANCH_ENV, TEST_ENDPOINT_ENV].some((name) => name in env));
   const run = (args: string[], stdin = "") =>
