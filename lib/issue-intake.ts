@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, like, lt, notInArray, sql } from "drizzle-orm";
+import { and, eq, like, lt, notInArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "../db/schema";
-import { jobs, repoSettings, taskComments, tasks } from "../db/schema";
-import { panelUrl } from "./panel-url";
-import { jobId } from "./sources/shapes";
+import { repoSettings, tasks } from "../db/schema";
 import { kindFromLabels } from "./task-kinds";
-import { FACTORY_AUTHOR, GITHUB_FILER, taskPath } from "./tasks";
+import { GITHUB_FILER } from "./tasks";
 import { NO_OVERRIDES } from "./ticket-overrides";
 
 // GitHub issues become Board tasks. An open issue with the factory label, in a registered and
@@ -18,9 +16,6 @@ import { NO_OVERRIDES } from "./ticket-overrides";
 // The task keeps the title and body as they were when it was imported. Later edits of the issue are
 // not copied: its author may not be someone who may give the factory work, and could otherwise
 // change what was reviewed. Taking the label off and adding it again copies them anew.
-//
-// A done task stays as it was, with its comments, job and pull request. Reopening or labelling its
-// issue again files a new backlog task, the issue's next round.
 
 export const ISSUE_LABEL = "factory";
 
@@ -32,12 +27,8 @@ const CUT_NOTE = "\n\n(Cut here. The rest is in the GitHub issue.)";
 type Db = Pick<NodePgDatabase<typeof schema>, "select" | "insert" | "update">;
 
 export type LabeledIssue = { repo: string; url: string; title: string; body: string; author: string; labels?: string[] };
-/**
- * `relabeled`: a person just asked for it, which also brings back a canceled task. `again`: they
- * reopened or labelled it, which also starts a new round after a done one; `at` is when GitHub says
- * the issue last changed.
- */
-export type IssueChange = { kind: "import"; issue: LabeledIssue; relabeled: boolean; again?: { at?: string } } | { kind: "withdraw"; url: string };
+/** `relabeled`: a person just asked for it, which also brings back a canceled task. */
+export type IssueChange = { kind: "import"; issue: LabeledIssue; relabeled: boolean } | { kind: "withdraw"; url: string };
 
 const deliverySchema = z.object({
   action: z.string(),
@@ -47,7 +38,6 @@ const deliverySchema = z.object({
     title: z.string(),
     body: z.string().nullable().optional(),
     state: z.string(),
-    updated_at: z.string().optional(),
     user: z.object({ login: z.string() }).nullable().optional(),
     labels: z.array(z.object({ name: z.string() })).default([]),
   }),
@@ -84,16 +74,14 @@ export function issueChange(event: string, body: unknown): IssueChange | null {
     kind: "import",
     issue: { repo: repository.full_name, url: issue.html_url, title: issue.title, body: issue.body ?? "", author: issue.user?.login ?? "ghost", labels: issue.labels.map((l) => l.name) },
     relabeled: true,
-    // An issue is opened once, so an `opened` that arrives after its task was done is only late.
-    ...(action !== "opened" && { again: { at: issue.updated_at } }),
   };
 }
 
 const cut = (text: string, max: number, note: string) => (text.length <= max ? text : `${text.slice(0, max - note.length)}${note}`);
 
-export type IssueOutcome = "imported" | "restored" | "reopened" | "withdrawn" | null;
+export type IssueOutcome = "imported" | "restored" | "withdrawn" | null;
 
-/** Applies a change once: an issue has one task per round, and only a backlog task is withdrawn. */
+/** Applies a change once: the issue's URL is unique among tasks, and only a backlog task is withdrawn. */
 export async function applyIssueChange(db: Db, change: IssueChange): Promise<IssueOutcome> {
   if (change.kind === "withdraw") {
     const gone = await db
@@ -103,7 +91,7 @@ export async function applyIssueChange(db: Db, change: IssueChange): Promise<Iss
       .returning({ id: tasks.id });
     return gone.length > 0 ? "withdrawn" : null;
   }
-  const { issue, relabeled, again } = change;
+  const { issue, relabeled } = change;
   const [repo] = await db
     .select({ repo: repoSettings.repo })
     .from(repoSettings)
@@ -112,48 +100,28 @@ export async function applyIssueChange(db: Db, change: IssueChange): Promise<Iss
   const kind = kindFromLabels(issue.labels ?? []);
   // A restored task keeps the kind a person chose unless a label names one now.
   const text = { title: cut(issue.title, TITLE_MAX, "..."), description: cut(issue.body, DESCRIPTION_MAX, CUT_NOTE), ...(kind && { kind }) };
-  const filed = {
-    ...text,
-    status: "backlog" as const,
-    // The full name, since a display name can change before the task is started.
-    overrides: { ...NO_OVERRIDES, repository: [repo.repo] },
-    issue_url: issue.url,
-    created_by: `${GITHUB_FILER}${issue.author}`,
-  };
   const added = await db
     .insert(tasks)
-    // A UUID like the form's own ids, which Edit checks.
-    .values({ id: randomUUID(), ...filed })
+    .values({
+      // A UUID like the form's own ids, which Edit checks.
+      id: randomUUID(),
+      ...text,
+      status: "backlog",
+      // The full name, since a display name can change before the task is started.
+      overrides: { ...NO_OVERRIDES, repository: [repo.repo] },
+      issue_url: issue.url,
+      created_by: `${GITHUB_FILER}${issue.author}`,
+    })
     .onConflictDoNothing()
     .returning({ id: tasks.id });
   if (added.length > 0) return "imported";
   if (!relabeled) return null;
-  const rounds = await db.select().from(tasks).where(eq(tasks.issue_url, issue.url)).orderBy(desc(tasks.issue_round));
-  const [latest] = rounds;
-  if (latest?.status === "canceled") {
-    const restored = await db
-      .update(tasks)
-      .set({ ...text, status: "backlog", updated_at: sql`now()` })
-      .where(and(eq(tasks.id, latest.id), eq(tasks.status, "canceled")))
-      .returning({ id: tasks.id });
-    return restored.length > 0 ? "restored" : null;
-  }
-  // An earlier round that someone moved back to the backlog is still open work.
-  if (!again || latest?.status !== "done" || rounds.some((t) => t.status !== "done" && t.status !== "canceled")) return null;
-  // A delivery from before the task was done, redelivered by hand. A date that can't be read counts as one.
-  if (again.at && !(Date.parse(again.at) > latest.updated_at.getTime())) return null;
-  const id = randomUUID();
-  // Two deliveries at once both pick this round, and one of them files it.
-  const next = await db
-    .insert(tasks)
-    .values({ id, kind: latest.kind, done_when: latest.done_when, ...filed, issue_round: latest.issue_round + 1 })
-    .onConflictDoNothing()
+  const restored = await db
+    .update(tasks)
+    .set({ ...text, status: "backlog", updated_at: sql`now()` })
+    .where(and(eq(tasks.issue_url, issue.url), eq(tasks.status, "canceled")))
     .returning({ id: tasks.id });
-  if (next.length === 0) return null;
-  const [job] = await db.select({ pr: jobs.pr_url }).from(jobs).where(eq(jobs.id, jobId("board", latest.id)));
-  const earlier = `Filed again from the GitHub issue. The earlier round is ${latest.key}: ${panelUrl()}${taskPath(latest.key)}`;
-  await db.insert(taskComments).values({ id: `${id}:reopened`, task_id: id, author: FACTORY_AUTHOR, body: [earlier, job?.pr && `Its pull request: ${job.pr}`].filter(Boolean).join("\n\n") });
-  return "reopened";
+  return restored.length > 0 ? "restored" : null;
 }
 
 /**

@@ -41,9 +41,6 @@ export function issueRef(url: string) {
 /** Who filed a task that came from a GitHub issue: its author's login, which is nobody's email. */
 export const GITHUB_FILER = "github:";
 
-/** Who signs what the factory itself writes on a task. */
-export const FACTORY_AUTHOR = "projecthub-factory";
-
 /** Whether a task is `person`'s own: they filed it, or it came from a GitHub issue, which is everyone's. */
 export const ownsTask = (person: string, createdBy: string | null) => createdBy !== null && (createdBy === person || createdBy.startsWith(GITHUB_FILER));
 
