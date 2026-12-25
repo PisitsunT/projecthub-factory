@@ -49,7 +49,7 @@ function hooksFor(command: string): Record<string, HookEntry[]> {
 }
 
 /** hooks/budget.ts counts as ours so rewiring a repo from before the cap was removed drops it. */
-const isOurs = (entry: HookEntry) => entry.hooks?.some((hook) => /(?:hooks|projecthub-factory[\\/]bin)[\\/](?:report|budget)\.ts/.test(hook.command ?? ""));
+const isOurs = (entry: HookEntry) => entry.hooks?.some((hook) => /(?:hooks|projecthub-factory[\\/]bin)[\\/](?:report|budget)\.ts|projecthub-factory[\\/]bin[\\/]factory-runner/.test(hook.command ?? ""));
 
 function withReporter(settings: Json, command: string): Json {
   const hooks = { ...((settings.hooks as Record<string, HookEntry[]>) ?? {}) };
@@ -73,8 +73,10 @@ export const MACHINE_FLAG = "--machine";
 /**
  * A person's own settings with our hooks, for repositories that commit none. It approves no
  * .mcp.json server by name: there, any project on the machine could bring one called factory-report.
+ * With the factory-runner program at `program` they start that, so the machine needs no Bun.
  */
-export const withMachineHooks = (settings: Json): Json => withReporter(settings, `${reporterCommand()} ${MACHINE_FLAG}`);
+export const withMachineHooks = (settings: Json, program?: string): Json =>
+  withReporter(settings, `${program === undefined ? reporterCommand() : `"${slashed(program)}" report`} ${MACHINE_FLAG}`);
 
 // An MCP server starts without a shell, so Bun finds the home directory itself.
 const SHIM_SERVER = `await import(require("node:url").pathToFileURL(require("node:path").join(require("node:os").homedir(), "${SHIM_DIR}/factory-report.ts")).href)`;

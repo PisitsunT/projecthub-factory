@@ -58,7 +58,7 @@ export function MachineKey({ machine, keyed }: { machine: MachineRow; keyed: boo
           <DialogPanel>
             <div className="flex flex-col gap-3">
               <Commands label="the machine's key">{key ?? ""}</Commands>
-              <Commands label="connect the machine">{"bun scripts/connect-machine.ts\nbun scripts/install-runner.ts --uninstall\nbun scripts/install-runner.ts"}</Commands>
+              <Commands label="connect the machine">{"~/.config/projecthub-factory/bin/factory-runner connect\n~/.config/projecthub-factory/bin/factory-runner restart"}</Commands>
             </div>
           </DialogPanel>
         </DialogPopup>

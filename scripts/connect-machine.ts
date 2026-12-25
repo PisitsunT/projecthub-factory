@@ -6,6 +6,7 @@ import { CONFIG_PATH } from "../lib/config";
 import { identify } from "../lib/machine-id";
 import { isMachineKey, MACHINE_HEADER, reportToken } from "../lib/machine-key";
 import { panelUrl } from "../lib/panel-url";
+import { loadEnvFiles } from "../lib/release";
 import { decode } from "../lib/runner-api/codec";
 import type { OutputOf } from "../lib/runner-api/ops";
 import { readSecret } from "./read-secret";
@@ -19,8 +20,7 @@ type RawConfig = { ingestUrl?: string; panelUrl?: string; factory?: { machineId?
 
 async function connect() {
   const { values: args } = parseArgs({ options: { panel: { type: "string" }, ingest: { type: "string" } } });
-  const env = join(import.meta.dirname, "../.env.local");
-  if (existsSync(env)) process.loadEnvFile(env);
+  loadEnvFiles();
   const saved = (existsSync(CONFIG_PATH) ? JSON.parse(readFileSync(CONFIG_PATH, "utf8")) : {}) as RawConfig;
   const panel = new URL(args.panel ?? saved.panelUrl ?? panelUrl());
   if (panel.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(panel.hostname)) throw new Error(`${panel.origin} is not an https address, and the key must not travel in the open`);
@@ -59,7 +59,7 @@ async function connect() {
   console.log(`connected ${machine.name}; saved its key to ${CONFIG_PATH}`);
 
   const leftover = ["DATABASE_URL", "DATABASE_URL_UNPOOLED", "NEON_REALTIME_SECRET"].filter((name) => process.env[name]);
-  if (leftover.length > 0) console.log(`The runner no longer needs ${leftover.join(", ")}. Keep them somewhere safe for database work, and remove them from ${env}.`);
+  if (leftover.length > 0) console.log(`The runner no longer needs ${leftover.join(", ")}. Keep them somewhere safe for database work, and remove them from this machine's .env.local.`);
 }
 
 try {

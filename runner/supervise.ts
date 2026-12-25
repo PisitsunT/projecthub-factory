@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname } from "node:path";
 import { killTree, runnerLogPath, runnerStopPath } from "../lib/platform";
+import { RUNNER_ROOT, startCommand } from "../lib/release";
 
 // What launchd does for the runner on a Mac, for Windows, where Task Scheduler only starts things:
 // keeps runner/index.ts running, sends its output to the log, and ends it gently when the stop file
@@ -12,8 +13,7 @@ const RESTART_MS = 10_000;
 const STOP_GRACE_MS = 20_000;
 const POLL_MS = 500;
 
-const root = join(import.meta.dirname, "..");
-const entry = process.argv[2] ?? join(root, "runner/index.ts");
+const [program, ...args] = process.argv[2] ? [process.execPath, process.argv[2]] : startCommand("run", "runner/index.ts");
 const stopPath = runnerStopPath();
 mkdirSync(dirname(stopPath), { recursive: true });
 // One left by a stop that found no supervisor must not end this one.
@@ -30,7 +30,7 @@ const stopAsked = () => existsSync(stopPath);
 /** One life of the runner; resolves when it has exited. */
 const runOnce = () =>
   new Promise<void>((resolve) => {
-    const child = spawn(process.execPath, [entry], { cwd: root, stdio: ["ignore", output, output, "ipc"], windowsHide: true });
+    const child = spawn(program!, args, { cwd: RUNNER_ROOT, stdio: ["ignore", output, output, "ipc"], windowsHide: true });
     let force: ReturnType<typeof setTimeout> | undefined;
     const poll = setInterval(() => {
       if (force || !stopAsked()) return;

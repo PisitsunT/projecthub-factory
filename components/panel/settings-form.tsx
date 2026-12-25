@@ -94,7 +94,8 @@ function imageRebuild(build: SandboxReadiness["imageBuild"], drift: string, buil
       ),
       howTo: (
         <>
-          The runner tries again in an hour or when a pin changes. To retry now, run <Cmd>bun scripts/sandbox-image.ts</Cmd> on the runner Mac.
+          The runner tries again in an hour or when a pin changes. To retry now, run <Cmd>~/.config/projecthub-factory/bin/factory-runner sandbox-image</Cmd> on the runner Mac (from a checkout,{" "}
+          <Cmd>bun scripts/sandbox-image.ts</Cmd>).
         </>
       ),
     };
@@ -107,7 +108,7 @@ function sandboxChecks(readiness: SandboxReadiness): Check[] {
   const drift = reportedDrift(readiness);
   const buildImage = (
     <>
-      run <Cmd>bun scripts/sandbox-image.ts</Cmd> on the runner Mac.
+      run <Cmd>~/.config/projecthub-factory/bin/factory-runner sandbox-image</Cmd> on the runner Mac (from a checkout, <Cmd>bun scripts/sandbox-image.ts</Cmd>).
     </>
   );
   const unusable = readiness.codexSlotsUnusable ?? 0;
@@ -148,8 +149,8 @@ function sandboxChecks(readiness: SandboxReadiness): Check[] {
           label: "No Claude token: Claude Code jobs will run on Codex",
           howTo: (
             <>
-              Run <Cmd>claude setup-token</Cmd>, add the token as <Cmd>CLAUDE_CODE_OAUTH_TOKEN</Cmd> to the runner checkout&apos;s{" "}
-              <Cmd>.env.local</Cmd> and restart the runner.
+              Run <Cmd>claude setup-token</Cmd>, add the token as <Cmd>CLAUDE_CODE_OAUTH_TOKEN</Cmd> to <Cmd>~/.config/projecthub-factory/.env.local</Cmd> on the runner Mac (a
+              runner started from a checkout also reads the checkout&apos;s <Cmd>.env.local</Cmd>) and restart the runner.
             </>
           ),
         },

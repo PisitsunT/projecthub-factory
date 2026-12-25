@@ -17,7 +17,7 @@ async function Panel() {
   const keyed = await keyedMachines(db, machines.initialData.map((m) => m.id));
   // Vercel names the repo it deployed.
   const { VERCEL_GIT_REPO_OWNER: owner = "<you>", VERCEL_GIT_REPO_SLUG: slug = "projecthub-factory" } = process.env;
-  const setup = { repoUrl: `https://github.com/${owner}/${slug}.git`, panelUrl: panelUrl() };
+  const setup = { downloadUrl: `https://github.com/${owner}/${slug}/releases/latest/download`, panelUrl: panelUrl() };
   return <Machines machines={machines} keyed={keyed} me={user.email} projects={projects.filter((p) => p.runs)} setup={setup} />;
 }
 

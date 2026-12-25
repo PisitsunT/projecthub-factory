@@ -13,6 +13,7 @@ import { useCan } from "./access";
 import { Commands } from "./commands";
 
 const CONFIG_DIR = "~/.config/projecthub-factory";
+const RUNNER = `${CONFIG_DIR}/bin/factory-runner`;
 
 function Step({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -26,7 +27,7 @@ function Step({ title, children }: { title: string; children: ReactNode }) {
 const note = "text-xs text-muted-foreground";
 
 /** Where the factory is, for the commands a new machine runs. */
-export type Setup = { repoUrl: string; panelUrl: string };
+export type Setup = { downloadUrl: string; panelUrl: string };
 
 /** How to set up a machine wherever it is. The ID it prints makes it someone's and gets it a key of its own. */
 export function AddMachine({ setup }: { setup: Setup }) {
@@ -70,11 +71,17 @@ export function AddMachine({ setup }: { setup: Setup }) {
           <ol className="flex list-inside flex-col gap-6">
             <Step title="1. Prepare the machine">
               <p className={note}>
-                Install Bun, git, the GitHub CLI, Claude Code and T3 Code, and sign in to GitHub and Claude there. On a server, start T3 with <code className="font-mono">t3 service install</code>. On Windows, run every command below in Git Bash.
+                Install git, the GitHub CLI, Claude Code with PStack and T3 Code, and sign in to GitHub and Claude there. On a server, start T3 with <code className="font-mono">t3 service install</code>. On Windows, run every command below in Git Bash.
               </p>
             </Step>
-            <Step title="2. Get the factory on it">
-              <Commands label="get the factory">{`git clone ${setup.repoUrl} ~/projecthub-factory\ncd ~/projecthub-factory && bun install`}</Commands>
+            <Step title="2. Download the runner">
+              <p className={note}>On a Mac or Linux:</p>
+              <Commands label="download the runner on Mac or Linux">
+                {`curl -fL --create-dirs -o ${RUNNER} ${setup.downloadUrl}/factory-runner-$(uname -s)-$(uname -m)
+chmod +x ${RUNNER}`}
+              </Commands>
+              <p className={note}>On Windows, in Git Bash:</p>
+              <Commands label="download the runner on Windows">{`curl -fL --create-dirs -o ${RUNNER}.exe ${setup.downloadUrl}/factory-runner-windows-x64.exe`}</Commands>
             </Step>
             <Step title="3. Copy the GitHub App's key to it">
               <p className={note}>
@@ -88,7 +95,7 @@ ssh you@host 'chmod 600 ${CONFIG_DIR}/github-app.json'`}
             </Step>
             <Step title="4. Connect it">
               <p className={note}>On the new machine, run this. It prints the machine ID and waits for a key.</p>
-              <Commands label="connect the machine">{`bun scripts/connect-machine.ts --panel ${setup.panelUrl}`}</Commands>
+              <Commands label="connect the machine">{`${RUNNER} connect --panel ${setup.panelUrl}`}</Commands>
               <form
                 className="flex flex-col gap-2"
                 onSubmit={(event) => {
@@ -127,11 +134,14 @@ ssh you@host 'chmod 600 ${CONFIG_DIR}/github-app.json'`}
               )}
             </Step>
             <Step title="5. Give it the repositories to work in">
-              <Commands label="add a repository">{`gh repo clone owner/name ~/name\nbun scripts/install-target.ts ~/name`}</Commands>
+              <Commands label="add a repository">{`gh repo clone owner/name ~/name\n${RUNNER} add-repo ~/name`}</Commands>
             </Step>
             <Step title="6. Start the runner">
-              <Commands label="start the runner">bun scripts/install-runner.ts</Commands>
+              <Commands label="start the runner">{`${RUNNER} install`}</Commands>
               <p className={note}>From now on the runner starts by itself: with the machine on Linux, when you sign in on a Mac or Windows.</p>
+              <p className={note}>
+                To update it later, run <code className="font-mono">{`${RUNNER} update`}</code>.
+              </p>
             </Step>
           </ol>
         </DialogPanel>

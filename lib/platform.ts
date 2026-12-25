@@ -63,6 +63,8 @@ export const scriptShellEnv = (): Record<string, string> => (isWindows ? { npm_c
 /** A command as this machine runs it: T3 by its CLI's name and the two shells are looked up, anything else is itself. */
 export function localProgram(command: string): Program {
   if (command === t3Name()) return t3Program(command);
+  // The downloaded factory-runner is Bun itself once it is told so; Bun ignores this.
+  if (command === process.execPath) return { command, args: [], env: { BUN_BE_BUN: "1" } };
   return { command: command === "bash" || command === "sh" ? shell(command) : command, args: [] };
 }
 

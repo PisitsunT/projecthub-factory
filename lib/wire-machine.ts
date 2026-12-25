@@ -5,6 +5,7 @@ import { CONFIG_PATH } from "./config";
 import { REPORT_SERVER } from "./factory";
 import type { JobHost } from "./host";
 import { samePath } from "./platform";
+import { commandText, programPath, readRelease } from "./release";
 import { json, reportServer, SHIM_DIR, withMachineHooks, type Json } from "./target-wiring";
 
 // How a machine that clones its own repositories (factory.cloneReposInto) reports on them while the
@@ -36,16 +37,16 @@ function replaceFile(path: string, text: string) {
  * it changed. A file it cannot read is an error and stays as it is. Claude Code keeps rewriting its
  * state file, so the server goes in through its own CLI.
  */
-export async function wireMachine(host: JobHost, files = claudeFiles()): Promise<string[]> {
-  if (!existsSync(files.shim)) throw new Error(`${files.shim} is missing; run bun scripts/install-runner.ts`);
+export async function wireMachine(host: JobHost, files = claudeFiles(), program = readRelease() ? programPath() : undefined): Promise<string[]> {
+  if (!existsSync(files.shim)) throw new Error(`${files.shim} is missing; run ${commandText("install", "install-runner.ts")}`);
   const changed: string[] = [];
   const settings = readJson(files.settings);
-  const wired = json(withMachineHooks(settings));
+  const wired = json(withMachineHooks(settings, program));
   if (wired !== json(settings)) {
     replaceFile(files.settings, wired);
     changed.push(files.settings);
   }
-  const server = { type: "stdio", ...reportServer(), env: { FACTORY_REPORTER: "hook" } };
+  const server = { type: "stdio", ...(program === undefined ? reportServer() : { command: program, args: ["mcp"] }), env: { FACTORY_REPORTER: "hook" } };
   const there = (readJson(files.state).mcpServers as Record<string, Partial<typeof server>> | undefined)?.[REPORT_SERVER];
   const same = there && there.command === server.command && JSON.stringify(there.args) === JSON.stringify(server.args) && there.env?.FACTORY_REPORTER === "hook";
   if (!same) {
@@ -64,8 +65,13 @@ export async function wireMachine(host: JobHost, files = claudeFiles()): Promise
  */
 export function reportsHere({ mainRoot, toplevel }: { mainRoot?: string; toplevel?: string }, repos: readonly string[]) {
   if (!mainRoot || !repos.some((path) => samePath(path, mainRoot) || (existsSync(path) && samePath(realpathSync.native(path), mainRoot)))) return false;
-  const committed = join(toplevel ?? mainRoot, ".claude", "settings.json");
-  return !(existsSync(committed) && /(?:hooks|projecthub-factory[\\/]bin)[\\/]report\.ts/.test(readFileSync(committed, "utf8")));
+  return !commitsHooks(toplevel ?? mainRoot);
+}
+
+/** Whether the checkout holds the hooks scripts/install-target.ts writes, which start with `bun`. */
+export function commitsHooks(checkout: string) {
+  const committed = join(checkout, ".claude", "settings.json");
+  return existsSync(committed) && /(?:hooks|projecthub-factory[\\/]bin)[\\/]report\.ts/.test(readFileSync(committed, "utf8"));
 }
 
 /** Adds the checkout to factory.repos in this machine's config, which holds secrets and stays owner-only. */

@@ -252,14 +252,14 @@ function Secrets({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesS
               placeholder={set.has(e.name) ? "Paste to replace" : "Paste the value"}
             />
           ) : (
-            <code className="rounded-md bg-muted px-2 py-1 font-mono text-xs">
-              bun scripts/repo-secret.ts {row.repo} {e.name}
+            <code className="rounded-md bg-muted px-2 py-1 font-mono text-xs break-all">
+              ~/.config/projecthub-factory/bin/factory-runner repo-secret {row.repo} {e.name}
             </code>
           )}
           {e.purpose && <FieldDescription>{e.purpose}</FieldDescription>}
         </Field>
       ))}
-      {!panelTakesSecrets && <p className="text-sm text-muted-foreground">This panel has no cloud sandbox token, so run each command on the runner Mac; it asks for the value without showing it.</p>}
+      {!panelTakesSecrets && <p className="text-sm text-muted-foreground">This panel has no cloud sandbox token, so run each command on the runner Mac; it asks for the value without showing it. From a checkout, use <code className="font-mono">bun scripts/repo-secret.ts</code> with the same repository and name.</p>}
       {panelTakesSecrets && (
         <div>
           <Button size="sm" onClick={save} disabled={pending || Object.values(values).every((v) => v.trim() === "")}>
