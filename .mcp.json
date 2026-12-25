@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "factory-report": {
+      "command": "bun",
+      "args": [
+        "-e",
+        "await import(require(\"node:url\").pathToFileURL(require(\"node:path\").join(require(\"node:os\").homedir(), \".config/projecthub-factory/bin/factory-report.ts\")).href)"
+      ],
+      "env": {
+        "FACTORY_REPORTER": "hook"
+      }
+    }
+  }
+}
