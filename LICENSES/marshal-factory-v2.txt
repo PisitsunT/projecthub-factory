@@ -1,5 +1,5 @@
-The jobs board's handling of empty stages and of long Merged and Failed columns
-is adapted from https://github.com/ski043/marshal-factory-v2, under this license:
+The jobs board's handling of empty stages and of long Merged and Failed columns,
+and the ordering of a card's status badge, are adapted from https://github.com/ski043/marshal-factory-v2, under this license:
 
 MIT License
 

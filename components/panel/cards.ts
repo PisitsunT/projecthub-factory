@@ -30,6 +30,9 @@ export type BoardCard = {
   summary: string | null;
   question: string | null;
   prUrl: string | null;
+  prNumber: number | null;
+  /** The model the current attempt's run reports, else the one the job launched with. */
+  model: string | null;
   sourceLink: { label: string; href: string } | null;
   machineId: string | null;
   answeredAt: Date | null;
@@ -127,6 +130,8 @@ export function jobEvidenceLine(job: Pick<JobRow, "evidence" | "attempt" | "stag
 
 const stagedAt = (run: RunRow) => run.stage_at?.getTime() ?? 0;
 
+const prNumberOf = (url: string | null) => Number(url?.match(/\/pull\/(\d+)/)?.[1]) || null;
+
 function cardStop(job: JobRow): BoardCard["stop"] {
   const view = stopView(job.stop, runsOn(job)?.kind === "modal");
   return view && { view, thread: parseStop(job.stop)?.thread ?? job.t3_thread_id };
@@ -151,6 +156,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
   const fromJobs = jobs.map((job): BoardCard => {
     const jobRuns = newestFirst(byKey.get(job.key) ?? []);
     const attemptRuns = jobRuns.filter((r) => r.branch === attemptBranch(job.key, job.attempt));
+    const latest = attemptRuns.find((r) => r.session_id === job.session_id) ?? attemptRuns[0] ?? null;
     return {
       id: job.key,
       jobId: job.id,
@@ -159,17 +165,20 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
       repo: job.repo,
       project: job.project,
       stage: job.stage,
-      stageAt: job.stage_at ?? job.updated_at,
+      // A claim leaves stage_at null and later writes bump updated_at, so a queued job counts from its claim.
+      stageAt: job.stage_at ?? (job.stage === "queued" ? job.claimed_at : job.updated_at),
       summary: job.stage_summary,
       question: job.question,
       prUrl: job.pr_url,
+      prNumber: prNumberOf(job.pr_url),
+      model: latest?.model ?? job.model,
       sourceLink: sourceLink(job),
       machineId: job.machine_id,
       answeredAt: job.answered_at,
       attempt: job.attempt,
       attemptRuns,
       nudgedAt: job.nudged_stage === job.stage ? job.nudged_at : null,
-      latest: attemptRuns.find((r) => r.session_id === job.session_id) ?? attemptRuns[0] ?? null,
+      latest,
       runs: jobRuns,
       harness: job.provider ? harnessOf(job.provider, attemptRuns) : null,
       runsOn: runsOn(job),
@@ -189,6 +198,7 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
     ([id, group]): BoardCard => {
       const sorted = newestFirst(group);
       const latest = sorted[0]! as RunRow & { stage: Stage };
+      const prUrl = sorted.find((r) => r.pr_url)?.pr_url ?? null;
       return {
         id,
         jobId: null,
@@ -200,7 +210,9 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
         stageAt: latest.stage_at ?? latest.last_event_at,
         summary: latest.stage_summary,
         question: latest.question,
-        prUrl: sorted.find((r) => r.pr_url)?.pr_url ?? null,
+        prUrl,
+        prNumber: prNumberOf(prUrl),
+        model: latest.model,
         sourceLink: null,
         machineId: null,
         answeredAt: null,

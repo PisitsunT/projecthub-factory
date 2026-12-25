@@ -52,7 +52,7 @@ export function Board({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 divide-x overflow-x-auto overflow-y-hidden">
-      <section aria-label="Backlog" className="flex h-full min-w-64 flex-1 basis-0 flex-col">
+      <section aria-label="Backlog" className="flex h-full min-w-72 flex-1 basis-0 flex-col">
         <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
           <span className="size-2 rounded-full bg-faint" />
           Backlog
@@ -73,7 +73,7 @@ export function Board({
             key={stage}
             data-stage={stage}
             aria-label={STAGE_META[stage].label}
-            className="flex h-full min-w-64 flex-1 basis-0 flex-col"
+            className="flex h-full min-w-72 flex-1 basis-0 flex-col"
           >
             <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
               <span className={cn("size-2 rounded-full", STAGE_META[stage].dot)} />

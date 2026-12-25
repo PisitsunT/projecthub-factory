@@ -35,7 +35,7 @@ function mergedLine({ base }: FactoryMerge, watch: MergeWatch | undefined): Deci
   }
 }
 
-/** The one line a card in pr, or merged by the factory, shows under its title. */
+/** A decision in one line, for a job in pr or merged by the factory: the list's row and run detail. */
 export function decisionLine(decision: MergeDecision | null): DecisionLine {
   if (decision?.merged) return mergedLine(decision.merged, decision.watch);
   if (!decision || decision.autonomy === "off") return { text: READY, tone: "text-foreground" };

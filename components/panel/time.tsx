@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import { formatAge } from "./format";
 
 const noSubscription = () => () => {};
 
@@ -29,6 +30,20 @@ export function ShortTime({ date }: { date: Date }) {
       : date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   }, "");
   return <time dateTime={date.toISOString()}>{text}</time>;
+}
+
+/** How long ago `since` was, ticking on its own; blank until hydrated, at a width that doesn't jump. */
+export function Age({ since, label }: { since: Date; label: string }) {
+  const now = useNow(30_000);
+  return (
+    <time
+      dateTime={since.toISOString()}
+      title={now === null ? undefined : `In ${label} since ${since.toLocaleString("en-GB")}`}
+      className="relative min-w-5 shrink-0 text-right tabular-nums"
+    >
+      {now === null ? "" : formatAge(now - since.getTime())}
+    </time>
+  );
 }
 
 export function useNow(intervalMs: number): number | null {

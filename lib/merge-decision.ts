@@ -167,11 +167,23 @@ export type Decision = { outcome: MergeOutcome; reasons: string[]; verify?: true
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
+const CHECK_FAILED = "A check failed on the latest commit.";
+/** What a pending decision waits for, "checks" first when it is one of them. */
+const CHECKS = "checks";
+const WAITING_FOR = "Waiting for ";
+
+/** How CI stood when the decision was made. `PrFacts.checks` isn't stored, so this reads the constants the decision wrote into its reasons. */
+export function ciOf(decision: MergeDecision): "failed" | "running" | null {
+  if (decision.outcome === "handover" && decision.reasons.includes(CHECK_FAILED)) return "failed";
+  if (decision.outcome === "pending" && decision.reasons.some((r) => r.startsWith(`${WAITING_FOR}${CHECKS}`))) return "running";
+  return null;
+}
+
 /** Hard limits only; each failure is one plain reason. */
 function hardLimits(input: DecisionInput, pr: PrFacts) {
   const reasons: string[] = [];
   if (input.labels.some((l) => l.toLowerCase() === REVIEW_LABEL)) reasons.push(`The issue has the "${REVIEW_LABEL}" label.`);
-  if (pr.checks === "failure") reasons.push("A check failed on the latest commit.");
+  if (pr.checks === "failure") reasons.push(CHECK_FAILED);
   if (pr.mergeable === "conflicting") reasons.push("The pull request conflicts with its base branch.");
   if (input.policy.requireBugbot) {
     if (pr.bugbot.review.state === "failed") reasons.push(`Bugbot didn't complete its review (${pr.bugbot.review.conclusion}).`);
@@ -235,7 +247,7 @@ const verificationWait = (pr: PrFacts) => `verification at ${shortSha(pr.headSha
 
 function waitingOn(input: DecisionInput, pr: PrFacts) {
   const waiting: string[] = [];
-  if (pr.checks === "pending") waiting.push("checks");
+  if (pr.checks === "pending") waiting.push(CHECKS);
   if (input.policy.requireBugbot && pr.bugbot.review.state === "pending") waiting.push("Bugbot");
   if (pr.mergeable === "unknown") waiting.push("GitHub's mergeability check");
   if (evidenceReasons(input, pr).length === 0 && input.evidence.state !== "verified") waiting.push(verificationWait(pr));
@@ -255,7 +267,7 @@ export function decideMerge(input: DecisionInput): Decision {
     const timeout = input.checksTimeoutMs ?? CHECKS_TIMEOUT_MS;
     if (input.now - input.headSeenAt < timeout) {
       const onlyVerification = waiting.length === 1 && waiting[0] === verificationWait(input.pr) && input.runner.kind === "available";
-      return { outcome: "pending", reasons: [`Waiting for ${waiting.join(", ")}.`], ...(onlyVerification && { verify: true as const }) };
+      return { outcome: "pending", reasons: [`${WAITING_FOR}${waiting.join(", ")}.`], ...(onlyVerification && { verify: true as const }) };
     }
     return { outcome: "handover", reasons: [`${waiting.join(", ")} didn't finish within ${minutes(timeout)} minutes.`.replace(/^./, (c) => c.toUpperCase())] };
   }
@@ -286,7 +298,7 @@ const clockAfter = (at: number) =>
  */
 export function approvalBlockers(pr: Pick<PrFacts, "checks" | "ciWaitUntil" | "mergeable">): string[] {
   const reasons: string[] = [];
-  if (pr.checks === "failure") reasons.push("A check failed on the latest commit.");
+  if (pr.checks === "failure") reasons.push(CHECK_FAILED);
   if (pr.checks === "pending") {
     reasons.push(
       pr.ciWaitUntil === undefined
