@@ -343,6 +343,8 @@ The order matters: a pin change without a rebuild leaves Modal jobs queued until
 
 Each script starts with `import "./test-guard"`, which exits before any write unless the harness started it and `DATABASE_URL` points at the harness's branch. The `.env.local` database is always refused. During a regression the real Linear client, the GitHub App, `t3 thread` commands and the deployed ingest URL throw (`lib/test-mode.ts`); tests use fakes such as `threads` in `runner/ops.ts` and `github` in `lib/github/pulls.ts`.
 
+`.github/workflows/ci.yml` runs typecheck, lint and build on every push and pull request to `develop` and `main`. They use no secrets, only placeholder values, so they also run for forks. Its `regressions` job is off until the repository has the Actions variable `NEON_PROJECT_ID` and the Actions secret `NEON_API_KEY`. The repository is public: the job is skipped for a fork's pull request, and the workflow must never use `pull_request_target`, which would hand the secret to a fork.
+
 ## Research
 
 Background reports from the initial investigation live in [`docs/research/`](research/).
