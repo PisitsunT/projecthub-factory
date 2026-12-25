@@ -15,7 +15,7 @@ import { attemptBranch } from "@/lib/factory";
 import { inboxItems } from "@/lib/inbox";
 import { reportedHarnesses } from "@/lib/machine";
 import type { Person } from "@/lib/people";
-import { taskKey, taskRepo, unclaimedTasks } from "@/lib/tasks";
+import { taskRepo, unclaimedTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { groupBy, spendOf } from "./format";
 import { Inbox } from "./inbox";
@@ -233,7 +233,7 @@ export function LivePanel({
   const shownJobs = useMemo(() => (repo ? liveJobs.filter((j) => j.repo === repo) : liveJobs), [liveJobs, repo]);
   const shownCards = useMemo(() => (repo ? cards.filter((c) => c.repo === repo) : cards), [cards, repo]);
   const shownInbox = useMemo(() => (repo ? inboxItems(shownJobs).length : inboxCount), [repo, shownJobs, inboxCount]);
-  const assignees = useMemo(() => new Map(taskRows.flatMap((t) => (t.assignee ? [[taskKey(t.number), t.assignee] as const] : []))), [taskRows]);
+  const assignees = useMemo(() => new Map(taskRows.flatMap((t) => (t.assignee ? [[t.key, t.assignee] as const] : []))), [taskRows]);
   const shownTasks = useMemo(() => {
     const waiting = unclaimedTasks(taskRows, new Set(jobRows.filter((j) => j.stage !== "failed").map((j) => j.key)));
     return repo ? waiting.filter((t) => taskRepo(t, registry) === repo) : waiting;

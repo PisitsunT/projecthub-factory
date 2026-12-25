@@ -14,7 +14,7 @@ import { scoped, scopeOf } from "@/lib/scope";
 import { isStopPending, parseStop, stopNeedsOwner } from "@/lib/stop";
 import { claimIntent, TASK_WHOSE } from "@/lib/task-claims";
 import { missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, FINISHABLE, ownsTask, taskKey, type TaskStatus } from "@/lib/tasks";
+import { EDITABLE, FINISHABLE, ownsTask, type TaskStatus } from "@/lib/tasks";
 import { overridesOf } from "@/lib/ticket-overrides";
 
 // What the team does to a Board task besides filing it: start, move back, change, mark done, cancel or stop.
@@ -90,7 +90,7 @@ export async function startTask(deps: TaskDeps, id: string, machine?: unknown): 
     const starter = me.user.email.trim().toLowerCase();
     const assignee = asked.assignee ?? starter;
     const problems = [...missingToStart(asked), ...[repoProblem(asked, registry) ?? []].flat()];
-    if (problems.length > 0) return refuse(`${taskKey(asked.number)} can't start yet. ${problems.join(" ")}`);
+    if (problems.length > 0) return refuse(`${asked.key} can't start yet. ${problems.join(" ")}`);
     const pin = await pinOf(picked === undefined ? checkMachine(tx, asked.machine_id, asked.project, [assignee]) : checkPick(tx, picked, starter, assignee, asked.project));
     if (!pin.ok) return pin;
     const { machine_id } = pin;
@@ -98,7 +98,7 @@ export async function startTask(deps: TaskDeps, id: string, machine?: unknown): 
     if (!moved) return refuse(STALE);
     if (moved.assignee !== assignee || moved.machine_id !== machine_id) await tx.update(tasks).set({ assignee, machine_id }).where(eq(tasks.id, id));
     await tx.insert(intents).values(await claimIntent(tx, { ...moved, assignee, machine_id }));
-    const waits = `${taskKey(moved.number)} is waiting for a runner.${picked === undefined && machine_id !== moved.machine_id ? DROPPED : ""}`;
+    const waits = `${moved.key} is waiting for a runner.${picked === undefined && machine_id !== moved.machine_id ? DROPPED : ""}`;
     return { ok: true, message: !machine_id && (await lacksMachine(tx, assignee, asked.project)) ? `${waits} No machine can take it yet: ${assignee} has none and none is shared.` : waits };
   });
 }
@@ -121,11 +121,11 @@ export async function backlogTask(deps: TaskDeps, id: string): Promise<TaskOutco
   return deps.db.transaction(async (tx) => {
     const found = await lockTask(tx, id, me);
     if (!found.ok) return found;
-    if (found.task.status === "done" && (await jobOf(tx, id))?.stage === "merged") return refuse(`${taskKey(found.task.number)} was merged. File a new task for what is left.`);
+    if (found.task.status === "done" && (await jobOf(tx, id))?.stage === "merged") return refuse(`${found.task.key} was merged. File a new task for what is left.`);
     const task = await move(tx, id, ["ready", "failed", "canceled", "done"], "backlog");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
-    return { ok: true, message: `${taskKey(task.number)} is back in the backlog.` };
+    return { ok: true, message: `${task.key} is back in the backlog.` };
   });
 }
 
@@ -141,7 +141,7 @@ export async function finishTask(deps: TaskDeps, id: string): Promise<TaskOutcom
     const found = await lockTask(tx, id, me);
     if (!found.ok) return found;
     const job = await jobOf(tx, id);
-    if (job && job.stage !== "failed" && job.stage !== "merged") return refuse(`${taskKey(found.task.number)} has a run going. Stop it first.`);
+    if (job && job.stage !== "failed" && job.stage !== "merged") return refuse(`${found.task.key} has a run going. Stop it first.`);
     const task = await move(tx, id, FINISHABLE, "done");
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
@@ -149,7 +149,7 @@ export async function finishTask(deps: TaskDeps, id: string): Promise<TaskOutcom
       await tx.update(jobs).set({ dismissed_at: new Date() }).where(eq(jobs.id, job.id));
     }
     await tx.insert(taskComments).values({ id: `${id}:done:${randomUUID()}`, task_id: id, author: me.user.email, body: "Marked as done." });
-    return { ok: true, message: `${taskKey(task.number)} is done.${task.issue_url ? " Its GitHub issue stays open." : ""}` };
+    return { ok: true, message: `${task.key} is done.${task.issue_url ? " Its GitHub issue stays open." : ""}` };
   });
 }
 
@@ -164,7 +164,7 @@ export async function cancelTask(deps: TaskDeps, id: string): Promise<TaskOutcom
     if (!task) return refuse(STALE);
     await closeClaims(tx, id);
     const job = await jobOf(tx, id);
-    const key = taskKey(task.number);
+    const { key } = task;
     if (!job || job.stage === "failed" || job.stage === "merged") return { ok: true, message: `${key} is canceled.` };
     await tx.insert(intents).values({ id: `panel:stop:${id}:${randomUUID()}`, kind: "stop", job_id: job.id, detail: `stopped on the Board by ${me.user.email}`, created_at: new Date() });
     return { ok: true, message: `${key} is canceled and its run is stopping.` };
@@ -225,6 +225,6 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
       await closeClaims(tx, id);
       await tx.insert(intents).values(await claimIntent(tx, task));
     }
-    return { ok: true, message: `Saved ${taskKey(task.number)}.${target === picked ? "" : assignee ? DROPPED : " Nobody has it, so it no longer names a machine."}` };
+    return { ok: true, message: `Saved ${task.key}.${target === picked ? "" : assignee ? DROPPED : " Nobody has it, so it no longer names a machine."}` };
   });
 }

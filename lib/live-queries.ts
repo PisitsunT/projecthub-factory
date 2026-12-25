@@ -5,7 +5,6 @@ import { z } from "zod";
 import { db } from "@/db/client";
 import { agents, auditLog, events, jobEvidence, jobs, machines, runs, taskComments, tasks } from "@/db/schema";
 import { isJobKey } from "@/lib/factory";
-import { taskNumber } from "@/lib/tasks";
 import type { JobId } from "@/lib/sources/shapes";
 import { assertAccess, assertScope } from "@/lib/auth/server";
 import { liveUpdates } from "@/lib/live-mode";
@@ -103,9 +102,8 @@ export const taskCommentsQuery = (id: string) =>
 
 export async function taskIdForKey(key: string) {
   const scope = await assertScope();
-  const number = taskNumber(key);
-  if (number === undefined) return undefined;
-  const [row] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.number, number), scoped(scope, TASK_WHOSE)));
+  if (!isJobKey(key)) return undefined;
+  const [row] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.key, key), scoped(scope, TASK_WHOSE)));
   return row?.id;
 }
 

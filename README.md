@@ -290,6 +290,8 @@ On Windows, write paths with `/`, or with `\\` for each backslash.
 
 The factory can work in several repos. **Repositories** in the panel lists each one with its open jobs, its last job, where its jobs can run (Modal, a runner's local checkout, or neither yet) and how far the factory may merge there. Open a repo to change its display name or base branch, make it the default, disable it, give it a default harness and place, or set merging and **Require Bugbot review**.
 
+Tasks are numbered per repo: `PF-1`, `PF-2` for `projecthub-factory`, `FD-1` for `factory-demo`. The factory makes the prefix from the repo's name; change it under **Task prefix** in the repo's settings. A task keeps the key it was filed with, also when it moves to another repo, and tasks from before this keep `TASK-<n>`.
+
 **New job** has a Repository select. A Linear issue picks its repo with a child of the **Repository** label group in Linear, named by the repo's display name (`factory-demo` for `ski043/factory-demo` unless you rename it). An issue without one goes to the default repo. A label that names an unknown or disabled repo also goes to the default, and the task or issue gets one comment saying so.
 
 Per repo, a default harness and place apply when the ticket has no Harness or Runs on label: the ticket's label beats the repo default, which beats Settings. A local run needs the runner's checkout of the repo; without one the job runs in a Modal sandbox when Modal is ready, and otherwise stays queued.

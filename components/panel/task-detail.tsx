@@ -26,7 +26,7 @@ import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import type { Person } from "@/lib/people";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskKey, taskRepo } from "@/lib/tasks";
+import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
@@ -109,7 +109,7 @@ function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) 
       </DialogTrigger>
       <DialogPopup className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Edit {taskKey(task.number)}</DialogTitle>
+          <DialogTitle>Edit {task.key}</DialogTitle>
         </DialogHeader>
         <form onSubmit={submit} className="contents">
           <DialogPanel className="flex flex-col gap-5">
@@ -138,7 +138,7 @@ function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) 
 function CancelButton({ task, running }: { task: TaskRow; running: boolean }) {
   const [open, setOpen] = useState(false);
   const { pending, run } = useTaskAction();
-  const key = taskKey(task.number);
+  const { key } = task;
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger render={<Button size="sm" variant="destructive-outline" loading={pending} />}>
@@ -217,7 +217,7 @@ export function TaskDetail({
       </>
     );
   }
-  const key = taskKey(task.number);
+  const { key } = task;
   const job = jobRows.find((j) => j.key === key);
   const running = job !== undefined && job.stage !== "failed" && job.stage !== "merged";
   const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? HIDDEN_MACHINE);

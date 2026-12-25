@@ -25,14 +25,10 @@ export const TASK_LABELS: Record<TaskStatus, string> = {
   canceled: "Canceled",
 };
 
-/** Not a Linear team's key and not GH, so a task's key is never another source's. */
-const PREFIX = "TASK";
-export const taskKey = (number: number) => `${PREFIX}-${number}`;
-
-export function taskNumber(key: string): number | undefined {
-  const digits = /^TASK-([1-9]\d{0,8})$/.exec(key)?.[1];
-  return digits ? Number(digits) : undefined;
-}
+/** What a repository's task keys may start with: PF in PF-12. */
+export const TASK_PREFIX = /^[A-Z][A-Z0-9]{0,9}$/;
+/** Never a repository's: TASK names the tasks from before keys went by repository and those filed with none, GH and FAC are other sources'. */
+export const RESERVED_PREFIXES: readonly string[] = ["TASK", "GH", "FAC"];
 
 export const taskPath = (key: string) => `/tasks/${key}`;
 
@@ -68,8 +64,8 @@ export const taskImagePath = (id: string) => `${IMAGE_PATH}${id}`;
 export const taskImages = () => /!\[([^\]]*)\]\((\/api\/tasks\/images\/([0-9a-f-]{36}))\)/g;
 
 /** The Board's first column: tasks waiting to start. `working` holds the keys of the jobs that haven't failed; those show as their job's card. */
-export const unclaimedTasks = <T extends Pick<TaskRow, "number" | "status">>(tasks: readonly T[], working: ReadonlySet<string>) =>
-  tasks.filter((t) => (t.status === "backlog" || t.status === "ready") && !working.has(taskKey(t.number)));
+export const unclaimedTasks = <T extends Pick<TaskRow, "key" | "status">>(tasks: readonly T[], working: ReadonlySet<string>) =>
+  tasks.filter((t) => (t.status === "backlog" || t.status === "ready") && !working.has(t.key));
 
 export type RepoRef = Pick<RepoSettingsRow, "repo" | "display_name" | "enabled" | "is_default">;
 

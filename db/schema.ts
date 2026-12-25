@@ -27,7 +27,7 @@ import type { NotifyKind, SlackMessageState } from "../lib/slack";
 import type { JobId, JobSource } from "../lib/sources/shapes";
 import type { StopRecord } from "../lib/stop";
 import type { TaskKind } from "../lib/task-kinds";
-import { TASK_STATUSES, type TaskStatus } from "../lib/tasks";
+import { RESERVED_PREFIXES, TASK_PREFIX, TASK_STATUSES, type TaskStatus } from "../lib/tasks";
 import type { SourceOverrides, TicketRecord } from "../lib/ticket-overrides";
 
 // Keys equal column names: the Neon Realtime Drizzle adapter requires it.
@@ -232,7 +232,10 @@ export const tasks = pgTable(
   {
     /** The request id the form chose, so a double submit files one task. */
     id: text("id").primaryKey(),
+    /** The order tasks were filed in, over every repository; people see `key`. */
     number: integer("number").generatedAlwaysAsIdentity().notNull().unique(),
+    /** PF-12: the prefix of the repository it was filed for and that prefix's next number. A trigger of migration 0049 sets it, and it never changes, since branches and links carry it. */
+    key: text("key").notNull().default("").unique(),
     title: text("title").notNull(),
     description: text("description").notNull(),
     status: text("status").$type<TaskStatus>().notNull(),
@@ -259,6 +262,12 @@ export const tasks = pgTable(
     check("tasks_status_check", sql`${t.status} in (${sql.raw(TASK_STATUSES.map((s) => `'${s}'`).join(", "))})`),
   ],
 );
+
+/** The last number the trigger of migration 0049 gave out per task prefix. By prefix, not repository, so one that moves to another repository never repeats a key. */
+export const taskCounters = pgTable("task_counters", {
+  prefix: text("prefix").primaryKey(),
+  last: integer("last").notNull(),
+});
 
 /** What the factory and the owner said on a task: questions, answers and notes. */
 export const taskComments = pgTable(
@@ -522,6 +531,8 @@ export const repoSettings = pgTable(
     repo: text("repo").primaryKey(),
     /** The name the panel and the Repository label show; null means the name part of repo. */
     display_name: text("display_name"),
+    /** What the keys of its new tasks start with; a trigger of migration 0049 makes one from the name when none is given. */
+    task_prefix: text("task_prefix").notNull().default("").unique(),
     /** Where an issue without a Repository label goes; at most one row, and it must be enabled. */
     is_default: boolean("is_default").notNull().default(false),
     /** A disabled repo takes no new jobs; a Repository label naming it goes to the default. */
@@ -555,6 +566,7 @@ export const repoSettings = pgTable(
     index("repo_settings_project_idx").on(t.project_id),
     uniqueIndex("repo_settings_one_default_idx").on(t.is_default).where(sql`${t.is_default}`),
     check("repo_settings_default_enabled_check", sql`not ${t.is_default} or ${t.enabled}`),
+    check("repo_settings_task_prefix_check", sql`${t.task_prefix} ~ ${sql.raw(`'${TASK_PREFIX.source}'`)} and ${t.task_prefix} not in (${sql.raw(RESERVED_PREFIXES.map((p) => `'${p}'`).join(", "))})`),
   ],
 );
 
