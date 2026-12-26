@@ -81,6 +81,8 @@ function Toasts({
           // Vertical positioning
           "data-[position*=top]:top-(--toast-inset)",
           "data-[position*=bottom]:bottom-(--toast-inset)",
+          // Above a bar of buttons at the bottom of the page, such as Save and Discard
+          "transition-[bottom] duration-200 motion-reduce:transition-none [body:has([data-bottom-bar])_&]:data-[position*=bottom]:bottom-32",
           // Horizontal positioning
           "data-[position*=left]:left-(--toast-inset)",
           "data-[position*=right]:right-(--toast-inset)",
