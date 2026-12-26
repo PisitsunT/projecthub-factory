@@ -14,10 +14,10 @@ import { screenshotEvents, unreadable } from "../lib/screenshot-files";
 // accepted call into the stage event, so the tool only validates. Under any other harness the tool
 // posts the event itself, through the outbox, for the job its env or its branch names.
 const FLUSH_BUDGET_MS = 3000;
-/** This factory's factory-verify, which the playbook runs on the commit it pushes. */
+/** This factory's factory-verify and factory-secrets, which the playbook runs on what it pushes. */
 const quoted = (path: string) => (/\s/.test(path) ? `"${slashed(path)}"` : slashed(path));
-const VERIFY_COMMAND = readRelease() ? `${quoted(programPath())} verify` : `bun ${quoted(join(RUNNER_ROOT, "hooks/verify.ts"))}`;
-const VERIFY_HINT = `Prove the pushed commit with \`${VERIFY_COMMAND}\` (factory-verify) in the worktree; the factory merges only a head whose checks passed there.`;
+const commandOf = (name: "verify" | "secrets") => (readRelease() ? `${quoted(programPath())} ${name}` : `bun ${quoted(join(RUNNER_ROOT, `hooks/${name}.ts`))}`);
+const VERIFY_HINT = `Prove the pushed commit with \`${commandOf("verify")}\` (factory-verify) in the worktree; the factory merges only a head whose checks passed there. Before each push, \`${commandOf("secrets")}\` (factory-secrets) must find no secret in your commits.`;
 const VERIFY_STAGES = new Set<StageReport["stage"]>(["verifying", "pr"]);
 const server = new McpServer({ name: REPORT_SERVER, version: "0.1.0" });
 let started = false;

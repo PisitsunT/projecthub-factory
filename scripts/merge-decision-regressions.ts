@@ -19,6 +19,7 @@ const { hosts } = await import("../lib/host");
 const { github, bugbotFindingsOf, checkStateOf, pullsClient } = await import("../lib/github/pulls");
 const { parseAssessment } = await import("../lib/assessment");
 const { decideMerge, DEFAULT_POLICY, noCiReason } = await import("../lib/merge-decision");
+const { NO_SECRETS } = await import("../lib/secret-scan");
 const { globToRegExp } = await import("../lib/globs");
 const { readRepoSettings, resolvePolicy, writeRepoAutonomy } = await import("../lib/settings");
 const { decideMerges, RECHECK_MS } = await import("../runner/merge-decision");
@@ -92,6 +93,7 @@ const facts = (over: Partial<PrFacts> = {}): PrFacts => ({
   checks: "success",
   bugbot: { review: { state: "reviewed" }, findings: [] },
   files: [{ path: "src/list.tsx", additions: 10, deletions: 2 }],
+  secrets: NO_SECRETS,
   ...over,
 });
 const input = (over: Partial<DecisionInput> = {}): DecisionInput => ({
@@ -118,6 +120,8 @@ assert.deepEqual(decideMerge(input({ policy: { ...DEFAULT_POLICY, autonomy: "aut
 assert.deepEqual(decideMerge(input({ policy: DEFAULT_POLICY, pr: null })), { outcome: "handover", reasons: [] }, "off evaluates nothing");
 assert.throws(() => decideMerge(input({ pr: null })), /needs the PR's facts/);
 assert.deepEqual(decideMerge(input({ assessment: null })), { outcome: "handover", reasons: ["The agent didn't report an assessment."] }, "a run with no assessment");
+handsOver({ pr: facts({ secrets: { found: "The pull request adds a secret.", unread: null } }) }, /adds a secret/, "a secret in the diff");
+handsOver({ pr: facts({ secrets: { found: null, unread: "The factory couldn't look." } }) }, /couldn't look/, "a file nobody could look through");
 assert.deepEqual(
   decideMerge(input({ assessment: unsure("I assumed the list sorts by display name.") })),
   { outcome: "handover", reasons: ["The agent isn't confident: I assumed the list sorts by display name."] },
@@ -388,7 +392,7 @@ try {
   const heads = new Map<string, string>();
   const calls: string[] = [];
   github.pullDetail = async (url) => (calls.push(`detail ${url}`), { state: "open", mergeable: "mergeable", headSha: heads.get(url) ?? "h1", baseRef: "main" });
-  github.pullFiles = async () => (calls.push("files"), [{ path: "src/list.tsx", additions: 5, deletions: 1 }]);
+  github.pullChanges = async () => (calls.push("files"), { files: [{ path: "src/list.tsx", additions: 5, deletions: 1 }], secrets: NO_SECRETS });
   let checks: "success" | "pending" = "success";
   github.checkState = async () => (calls.push("checks"), { checks, bugbot: { state: "reviewed" as const } });
   github.bugbotFindings = async () => (calls.push("bugbot"), []);

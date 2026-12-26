@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ReviewComment } from "../inbox";
 import { DEFAULT_NO_CI_GRACE_MS, type BugbotFinding, type BugbotReview, type ChangedFile, type CheckState, type MergeMethod } from "../merge-decision";
+import { addedInPatch, findSecrets, pullSecrets, wholeFile, type AddedFile, type PullSecrets } from "../secret-scan";
 import { GITHUB_API, GitHubError, githubRequest, installationTokens, type RepoName, type TokenSource } from "./app";
 
 export type PullState = "open" | "closed" | "merged";
@@ -58,7 +59,14 @@ const fileSchema = z.object({
   filename: z.string(),
   additions: z.number(),
   deletions: z.number(),
+  status: z.string().optional(),
+  /** The file's blob at the head. */
+  sha: z.string().nullish(),
+  /** Its hunks; GitHub leaves it out for a binary file and for a large diff. */
+  patch: z.string().optional(),
 });
+type PullFile = z.infer<typeof fileSchema>;
+const changedFile = ({ filename, additions, deletions }: PullFile): ChangedFile => ({ path: filename, additions, deletions });
 
 const checkRunSchema = z.object({
   name: z.string(),
@@ -190,7 +198,11 @@ const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+/** 3000 files, the most GitHub lists for a pull request. */
 const FILE_PAGES = 30;
+/** Whole files looked through at once, and how many of them are remembered as clean. */
+const BLOBS_AT_ONCE = 5;
+const CLEAN_BLOBS = 2000;
 const CHECK_PAGES = 10;
 
 export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource }) {
@@ -260,6 +272,58 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
     return Math.max(committed, seenAt ?? 0);
   }
 
+  async function filesOf(url: string): Promise<PullFile[]> {
+    const { repo, number } = parsePullUrl(url);
+    const files: PullFile[] = [];
+    for (let page = 1; page <= FILE_PAGES; page++) {
+      const { json } = await request(repo, "GET", `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`);
+      const batch = z.array(fileSchema).parse(json);
+      files.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return files;
+  }
+
+  /** Blobs without a secret; a blob never changes, so a pull request read again asks for none twice. */
+  const cleanBlobs = new Set<string>();
+
+  /**
+   * The secrets a pull request's files add. A diff GitHub left out or cut short is made up for by
+   * the whole file; a file that can't be read either is named, never taken for clean.
+   */
+  async function secretsIn(repo: RepoName, files: readonly PullFile[]): Promise<PullSecrets> {
+    const added: AddedFile[] = [];
+    const whole: PullFile[] = [];
+    const unread: string[] = files.length >= FILE_PAGES * 100 ? ["the files past the 3000 GitHub lists"] : [];
+    for (const file of files) {
+      if (file.status === "removed") continue;
+      const lines = file.patch === undefined ? [] : addedInPatch(file.patch);
+      added.push({ path: file.filename, lines });
+      if (lines.length < file.additions && !(file.sha && cleanBlobs.has(file.sha))) whole.push(file);
+    }
+    const findings = findSecrets(added);
+    for (let i = 0; i < whole.length; i += BLOBS_AT_ONCE) {
+      await Promise.all(
+        whole.slice(i, i + BLOBS_AT_ONCE).map(async ({ filename, sha }) => {
+          const text = sha ? await blobText(repo, sha) : null;
+          if (text === null) return void unread.push(filename);
+          // The rule for .env files looked at every path above.
+          const found = findSecrets([wholeFile(filename, text)]).filter((f) => f.line !== null);
+          findings.push(...found.filter((f) => !findings.some((g) => g.path === f.path && g.line === f.line && g.kind === f.kind)));
+          if (found.length === 0 && cleanBlobs.size < CLEAN_BLOBS) cleanBlobs.add(sha!);
+        }),
+      );
+    }
+    return pullSecrets(findings, unread.sort());
+  }
+
+  /** Null when GitHub doesn't give it: it is gone, or over its limit of 100 MB. */
+  async function blobText(repo: RepoName, sha: string): Promise<string | null> {
+    const { status, json } = await request(repo, "GET", `/repos/${repo}/git/blobs/${sha}`, { allow: [403, 404, 422] });
+    const blob = z.object({ content: z.string(), encoding: z.literal("base64") }).safeParse(json);
+    return status === 200 && blob.success ? Buffer.from(blob.data.content, "base64").toString("utf8") : null;
+  }
+
   return {
     async pullRequest(url: string): Promise<PullRequest> {
       const { repo, number } = parsePullUrl(url);
@@ -311,17 +375,13 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
     },
 
     async pullFiles(url: string): Promise<ChangedFile[]> {
-      const { repo, number } = parsePullUrl(url);
-      const files: ChangedFile[] = [];
-      for (let page = 1; page <= FILE_PAGES; page++) {
-        const { json } = await request(repo, "GET", `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`);
-        const batch = z.array(fileSchema).parse(json);
-        files.push(
-          ...batch.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions })),
-        );
-        if (batch.length < 100) break;
-      }
-      return files;
+      return (await filesOf(url)).map(changedFile);
+    },
+
+    /** The changed files, and whether what they add holds a secret. Their text goes no further than this. */
+    async pullChanges(url: string): Promise<{ files: ChangedFile[]; secrets: PullSecrets }> {
+      const files = await filesOf(url);
+      return { files: files.map(changedFile), secrets: await secretsIn(parsePullUrl(url).repo, files) };
     },
 
     async checkState(repo: RepoName, sha: string, { baseRef, seenAt, graceMs = DEFAULT_NO_CI_GRACE_MS, now = Date.now() }: CheckStateOptions = {}) {

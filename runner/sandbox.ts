@@ -21,6 +21,7 @@ import {
   readSlotHealth,
   REPO_DIR,
   SANDBOX_HOME,
+  SECRET_SCANNER,
   SLOT_HEALTH_PATH,
   slotAuthMtime,
   slotAuthPath,
@@ -36,6 +37,7 @@ import { PAIRING_TTL_MINUTES, pairingSchema, type T3Pairing } from "../lib/t3-pa
 import { codexReportEnv } from "../lib/report-identity";
 import { inTestMode } from "../lib/test-mode";
 import { isInside } from "../lib/platform";
+import { checkPushes } from "../lib/push-check";
 import { json, reportServer, SHIM_DIR, shimFiles, wiredRoots, withHooks, withServer, type Json } from "../lib/target-wiring";
 
 // A job's Modal sandbox: what it is created with and how it is set up before its thread starts.
@@ -263,6 +265,7 @@ export async function setupSandbox(host: JobHost, setup: SandboxSetup, codexMode
   if (setup.warm) await refreshWarmCheckout(host, setup.repo, setup.base ?? DEFAULT_BASE, setup.warm.setup);
   else await cloneRepo(host, setup.repo, setup.base ?? null);
   await wire(host);
+  if (await host.exists(SECRET_SCANNER)) await checkPushes(host, setup.repo, REPO_DIR, `bun ${SECRET_SCANNER}`, sandboxRuntime.log);
   if (!(await pstackEnabled(host))) sandboxRuntime.log("sandbox:no-pstack", { repo: setup.repo, plugin: PSTACK_PLUGIN });
   await startT3(host);
   await host.run(host.t3, ["project", "add", REPO_DIR, "--title", setup.repo.split("/").pop()!], { timeoutMs: 60_000 });

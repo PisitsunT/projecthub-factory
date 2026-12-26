@@ -178,6 +178,24 @@ export async function runChecks(
   return results;
 }
 
+/** The command a failed look for secrets is recorded under, a custom check like the setup step. */
+export const SECRET_CHECK = "factory-secrets";
+
+/**
+ * Recorded only when it failed: a head without secrets has the recipe's checks and nothing else.
+ * `output` is the factory's own text, which never holds the secret, so it isn't redacted: that
+ * would take a long path for a token and hide where the secret is.
+ */
+export const failedSecretCheck = (exitCode: number | null, output: string, started: number, ended: number): EvidenceCheck => ({
+  name: "custom",
+  command: SECRET_CHECK,
+  exitCode,
+  startedAt: new Date(started).toISOString(),
+  durationMs: Math.max(0, Math.round(ended - started)),
+  outputTail: output.trimEnd().slice(-OUTPUT_TAIL_CHARS),
+  passed: false,
+});
+
 // --- what the evidence proves about the PR's head
 
 export const headEvidenceSchema = z.discriminatedUnion("state", [
@@ -217,7 +235,7 @@ export function headEvidence(rows: readonly EvidenceRow[], headSha: string, requ
   if (missing.length > 0) return { state: "incomplete", sha: headSha, missing };
   const mismatched = atHead.checks.filter((c) => required?.some((r) => r.name === c.name && r.command.trim() !== c.command.trim())).map((c) => c.name);
   if (mismatched.length > 0) return { state: "untrusted", sha: headSha, mismatched };
-  const failed = atHead.checks.filter((c) => !c.passed).map((c) => (c.name === "custom" ? "setup" : c.name));
+  const failed = atHead.checks.filter((c) => !c.passed).map((c) => (c.name !== "custom" ? c.name : c.command === SECRET_CHECK ? "secrets" : "setup"));
   const passed = atHead.checks.length - failed.length;
   if (failed.length > 0) return { state: "failed", sha: headSha, failed: [...new Set(failed)], passed, total: atHead.checks.length };
   return { state: "verified", sha: headSha, passed, total: atHead.checks.length, producer: atHead.producer };
@@ -266,6 +284,8 @@ export function evidenceLine(summary: EvidenceSummary | null, headSha: string | 
 }
 
 export const CHECK_NAME_LABELS: Record<EvidenceCheckName, string> = { test: "Tests", lint: "Lint", typecheck: "Typecheck", build: "Build", custom: "Setup" };
+
+export const checkLabel = ({ name, command }: { name: EvidenceCheckName; command?: string }) => (command === SECRET_CHECK ? "Secrets" : CHECK_NAME_LABELS[name]);
 
 export const PRODUCER_LABELS: Record<Producer, string> = { agent: "the agent", runner: "the factory" };
 

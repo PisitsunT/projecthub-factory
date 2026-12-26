@@ -120,7 +120,11 @@ const server = await serve(0, async (request) => {
   if ((m = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)(\/files|\/merge)?$/.exec(path))) {
     const p = pulls.get(pullKey(m[1]!, Number(m[2])));
     if (!p) return Response.json({ message: "Not Found" }, { status: 404 });
-    if (m[3] === "/files") return Response.json(p.files ?? [{ filename: "src/list.tsx", additions: 5, deletions: 1 }]);
+    // Like GitHub, a file comes with its hunks.
+    if (m[3] === "/files") {
+      const files = p.files ?? [{ filename: "src/list.tsx", additions: 5, deletions: 1 }];
+      return Response.json(files.map((f) => ({ patch: `@@ -1,${f.deletions} +1,${f.additions} @@\n${"-old\n".repeat(f.deletions)}${"+new\n".repeat(f.additions)}`, ...f })));
+    }
     if (m[3] === "/merge") {
       const answer = p.merge(p);
       return Response.json(answer.body, { status: answer.status });
@@ -357,6 +361,17 @@ try {
   assert.deepEqual(await decideMerges({ only: [WRONG], now: at(32) }), [`${WRONG}:handover`]);
   assert.deepEqual((await decision(WRONG)).reasons, [wrong]);
   assert.deepEqual(await approveMerge((await row(WRONG)).id as JobId, { actor: "owner@example.com", headSha: "h20", via: "inbox" }, at(33)), { blocked: wrong });
+
+  // --- nor is one that adds a secret, and what is written about it anywhere doesn't repeat the secret
+  const token = `ghp_${"Zq8Lw3Rt6Yp1Vn5Kc9Hd2Mj7Xb4Fs0Ga"}7TuE`;
+  const LEAK = await job("LEAK", AUTO, 23, { files: [{ filename: "src/api.ts", additions: 1, deletions: 0, patch: `@@ -2,0 +3 @@\n+const key = "${token}";` }] });
+  assert.deepEqual(await decideMerges({ only: [LEAK], now: at(32) }), [`${LEAK}:handover`]);
+  const [leak] = (await decision(LEAK)).reasons;
+  assert.match(leak!, /a GitHub token in src\/api\.ts:3/);
+  assert.deepEqual(await approveMerge((await row(LEAK)).id as JobId, { actor: "owner@example.com", headSha: "h23", via: "inbox" }, at(33)), { blocked: leak });
+  assert.equal(putsTo(AUTO, 23).length, 0, "GitHub was never asked to merge it");
+  assert.ok(!JSON.stringify([await row(LEAK), await auditsOf(LEAK), comments.get(pullKey(AUTO, 23)), notesOf(LEAK)]).includes(token));
+
   // Right when decided, changed on GitHub before the merge.
   const MOVED = await job("MOVED", AUTO, 21);
   await db.update(jobs).set({ base_branch: "develop" }).where(eq(jobs.key, MOVED));
@@ -401,7 +416,7 @@ try {
     `rev-list --parents -n 1 m5`,
     `-c user.name=projecthub-factory -c user.email=projecthub-factory@users.noreply.github.com revert --no-edit -m 1 m5`,
     `rev-parse HEAD`,
-    `-c credential.helper= -c push --force https://github.com/${MERGE_ONLY}.git HEAD:refs/heads/factory/revert-5`,
+    `-c credential.helper= -c push --no-verify --force https://github.com/${MERGE_ONLY}.git HEAD:refs/heads/factory/revert-5`,
   ];
   let from = 0;
   for (const step of expect) {
@@ -461,7 +476,7 @@ try {
   const LOOSE = await job("LOOSE", AUTO, 10, {
     files: [
       { filename: "drizzle/0042_big.sql", additions: 300, deletions: 2 },
-      { filename: "package.json", additions: 1, deletions: 0, patch: '-    "next": "^15.0.0",\n+    "next": "^16.0.0",' },
+      { filename: "package.json", additions: 1, deletions: 0, patch: '@@ -9 +9 @@\n-    "next": "^15.0.0",\n+    "next": "^16.0.0",' },
     ],
   });
   await db.update(jobs).set({ attempt: 2 }).where(eq(jobs.key, LOOSE));

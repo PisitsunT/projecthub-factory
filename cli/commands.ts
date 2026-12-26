@@ -12,6 +12,7 @@ export const COMMANDS = {
   "repo-secret": { entry: "scripts/repo-secret.ts", help: "repo-secret <owner/name> <NAME> [--remove]  save a secret a repository's checks need, or remove it" },
   "sandbox-image": { entry: "scripts/sandbox-image.ts", help: "sandbox-image                 build the image Modal sandboxes start from" },
   verify: { entry: "hooks/verify.ts", help: "verify                        run a repository's checks on its commit" },
+  secrets: { entry: "hooks/secrets.ts", help: "secrets                       look for secrets in a factory branch's commits" },
   // What the services, the hooks and Claude Code start.
   run: { entry: "runner/index.ts" },
   supervise: { entry: "runner/supervise.ts" },

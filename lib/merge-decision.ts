@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { MergeAssessment } from "./assessment";
 import { headEvidenceSchema, notVerifiedWhy, shortSha, type HeadEvidence } from "./evidence";
 import { uiFiles } from "./screenshots";
+import type { PullSecrets } from "./secret-scan";
 
 // Whether a factory PR would merge on its own. The agent recommends merge unless it isn't confident
 // (lib/assessment.ts); the runner enforces factual hard limits that no recommendation overrides. Pure, so the runner pass and the
@@ -140,6 +141,8 @@ export type PrFacts = {
   ciWaitUntil?: number;
   bugbot: { review: BugbotReview; findings: readonly BugbotFinding[] };
   files: readonly ChangedFile[];
+  /** What a look for secrets in the lines the PR adds found (lib/secret-scan.ts). */
+  secrets: PullSecrets;
 };
 
 export type DecisionInput = {
@@ -183,6 +186,8 @@ export function ciOf(decision: MergeDecision): "failed" | "running" | null {
 function hardLimits(input: DecisionInput, pr: PrFacts) {
   const reasons: string[] = [];
   if (input.labels.some((l) => l.toLowerCase() === REVIEW_LABEL)) reasons.push(`The issue has the "${REVIEW_LABEL}" label.`);
+  if (pr.secrets.found) reasons.push(pr.secrets.found);
+  if (pr.secrets.unread) reasons.push(pr.secrets.unread);
   if (pr.checks === "failure") reasons.push(CHECK_FAILED);
   if (pr.mergeable === "conflicting") reasons.push("The pull request conflicts with its base branch.");
   if (input.policy.requireBugbot) {
@@ -294,10 +299,13 @@ const clockAfter = (at: number) =>
 
 /**
  * What still stops a merge the owner approved. Only facts about the PR count: the agent's
- * reasons, the policy's limits and Bugbot's findings are the owner's to overrule.
+ * reasons, the policy's limits and Bugbot's findings are the owner's to overrule. So is a file the
+ * factory couldn't look through, but not a secret it found: merging that spreads it, so the owner
+ * who knows better merges on GitHub.
  */
-export function approvalBlockers(pr: Pick<PrFacts, "checks" | "ciWaitUntil" | "mergeable">): string[] {
+export function approvalBlockers(pr: Pick<PrFacts, "checks" | "ciWaitUntil" | "mergeable" | "secrets">): string[] {
   const reasons: string[] = [];
+  if (pr.secrets.found) reasons.push(pr.secrets.found);
   if (pr.checks === "failure") reasons.push(CHECK_FAILED);
   if (pr.checks === "pending") {
     reasons.push(
