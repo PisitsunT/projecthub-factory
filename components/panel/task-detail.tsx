@@ -43,6 +43,7 @@ import { STAGE_META } from "./stages";
 import { StartButton, useTaskAction, waitingFor } from "./task-card";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
 import { ShortTime } from "./time";
+import { useUnsaved } from "./unsaved";
 
 /** The text as written, with the images stored beside the task shown in place. */
 function TaskText({ text }: { text: string }) {
@@ -86,6 +87,12 @@ function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choice
     },
   });
   const images = useTaskImages(form);
+  const { defaultValues } = form.formState;
+  // Compared by value: an added image changes the description without marking the form dirty.
+  useUnsaved(`Edit ${task.key}`, () => {
+    const now = form.getValues();
+    return (Object.keys(now) as (keyof NewJob)[]).some((field) => (now[field] ?? "") !== (defaultValues?.[field] ?? ""));
+  });
   const busy = pending || images.uploading;
   const submit = form.handleSubmit((values) => {
     setFailure(null);

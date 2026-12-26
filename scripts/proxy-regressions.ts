@@ -61,6 +61,12 @@ async function request(who: Who, path: string, method = "GET") {
 const anonymousPage = await request("anonymous", "/");
 assert.equal(anonymousPage.status, 307, "a page without a session redirects");
 assert.equal(anonymousPage.headers.get("location"), "http://localhost:3000/auth/sign-in");
+assert.equal(
+  (await request("anonymous", "/tasks/TASK-14?from=slack")).headers.get("location"),
+  "http://localhost:3000/auth/sign-in?to=%2Ftasks%2FTASK-14%3Ffrom%3Dslack",
+  "signing in leads back to the page that was asked for",
+);
+assert.equal((await request("anonymous", "//evil.example/x")).headers.get("location"), "http://localhost:3000/auth/sign-in", "and never to another site");
 
 const anonymousSeal = await request("anonymous", "/api/live/runs", "POST");
 assert.equal(anonymousSeal.status, 401, "a live route without a session is unauthorized");

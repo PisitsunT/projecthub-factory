@@ -16,6 +16,7 @@ import { leaveOnEscape } from "./full-view";
 import { newJobHref, type JobView } from "./job-view";
 import { PANE_BODY } from "./list-page";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
+import { useUnsaved } from "./unsaved";
 
 const blank = (): NewJob => ({ title: "", description: "", requestId: crypto.randomUUID() });
 
@@ -35,6 +36,10 @@ export function useNewJob(open: boolean, onFiled: (key: string, job: NewJob) => 
   const [opening, startOpening] = useTransition();
   /** The request of the draft that was filed last. */
   const [filed, setFiled] = useState<string | null>(null);
+  useUnsaved("New job", () => {
+    const { title, description, doneWhen, requestId } = form.getValues();
+    return requestId !== filed && Boolean(title.trim() || description.trim() || doneWhen?.trim());
+  });
 
   // After the form is gone, so it never shows empty while the new task opens.
   useEffect(() => {

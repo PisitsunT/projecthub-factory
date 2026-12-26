@@ -26,6 +26,7 @@ import { repositoryProblems, type Problem } from "./repository-problems";
 import { useRowKeys } from "./row-keys";
 import { useFeed, type Feed } from "./sealed";
 import { ShortTime, useNow } from "./time";
+import { useUnsaved } from "./unsaved";
 
 const CLOCK_TICK_MS = 30_000;
 
@@ -325,6 +326,12 @@ export function Repositories({
       })
       .sort((a, b) => a.name.localeCompare(b.name, "en"));
   }, [registry, projects, prefs, stats, live, now]);
+  useUnsaved("Repositories", () =>
+    items.some(({ row }) => {
+      const made = edits[row.repo];
+      return made !== undefined && (mineChanged(prefs.repos.find((r) => r.repo === row.repo), made) || rulesChanged(row, made));
+    }),
+  );
   const item = items.find((r) => r.row.repo === selected);
   const listRef = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState<string | null>(item?.row.repo ?? null);
