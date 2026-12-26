@@ -83,6 +83,8 @@ function Toasts({
           "data-[position*=bottom]:bottom-(--toast-inset)",
           // Above a bar of buttons at the bottom of the page, such as Save and Discard
           "transition-[bottom] duration-200 motion-reduce:transition-none [body:has([data-bottom-bar])_&]:data-[position*=bottom]:bottom-32",
+          // Higher where the bar has a box to write in
+          "[body:has([data-bottom-bar][data-bottom-bar=tall])_&]:data-[position*=bottom]:bottom-52",
           // Horizontal positioning
           "data-[position*=left]:left-(--toast-inset)",
           "data-[position*=right]:right-(--toast-inset)",

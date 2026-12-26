@@ -41,14 +41,19 @@ function CardSkeleton() {
   );
 }
 
+/** The search and the filters over the jobs page and the inbox. */
+const BarSkeleton = () => (
+  <div className="flex shrink-0 gap-2 border-b px-4 py-2">
+    <Skeleton className="h-7 flex-1" />
+    <Skeleton className="h-7 w-48 max-sm:w-24" />
+  </div>
+);
+
 /** The board's real columns, each with a card or two still loading. */
 export function BoardSkeleton() {
   return (
     <>
-      <div className="flex shrink-0 gap-2 border-b px-4 py-2">
-        <Skeleton className="h-7 flex-1" />
-        <Skeleton className="h-7 w-48 max-sm:w-24" />
-      </div>
+      <BarSkeleton />
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-x overflow-hidden md:grid-cols-4">
         {GROUPS.map((group, i) => (
           <section key={group} className={cn("flex h-full min-w-0 flex-col", group !== "needs" && "max-md:hidden")}>
@@ -107,6 +112,11 @@ export function PanelPageSkeleton({ view }: { view: PanelView }) {
     <PageSkeleton title={PANEL_TITLES[view]}>
       {view === "jobs" ? (
         <BoardSkeleton />
+      ) : view === "inbox" ? (
+        <>
+          <BarSkeleton />
+          <RowsSkeleton className="border-b" />
+        </>
       ) : (
         <>
           <StatsSkeleton />

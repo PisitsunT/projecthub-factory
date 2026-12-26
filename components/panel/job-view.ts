@@ -8,6 +8,9 @@ export const parseJobView = (raw: unknown): JobView | undefined => (raw === "boa
 /** Whether the jobs page was last left showing only the viewer's own. */
 export const MINE_COOKIE = "jobs_mine";
 
+/** The same for the inbox, kept apart: it opens on everyone's, which is what the rail counts. */
+export const INBOX_MINE_COOKIE = "inbox_mine";
+
 export const parseMine = (raw: unknown) => raw === "1";
 
 /** Theirs to see through: they have it, or they filed it and nobody has it. */

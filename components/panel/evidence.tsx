@@ -94,27 +94,24 @@ export function EvidenceSection({ feed, path, job }: { feed: Feed<JobEvidenceRow
   );
 }
 
-/** The inbox's evidence: the latest commit's checks, without output, held against the PR head. */
-export function EvidenceSummaryList({ job }: { job: JobRow }) {
-  const line = jobEvidenceLine(job);
+/** The current attempt's latest checks; null when none were reported for it. */
+export function currentEvidence(job: JobRow) {
   const summary = parseSummary(job.evidence);
-  const current = summary?.attempt === job.attempt ? summary : null;
-  if (!line) return null;
+  return summary?.attempt === job.attempt ? summary : null;
+}
+
+/** The inbox's evidence: the latest commit's checks, without output. */
+export function EvidenceChecks({ summary }: { summary: EvidenceSummary }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <EvidenceLine line={line} className="text-sm" />
-      {current && (
-        <>
-          <p className="text-xs text-muted-foreground">
-            {provenance(current)} · at <span className="font-mono">{shortSha(current.sha)}</span> <Time date={new Date(current.at)} />
-          </p>
-          <ul className="flex flex-col gap-1">
-            {current.checks.map((check, i) => (
-              <CheckItem key={`${check.name}-${i}`} check={check} />
-            ))}
-          </ul>
-        </>
-      )}
+      <p className="text-xs text-muted-foreground">
+        {provenance(summary)} · at <span className="font-mono">{shortSha(summary.sha)}</span> <Time date={new Date(summary.at)} />
+      </p>
+      <ul className="flex flex-col gap-1">
+        {summary.checks.map((check, i) => (
+          <CheckItem key={`${check.name}-${i}`} check={check} />
+        ))}
+      </ul>
     </div>
   );
 }

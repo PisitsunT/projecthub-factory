@@ -18,7 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { MergeTarget } from "@/lib/inbox-actions";
 import type { JobId } from "@/lib/sources/shapes";
-import { useInboxAction, Waiting } from "./inbox-actions";
+import { Waiting } from "./inbox-actions";
+import { useInboxAction } from "./inbox-sends";
 import { MergeOnGithub } from "./merge-on-github";
 
 type Loaded = { kind: "loading" } | { kind: "ready"; target: MergeTarget } | { kind: "none" };

@@ -9,7 +9,7 @@ import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, 
 import { useCan, useMe } from "./access";
 import { Board, type PickedGroup } from "./board";
 import { groupOf, type Group } from "./board-columns";
-import { panelCards, type BoardCard } from "./cards";
+import { panelCards, prNumberOf, type BoardCard } from "./cards";
 import { splitArchived } from "@/lib/archive";
 import { sandboxState } from "@/lib/execution";
 import { attemptBranch } from "@/lib/factory";
@@ -23,7 +23,7 @@ import { formatUsd, groupBy, spendOf } from "./format";
 import { Inbox } from "./inbox";
 import { useEscapeToSidePanel, useFullView } from "./full-view";
 import { JobList } from "./job-list";
-import { isMine, JOB_VIEW_COOKIE, jobsHref, matches, MINE_COOKIE, taskHref, type JobView } from "./job-view";
+import { INBOX_MINE_COOKIE, isMine, JOB_VIEW_COOKIE, jobsHref, matches, MINE_COOKIE, taskHref, type JobView } from "./job-view";
 import { ListBar, NoMatch, plural } from "./list-page";
 import { NewJobLink, NewJobPane, useNewJob } from "./new-job";
 import { OtherActivity } from "./other-activity";
@@ -74,6 +74,9 @@ const LIST_KEYS: readonly KeyHint[] = [
   { keys: ["↵"], label: "open" },
   { keys: ["Esc"], label: "close" },
 ];
+
+/** Beside the inbox's list an item is always open, so there is nothing to close. */
+const INBOX_KEYS = LIST_KEYS.slice(0, 2);
 
 const BOARD_KEYS: readonly KeyHint[] = [{ keys: ["H", "J", "K", "L"], label: "move" }, ...LIST_KEYS.slice(1)];
 
@@ -190,11 +193,11 @@ function useBoardChoices(opened: string | undefined) {
 
 type Whose = "all" | "mine";
 
-/** Whose jobs the page shows, remembered for the next visit. */
-function useWhose(current: boolean) {
+/** Whose jobs the page shows, remembered in `cookie` for the next visit. */
+function useWhose(current: boolean, cookie: string) {
   const [whose, setWhose] = useState<Whose>(current ? "mine" : "all");
   const pick = (next: Whose) => {
-    document.cookie = `${MINE_COOKIE}=${next === "mine" ? "1" : "0"}; path=/; max-age=${60 * 60 * 24 * 365}`;
+    document.cookie = `${cookie}=${next === "mine" ? "1" : "0"}; path=/; max-age=${60 * 60 * 24 * 365}`;
     setWhose(next);
   };
   return [whose, pick] as const;
@@ -216,20 +219,17 @@ export function LivePanel({
   machines,
   detail: loadedRun,
   openTask: loadedTask,
-  inboxKey,
 }: {
   view: PanelView;
   /** The jobs page's layout, from ?view or the remembered one. */
   jobView: JobView;
-  /** Whether the jobs page was last left showing only the viewer's own. */
+  /** Whether the jobs page, or the inbox, was last left showing only the viewer's own. */
   mine: boolean;
   /** The repo or project the jobs page and the inbox show, from ?repo or the remembered one; null shows all. */
   repo: string | null;
   /** The jobs page shows the archive, from ?archived=1. */
   archived: boolean;
   registry: readonly PanelRepo[];
-  /** The inbox item open on the right, by job key. */
-  inboxKey: string | undefined;
   /** Whom a task can be assigned to, and in which projects. */
   people: readonly Person[];
   /** The projects the viewer sees, by name. */
@@ -287,7 +287,7 @@ export function LivePanel({
     ? jobRows.find((j) => j.key === selectedRun.job_key)
     : undefined;
 
-  const inboxCount = useMemo(() => inboxItems(liveJobs).length, [liveJobs]);
+  const waiting = useMemo(() => (view === "inbox" ? inboxItems(liveJobs) : []), [view, liveJobs]);
   const fullView = useFullView();
   const paneFull = fullView.full && (selectedRun ?? task) !== undefined;
   // Here rather than in the pane, so Esc leaves full view while what it shows is still loading too.
@@ -297,20 +297,20 @@ export function LivePanel({
   const [search, setSearch] = useState("");
   const me = useMe();
   const admin = useCan("admin");
-  const [picksWhose, pickWhose] = useWhose(mine);
+  const [picksWhose, pickWhose] = useWhose(mine, view === "inbox" ? INBOX_MINE_COOKIE : MINE_COOKIE);
   // A viewer has no tasks of their own, so there is nothing to pick.
   const whose = mayWork ? picksWhose : "all";
 
-  // The filter applies to the loaded feeds; the inbox count stays global.
+  // The filter applies to the loaded feeds; the rail's inbox count stays global.
   const tasksWaiting = useMemo(() => {
     if (view !== "jobs" || showArchive) return [];
     const working = new Set(jobRows.filter((j) => j.stage !== "failed").map((j) => j.key));
     return unclaimedTasks(taskRows, working).map((task) => ({ task, repo: taskRepo(task, registry) }));
   }, [view, showArchive, taskRows, jobRows, registry]);
-  const options = useMemo(
-    () => repoOptions(registry, [...(showArchive ? archivedJobs : liveJobs), ...tasksWaiting.flatMap(({ task, repo }) => (repo ? [{ repo, project: task.project }] : []))]),
-    [registry, showArchive, archivedJobs, liveJobs, tasksWaiting],
-  );
+  const options = useMemo(() => {
+    const counted = view === "inbox" ? waiting.map((i) => i.job) : showArchive ? archivedJobs : liveJobs;
+    return repoOptions(registry, [...counted, ...tasksWaiting.flatMap(({ task, repo }) => (repo ? [{ repo, project: task.project }] : []))]);
+  }, [registry, view, waiting, showArchive, archivedJobs, liveJobs, tasksWaiting]);
   const repoLabels = useRepoLabels(options);
   const taskLabels = useMemo(
     () => new Map(tasksWaiting.flatMap(({ task, repo }) => { const label = repo && repoLabels?.get(repo); return label ? [[task.id, label] as const] : []; })),
@@ -318,21 +318,25 @@ export function LivePanel({
   );
   const [repoChoice, pickRepo] = useRepoFilter(currentRepo);
   const repo = offeredFilter(repoChoice, options, projects);
-  const shownJobs = useMemo(() => (repo ? liveJobs.filter((j) => inFilter(repo, j)) : liveJobs), [liveJobs, repo]);
-  const shownInbox = useMemo(() => (repo ? inboxItems(shownJobs).length : inboxCount), [repo, shownJobs, inboxCount]);
   // What the search and the repo leave, then of those the viewer's own.
   const found = useMemo(
     () => ({
       cards: cards.filter((c) => inFilter(repo, c) && matches(search, { title: c.title, key: c.jobKey, pr: c.prNumber })),
       tasks: tasksWaiting.filter(({ task, repo: of }) => inFilter(repo, { repo: of, project: task.project }) && matches(search, task)).map(({ task }) => task),
+      inbox: waiting.filter(({ job }) => inFilter(repo, job) && matches(search, { title: job.title, key: job.key, pr: prNumberOf(job.pr_url) })),
     }),
-    [cards, tasksWaiting, repo, search],
+    [cards, tasksWaiting, waiting, repo, search],
   );
   const own = useMemo(
-    () => ({ cards: found.cards.filter((c) => isMine(me, c)), tasks: found.tasks.filter((t) => isMine(me, { person: t.assignee, createdBy: t.created_by })) }),
+    () => ({
+      cards: found.cards.filter((c) => isMine(me, c)),
+      tasks: found.tasks.filter((t) => isMine(me, { person: t.assignee, createdBy: t.created_by })),
+      inbox: found.inbox.filter(({ job }) => isMine(me, { person: job.person, createdBy: job.created_by })),
+    }),
     [found, me],
   );
-  const { cards: shownCards, tasks: shownTasks } = whose === "mine" ? own : found;
+  const { cards: shownCards, tasks: shownTasks, inbox: shownInbox } = whose === "mine" ? own : found;
+  const countOf = (of: typeof found) => (view === "inbox" ? of.inbox.length : of.cards.length + of.tasks.length);
   const nothingMatches = shownCards.length + shownTasks.length === 0 && cards.length + tasksWaiting.length > 0;
   const showAll = () => {
     setSearch("");
@@ -347,10 +351,6 @@ export function LivePanel({
     if (!inFilter(repo, { repo: to?.repo, project: to?.project_id ?? null })) rememberRepoFilter(null);
     router.push(taskHref(jobView, key, { added: true }), { scroll: false });
   });
-  const inboxOpen = useMemo(
-    () => view === "inbox" && inboxKey !== undefined && inboxItems(shownJobs).some((i) => i.job.key === inboxKey),
-    [view, inboxKey, shownJobs],
-  );
   const paneOpen = creating || (selectedRun ?? task) !== undefined;
   // Below lg the open pane takes the whole width, so the list unmounts like in full view and its row keys stop.
   const wide = useWide();
@@ -366,7 +366,7 @@ export function LivePanel({
   const content = (() => {
     switch (view) {
       case "inbox":
-        return <Inbox jobs={shownJobs} cards={cards} selected={inboxKey} repoLabels={repoLabels} fullView={fullView} />;
+        return <Inbox items={waiting} shown={shownInbox} cards={cards} fullView={fullView} wide={wide} onShowAll={showAll} />;
       case "jobs":
         return nothingMatches ? (
           <NoMatch onReset={showAll}>No job matches.</NoMatch>
@@ -413,33 +413,34 @@ export function LivePanel({
                 </NewJobLink>
               )}
             </>
-          ) : view === "inbox" ? (
-            repoSelect
           ) : undefined
         }
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {view === "jobs" ? (
-          <ListBar
-            search={search}
-            onSearch={setSearch}
-            label="Search jobs"
-            placeholder="Search title, key or pull request"
-            filters={
-              mayWork
-                ? [
-                    { key: "all", label: admin ? "Everyone" : "All", count: found.cards.length + found.tasks.length },
-                    { key: "mine", label: "Mine", count: own.cards.length + own.tasks.length },
-                  ]
-                : []
-            }
-            shown={whose}
-            onShown={pickWhose}
-          >
-            {repoSelect}
-          </ListBar>
-        ) : (
+        {view === "activity" ? (
           <StatsStrip runs={runRows} agentsBySession={agentsBySession} startOfToday={startOfToday} />
+        ) : (
+          // An open inbox item takes the whole page below lg, the bar's place too.
+          <div className={cn("contents", view === "inbox" && searchParams.has("job") && "max-lg:hidden")}>
+            <ListBar
+              search={search}
+              onSearch={setSearch}
+              label={view === "inbox" ? "Search the inbox" : "Search jobs"}
+              placeholder="Search title, key or pull request"
+              filters={
+                mayWork
+                  ? [
+                      { key: "all", label: admin ? "Everyone" : "All", count: countOf(found) },
+                      { key: "mine", label: "Mine", count: countOf(own) },
+                    ]
+                  : []
+              }
+              shown={whose}
+              onShown={pickWhose}
+            >
+              {repoSelect}
+            </ListBar>
+          </div>
         )}
         <div className={cn("grid min-h-0 flex-1 grid-cols-1", paneOpen && !paneFull && "lg:grid-cols-[minmax(0,1fr)_min(600px,46%)]")}>
           {/* Below lg the open pane takes the whole width; closing it brings the page back. The class covers the first paint. */}
@@ -495,24 +496,26 @@ export function LivePanel({
       </div>
       <PanelFooter
         status={status}
-        note={[view !== "jobs" && `${active} active`, sandboxNote].filter(Boolean).join(" · ")}
+        note={[view === "activity" && `${active} active`, sandboxNote].filter(Boolean).join(" · ")}
         summary={
           showArchive ? (
             plural(shownCards.length, "archived job", "archived jobs")
           ) : view === "jobs" ? (
             <JobsSummary cards={shownCards} tasks={shownTasks} agentsBySession={agentsBySession} startOfToday={startOfToday} />
           ) : (
-            footerSummary(view, { sessions: unstaged.length, inbox: shownInbox })
+            footerSummary(view, { sessions: unstaged.length, inbox: shownInbox.length })
           )
         }
         keys={
-          paneFull || (fullView.full && inboxOpen)
+          paneFull || (fullView.full && shownInbox.length > 0)
             ? FULL_VIEW_KEYS
             : view === "jobs" && jobView === "board" && !showArchive
               ? BOARD_KEYS
-              : view === "jobs" || view === "inbox"
+              : view === "jobs"
                 ? LIST_KEYS
-                : undefined
+                : view === "inbox"
+                  ? INBOX_KEYS
+                  : undefined
         }
       />
     </>

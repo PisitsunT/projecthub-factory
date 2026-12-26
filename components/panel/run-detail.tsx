@@ -13,7 +13,7 @@ import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, 
 import { isArchived } from "@/lib/archive";
 import { sandboxState } from "@/lib/execution";
 import { harnessLabel, type Harness } from "@/lib/harness";
-import { INBOX_LABELS, inboxItems, inboxKind, inboxReason } from "@/lib/inbox";
+import { INBOX_LABELS, inboxItems, inboxKind, inboxReason, type InboxItem } from "@/lib/inbox";
 import { parseInventory, t3ThreadLink, UNKNOWN } from "@/lib/machine";
 import { sourceLink } from "@/lib/sources/shapes";
 import { parseStop, stopLine, stopView } from "@/lib/stop";
@@ -29,6 +29,7 @@ import { EvidenceSection } from "./evidence";
 import { AuditLog } from "./audit-log";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
 import { InboxActions } from "./inbox-actions";
+import { useInboxAction } from "./inbox-sends";
 import { MergeButton } from "./merge-button";
 import { MergeDecisionSection } from "./merge-decision";
 import { ModelChip } from "./model-chip";
@@ -198,9 +199,14 @@ function NeedsYou({ job }: { job: JobRow }) {
         </div>
       )}
       {/* Keyed by what it waits for, so an answer half typed doesn't end up under the next question. */}
-      <InboxActions key={`${kind}:${job.stage_event_id}`} job={job} kind={kind} decision={item.decision} headSha={null} files={[]} reviewReady approve={false} />
+      <WaitingActions key={`${kind}:${job.stage_event_id}`} item={item} />
     </section>
   );
+}
+
+function WaitingActions({ item: { job, kind, decision } }: { item: InboxItem<JobRow> }) {
+  const sender = useInboxAction();
+  return <InboxActions job={job} kind={kind} decision={decision} headSha={null} files={[]} reviewReady approve={false} sender={sender} />;
 }
 
 export function RunDetail({
