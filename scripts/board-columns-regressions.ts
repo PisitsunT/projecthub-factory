@@ -1,66 +1,59 @@
 import "./test-guard";
 import assert from "node:assert/strict";
-import { boardColumns, cardBeside, columnOf, movedCards, parseShowEmpty, shownCards, TERMINAL_LIMIT } from "../components/panel/board-columns";
+import { cardBeside, columnOf, DONE_LIMIT, firstGroup, groupCards, groupOf, movedCards, placeOf, shownCards } from "../components/panel/board-columns";
+import { isMine, matches } from "../components/panel/job-view";
 import { STAGES, type Stage } from "../lib/events";
+import type { JobId } from "../lib/sources/shapes";
 
-const card = (id: string, stage: Stage, minute = 0) => ({ id, stage, stageAt: new Date(Date.UTC(2026, 0, 1, 0, minute)) });
-const stagesOf = (columns: readonly { stage: Stage }[]) => columns.map((c) => c.stage);
+type Over = { minute?: number; rank?: number; claimed?: boolean; run?: string };
+const card = (id: string, stage: Stage, { minute = 0, rank, claimed = true, run = "active" }: Over = {}) => ({
+  id,
+  stage,
+  stageAt: new Date(Date.UTC(2026, 0, 1, 0, minute)),
+  jobId: claimed ? (`board:${id}` as JobId) : null,
+  latest: { status: run },
+  needs: rank === undefined ? null : { why: "Asked", rank },
+});
 const ids = (cards: readonly { id: string }[]) => cards.map((c) => c.id);
-const unfailed = STAGES.filter((s) => s !== "failed");
 
-const two = [card("a", "pr"), card("b", "triage")];
-const hidden = boardColumns(two, false);
-assert.deepEqual(stagesOf(hidden.columns), ["triage", "pr"], "empty stages are hidden, the rest keep the stage order");
-assert.deepEqual(hidden.empty, unfailed.filter((s) => s !== "triage" && s !== "pr"), "the toggle reveals the stages with no card");
-const revealed = boardColumns(two, true);
-assert.deepEqual(stagesOf(revealed.columns), unfailed, "showing empty stages brings every column but an empty Failed");
-assert.deepEqual(revealed.empty, hidden.empty, "the empty list doesn't depend on the toggle");
-
-const none = boardColumns([], false);
-assert.deepEqual(none.columns, [], "no card, no stage column");
-assert.deepEqual(none.empty, unfailed, "an empty Failed is never one of the hidden stages");
-for (const showEmpty of [false, true]) {
-  const failed = boardColumns([card("f", "failed")], showEmpty);
-  assert.ok(stagesOf(failed.columns).includes("failed"), "Failed with a card has a column");
-  assert.ok(!failed.empty.includes("failed"));
+for (const stage of STAGES) {
+  assert.equal(groupOf(card("a", stage)), stage === "merged" || stage === "failed" ? "done" : "working", `${stage} that waits on nobody`);
+  assert.equal(groupOf(card("a", stage, { rank: 0 })), "needs", `${stage} the inbox lists`);
 }
+assert.equal(groupOf(card("r", "pr", { claimed: false })), "working", "an unclaimed run that is going");
+assert.equal(groupOf(card("r", "pr", { claimed: false, run: "ended" })), "done", "an unclaimed run that ended is finished at any stage");
+assert.equal(groupOf(card("j", "implementing", { run: "ended" })), "working", "a claimed job isn't finished because its run ended");
+assert.equal(groupOf({ ...card("j", "queued"), latest: null }), "working", "a claimed job with no run yet");
 
-const moved = boardColumns([card("a", "pr"), card("b", "verifying")], false);
-assert.deepEqual(stagesOf(moved.columns), ["verifying", "pr"], "a job entering an empty stage brings its column up");
-
-const input = [card("old", "merged", 1), card("p1", "pr", 1), card("new", "merged", 3), card("p2", "pr", 2), card("mid", "merged", 2), card("x", "failed", 1), card("y", "failed", 2)];
+const input = [
+  card("old", "merged", { minute: 1 }),
+  card("triage", "triage"),
+  card("second", "waiting", { rank: 4 }),
+  card("pr1", "pr"),
+  card("new", "failed", { minute: 3 }),
+  card("first", "failed", { rank: 2 }),
+  card("pr2", "pr"),
+  card("mid", "merged", { minute: 2 }),
+];
 const before = ids(input);
-const sorted = boardColumns(input, false);
-const column = (stage: Stage) => sorted.columns.find((c) => c.stage === stage)!;
-assert.deepEqual(ids(column("merged").cards), ["new", "mid", "old"], "Merged is newest first");
-assert.deepEqual(ids(column("failed").cards), ["y", "x"], "Failed is newest first");
-assert.deepEqual(ids(column("pr").cards), ["p1", "p2"], "other columns keep the incoming order");
+const groups = groupCards(input);
+assert.deepEqual(ids(groups.working), ["pr1", "pr2", "triage"], "the furthest along first, else the incoming order");
+assert.deepEqual(ids(groups.needs), ["first", "second"], "the inbox's order");
+assert.deepEqual(ids(groups.done), ["new", "mid", "old"], "Finished is newest first, merged and failed together");
 assert.deepEqual(ids(input), before, "the input is not mutated");
 
-/** A column of `n` cards, given oldest first. */
-const full = (stage: Stage, n: number) => boardColumns(Array.from({ length: n }, (_, i) => card(`c${i}`, stage, i)), false).columns[0]!;
-const closed: ReadonlySet<Stage> = new Set();
+assert.equal(DONE_LIMIT, 10);
+const many = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
+assert.deepEqual(shownCards(many(10), false), { cards: many(10), hidden: 0 }, "ten cards all show");
+assert.deepEqual(shownCards(many(11), false), { cards: many(10), hidden: 1 }, "the eleventh is hidden");
+assert.deepEqual(shownCards(many(11), true), { cards: many(11), hidden: 0 }, "Show all shows every card");
 
-assert.equal(TERMINAL_LIMIT, 10);
-for (const stage of ["merged", "failed"] as const) {
-  const ten = shownCards(full(stage, 10), closed);
-  assert.equal(ten.cards.length, 10);
-  assert.equal(ten.hidden, 0, `${stage}: ten cards all show`);
-
-  const eleven = shownCards(full(stage, 11), closed);
-  assert.equal(eleven.hidden, 1, `${stage}: the eleventh is hidden`);
-  assert.deepEqual(ids(eleven.cards), Array.from({ length: 10 }, (_, i) => `c${10 - i}`), `${stage}: the ten newest by stageAt show`);
-
-  const all = shownCards(full(stage, 11), new Set([stage]));
-  assert.equal(all.cards.length, 11, `${stage}: Show all shows every card`);
-  assert.equal(all.hidden, 0);
-}
-for (const stage of STAGES.filter((s) => s !== "merged" && s !== "failed")) {
-  assert.equal(shownCards(full(stage, 11), closed).cards.length, 11, `${stage} is never capped`);
-}
-
-assert.equal(parseShowEmpty("shown"), true);
-for (const raw of ["hidden", undefined, "", "Shown", "true"]) assert.equal(parseShowEmpty(raw), false, `${JSON.stringify(raw)} hides empty stages`);
+const none = { backlog: 0, working: 0, needs: 0, done: 0 };
+assert.equal(firstGroup({ backlog: 1, working: 1, needs: 1, done: 1 }), "needs", "a narrow board opens on what waits on the viewer");
+assert.equal(firstGroup({ ...none, backlog: 1, working: 1 }), "working");
+assert.equal(firstGroup({ ...none, backlog: 1, done: 5 }), "backlog");
+assert.equal(firstGroup({ ...none, done: 5 }), "done");
+assert.equal(firstGroup(none), "backlog");
 
 const walk = [["a1", "a2", "a3"], [], ["c1"], ["d1", "d2"]];
 assert.equal(cardBeside(walk, "c1", 1), "d1", "L lands on the same row");
@@ -81,8 +74,22 @@ assert.deepEqual(columnOf([[], ["b1"], ["c1"]], null), ["b1"], "with no card, th
 assert.deepEqual(columnOf(walk, "gone"), walk[0]);
 assert.deepEqual(columnOf([[], []], null), []);
 
-const stages = new Map<string, Stage>([["a", "triage"], ["b", "pr"], ["gone", "pr"]]);
-assert.deepEqual(movedCards(stages, [card("a", "implementing"), card("b", "pr"), card("new", "merged")]), ["a"], "only a card seen before in another stage has moved");
+const places = new Map([card("a", "triage"), card("b", "pr"), card("c", "pr"), card("gone", "pr")].map((c) => [c.id, placeOf(c)]));
+assert.deepEqual(
+  movedCards(places, [card("a", "implementing"), card("b", "pr"), card("c", "pr", { rank: 0 }), card("new", "merged")]),
+  ["a", "c"],
+  "a card seen before has moved with its stage, or when its pull request is handed over",
+);
 assert.deepEqual(movedCards(new Map(), [card("a", "pr")]), [], "nothing has moved on first sight");
+
+const ME = "me@example.com";
+assert.ok(isMine(ME, { person: ME, createdBy: "ann@example.com" }), "assigned to me");
+assert.ok(isMine(ME, { person: null, createdBy: ME }), "mine while nobody has it");
+assert.ok(!isMine(ME, { person: "ann@example.com", createdBy: ME }), "handed to someone else");
+assert.ok(!isMine(ME, { person: null, createdBy: "github:someone" }) && !isMine(ME, { person: null, createdBy: null }));
+
+const job = { title: "Fix the Login loop", key: "PF-12", pr: 58 };
+for (const found of ["", "  ", "login", "pf-12", "#58", "58", " Login "]) assert.ok(matches(found, job), `"${found}" finds it`);
+for (const missed of ["logout", "#5 8", "null"]) assert.ok(!matches(missed, { title: "Fix the Login loop", key: null, pr: null }), `"${missed}" doesn't`);
 
 console.log("board columns: ok");

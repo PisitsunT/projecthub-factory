@@ -1,33 +1,50 @@
-// Adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
-import { STAGES, type Stage } from "@/lib/events";
+// Moving between columns by key, the moved cards and the long columns adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
+import { STAGES } from "@/lib/events";
 import type { BoardCard } from "./cards";
 
-/** Whether the owner last chose to see the empty stages, so a reload keeps the choice. */
-export const BOARD_EMPTY_COOKIE = "board_empty";
+/** What the board and the list sort jobs into: who has to do something next. */
+export const GROUPS = ["backlog", "working", "needs", "done"] as const;
+export type Group = (typeof GROUPS)[number];
 
-export const parseShowEmpty = (raw: unknown) => raw === "shown";
+export const GROUP_META: Record<Group, { label: string; empty: string }> = {
+  backlog: { label: "Backlog", empty: "Nothing in the backlog." },
+  working: { label: "Working", empty: "No job is running." },
+  needs: { label: "Needs you", empty: "Nothing waits on you." },
+  done: { label: "Finished", empty: "Nothing finished yet." },
+};
 
-/** Merged and Failed only grow, so they show their newest cards until "Show all". */
-export const TERMINAL_LIMIT = 10;
-const TERMINAL: ReadonlySet<Stage> = new Set(["merged", "failed"]);
+/** Finished only grows, so the board shows its newest cards until "Show all". */
+export const DONE_LIMIT = 10;
 
-type Placed = Pick<BoardCard, "stage" | "stageAt">;
+type Stands = Pick<BoardCard, "stage" | "needs" | "jobId"> & { latest: { status: string } | null };
+type Placed = Stands & Pick<BoardCard, "stageAt">;
 
 /**
- * The board's stage columns in order, and the stages with no card, which the toggle reveals.
- * Failed has a column only while it holds a card, so it is never one of the empty ones.
+ * The group a job is in. What the inbox lists is in Needs you, whatever its stage. A run the factory
+ * never claimed is finished once it ends: nothing moves it on from the stage it last reported.
  */
-export function boardColumns<C extends Placed>(cards: readonly C[], showEmpty: boolean) {
-  const all = STAGES.map((stage) => {
-    const items = cards.filter((c) => c.stage === stage);
-    if (TERMINAL.has(stage)) items.sort((a, b) => b.stageAt.getTime() - a.stageAt.getTime());
-    return { stage, cards: items };
-  }).filter((column) => column.stage !== "failed" || column.cards.length > 0);
+export function groupOf(card: Stands): Exclude<Group, "backlog"> {
+  if (card.needs) return "needs";
+  if (card.stage === "merged" || card.stage === "failed") return "done";
+  return card.jobId === null && card.latest?.status === "ended" ? "done" : "working";
+}
+
+/**
+ * The jobs of each group: in Working the furthest along first, in Needs you in the inbox's order,
+ * in Finished the newest first. Otherwise the incoming order stays.
+ */
+export function groupCards<C extends Placed>(cards: readonly C[]): Record<Exclude<Group, "backlog">, C[]> {
+  const of = (group: Group) => cards.filter((c) => groupOf(c) === group);
   return {
-    columns: showEmpty ? all : all.filter((column) => column.cards.length > 0),
-    empty: all.filter((column) => column.cards.length === 0).map((column) => column.stage),
+    working: of("working").sort((a, b) => STAGES.indexOf(b.stage) - STAGES.indexOf(a.stage)),
+    needs: of("needs").sort((a, b) => a.needs!.rank - b.needs!.rank),
+    done: of("done").sort((a, b) => b.stageAt.getTime() - a.stageAt.getTime()),
   };
 }
+
+/** The group a narrow board shows until someone picks another: what waits on them, else the first with something in it. */
+export const firstGroup = (counts: Record<Group, number>): Group =>
+  (["needs", "working", "backlog", "done"] as const).find((group) => counts[group] > 0) ?? "backlog";
 
 /** The first card of the first column that has one. */
 const firstCard = (columns: readonly (readonly string[])[]) => columns.find((ids) => ids.length > 0)?.[0] ?? null;
@@ -52,13 +69,15 @@ export function columnOf(columns: readonly (readonly string[])[], active: string
   return columns.find((ids) => active !== null && ids.includes(active)) ?? columns.find((ids) => ids.length > 0) ?? [];
 }
 
-/** The cards in another stage than `before` has them; one it doesn't have hasn't moved. */
-export function movedCards(before: ReadonlyMap<string, Stage>, cards: readonly { id: string; stage: Stage }[]) {
-  return cards.filter((c) => before.has(c.id) && before.get(c.id) !== c.stage).map((c) => c.id);
+/** Where a card stands: its group, and its stage there. */
+export const placeOf = (card: Stands) => `${groupOf(card)}:${card.stage}`;
+
+/** The cards in another place than `before` has them; one it doesn't have hasn't moved. */
+export function movedCards(before: ReadonlyMap<string, string>, cards: readonly (Stands & { id: string })[]) {
+  return cards.filter((c) => before.has(c.id) && before.get(c.id) !== placeOf(c)).map((c) => c.id);
 }
 
-export function shownCards<C>(column: { stage: Stage; cards: readonly C[] }, expanded: ReadonlySet<Stage>) {
-  const capped = TERMINAL.has(column.stage) && !expanded.has(column.stage);
-  const cards = capped ? column.cards.slice(0, TERMINAL_LIMIT) : column.cards;
-  return { cards, hidden: column.cards.length - cards.length };
+export function shownCards<C>(cards: readonly C[], all: boolean) {
+  const shown = all ? cards : cards.slice(0, DONE_LIMIT);
+  return { cards: shown, hidden: cards.length - shown.length };
 }

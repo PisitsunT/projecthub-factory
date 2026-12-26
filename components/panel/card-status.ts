@@ -3,6 +3,7 @@ import { handedOver } from "@/lib/inbox";
 import { ciOf, type MergeDecision } from "@/lib/merge-decision";
 import { stopLine } from "@/lib/stop";
 import { showsDecision, type BoardCard } from "./cards";
+import { STAGE_META } from "./stages";
 
 export type CardStatus = {
   label: string;
@@ -70,4 +71,18 @@ export function cardStatus(card: StatusCard): CardStatus | null {
   if (stage === "failed" && stop?.kind === "confirmed") return { label: "Stopped", tone: "outline", title: stop.evidence };
   if (card.latest?.status === "active" && stage !== "merged" && stage !== "failed") return { label: "Working", tone: "outline", busy: true };
   return null;
+}
+
+/** The badge of a card in Needs you or Finished, which always has one: its status, else how it ended. */
+export function outcomeStatus(card: StatusCard): CardStatus {
+  const status = cardStatus(card);
+  if (status && status.label !== "Working") return status;
+  switch (card.stage) {
+    case "merged":
+      return { label: "Merged", tone: "success" };
+    case "failed":
+      return { label: "Failed", tone: "error" };
+    default:
+      return { label: STAGE_META[card.stage].label, tone: "outline" };
+  }
 }

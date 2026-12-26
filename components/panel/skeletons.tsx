@@ -1,10 +1,9 @@
 import type { ReactNode } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { STAGES } from "@/lib/events";
 import { cn } from "@/lib/utils";
+import { GROUP_META, GROUPS } from "./board-columns";
 import type { PanelView } from "./live-panel";
 import { PanelFooter, PanelHeader } from "./panel-header";
-import { STAGE_META } from "./stages";
 
 /** A page while its data streams in: the real header and footer, and a skeleton of the page in between. */
 export function PageSkeleton({ title, children }: { title: string; children: ReactNode }) {
@@ -46,14 +45,14 @@ function CardSkeleton() {
 export function BoardSkeleton() {
   return (
     <>
-      <StatsSkeleton />
-      <div className="flex min-h-0 flex-1 divide-x overflow-hidden">
-        {[{ label: "Backlog", dot: "bg-faint" }, ...STAGES.filter((stage) => stage !== "failed").map((stage) => STAGE_META[stage])].map(({ label, dot }, i) => (
-          <section key={label} className="flex h-full min-w-72 flex-1 basis-0 flex-col">
-            <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">
-              <span className={cn("size-2 rounded-full", dot)} />
-              {label}
-            </div>
+      <div className="flex shrink-0 gap-2 border-b px-4 py-2">
+        <Skeleton className="h-7 flex-1" />
+        <Skeleton className="h-7 w-48 max-sm:w-24" />
+      </div>
+      <div className="grid min-h-0 flex-1 grid-cols-1 divide-x overflow-hidden md:grid-cols-4">
+        {GROUPS.map((group, i) => (
+          <section key={group} className={cn("flex h-full min-w-0 flex-col", group !== "needs" && "max-md:hidden")}>
+            <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/72 px-3 font-medium">{GROUP_META[group].label}</div>
             <div className="flex flex-col gap-1.5 p-2">
               {Array.from({ length: i % 3 === 0 ? 2 : 1 }, (_, j) => (
                 <CardSkeleton key={j} />

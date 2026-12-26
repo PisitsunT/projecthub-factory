@@ -21,15 +21,6 @@ export type SlackMessageState = "posting" | "open" | "resolved";
 export const NOTIFY_TOGGLES = ["questions", "reviews", "failures", "reverts", "stops", "merges"] as const;
 export type NotifyToggle = (typeof NOTIFY_TOGGLES)[number];
 
-export const TOGGLE_LABELS: Record<NotifyToggle, string> = {
-  questions: "Questions",
-  reviews: "Reviews and handovers",
-  failures: "Failures",
-  reverts: "Reverts",
-  stops: "Stops not confirmed",
-  merges: "Merges by the factory",
-};
-
 export const TOGGLE_OF: Record<NotifyKind, NotifyToggle> = {
   question: "questions",
   handover: "reviews",

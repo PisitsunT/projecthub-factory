@@ -66,7 +66,7 @@ export function NewJobButton({ choices }: { choices: TaskChoices }) {
     >
       <DialogTrigger render={<Button size="sm" />}>
         <PlusIcon data-icon="inline-start" />
-        New job
+        <span className="max-sm:sr-only">New job</span>
       </DialogTrigger>
       <DialogPopup className="sm:max-w-lg">
         {created ? (

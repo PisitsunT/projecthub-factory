@@ -10,14 +10,16 @@ import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RunRow } from "@/db/schema";
+import { isArchived } from "@/lib/archive";
 import { sandboxState } from "@/lib/execution";
 import { harnessLabel, type Harness } from "@/lib/harness";
+import { INBOX_LABELS, inboxItems, inboxKind, inboxReason } from "@/lib/inbox";
 import { parseInventory, t3ThreadLink, UNKNOWN } from "@/lib/machine";
 import { sourceLink } from "@/lib/sources/shapes";
 import { parseStop, stopLine, stopView } from "@/lib/stop";
 import { runFeedPath } from "@/lib/run-links";
 import { RUNS_ON_LABELS, ticketRecordSchema } from "@/lib/ticket-overrides";
-import { useCan } from "./access";
+import { useCan, useCanIn } from "./access";
 import { HIDDEN_MACHINE, runsOn } from "./cards";
 import { AgentTree } from "./agent-tree";
 import { useArchiveAction, type ArchiveAction } from "./archive-action";
@@ -26,6 +28,7 @@ import { FullViewToggle, type FullView } from "./full-view";
 import { EvidenceSection } from "./evidence";
 import { AuditLog } from "./audit-log";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
+import { InboxActions } from "./inbox-actions";
 import { MergeButton } from "./merge-button";
 import { MergeDecisionSection } from "./merge-decision";
 import { ModelChip } from "./model-chip";
@@ -143,6 +146,7 @@ const STOP_BOX = {
 /** Where the job's stop is: what the runner last did, why it counts as stopped, or why it could not tell. */
 function StopBanner({ job, t3Href }: { job: JobRow; t3Href: string | null }) {
   const admin = useCan("admin");
+  const work = useCanIn("work", job.project);
   const sandboxed = runsOn(job)?.kind === "modal";
   const view = stopView(job.stop, sandboxed);
   const stop = parseStop(job.stop);
@@ -169,10 +173,33 @@ function StopBanner({ job, t3Href }: { job: JobRow; t3Href: string | null }) {
               </Button>
             )
           )}
-          <span className="text-muted-foreground">Retry stop or dismiss it in the inbox once the thread has stopped.</span>
+          {work && inboxKind(job) === "stop_unconfirmed" && <span className="text-muted-foreground">Retry the stop below, or dismiss it once the thread has stopped.</span>}
         </div>
       )}
     </div>
+  );
+}
+
+/** What the inbox offers for a job that waits on a person, but for the merge, which is at the top; nothing for any other. */
+function NeedsYou({ job }: { job: JobRow }) {
+  const [item] = inboxItems([job]);
+  const work = useCanIn("work", job.project);
+  if (!item || isArchived(job)) return null;
+  const { kind } = item;
+  // The question, a stop and a pull request's merge decision are each told above already.
+  const why = kind === "failed" || kind === "revert_failed";
+  if (!work && !why) return null;
+  return (
+    <section aria-label="Needs you" className="flex flex-col gap-3 border-t px-4.5 py-3.5">
+      {why && (
+        <div className="flex flex-col gap-1">
+          <h3 className="text-sm font-medium text-warning">{INBOX_LABELS[kind]}</h3>
+          <p className="whitespace-pre-wrap wrap-anywhere">{inboxReason(item)}</p>
+        </div>
+      )}
+      {/* Keyed by what it waits for, so an answer half typed doesn't end up under the next question. */}
+      <InboxActions key={`${kind}:${job.stage_event_id}`} job={job} kind={kind} decision={item.decision} headSha={null} files={[]} reviewReady approve={false} />
+    </section>
   );
 }
 
@@ -320,6 +347,7 @@ export function RunDetail({
         </div>
       )}
       {job && <MergeDecisionSection job={job} />}
+      {job && <NeedsYou job={job} />}
       {job && evidence && <EvidenceSection feed={evidence.feed} path={evidence.path} job={job} />}
     </>
   );

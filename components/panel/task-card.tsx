@@ -30,12 +30,13 @@ export function useTaskAction() {
   return { pending, run };
 }
 
-/** A person by the part of their email before the @, with the whole address on hover. */
+/** A person by the part of their email before the @, or "you", with the whole address on hover. */
 export function Assignee({ email }: { email: string }) {
+  const me = useMe();
   return (
     <span className="flex min-w-0 items-center gap-1" title={`Assigned to ${email}`}>
       <UserIcon className="size-3.5 shrink-0" aria-hidden />
-      <span className="truncate">{email.split("@")[0]}</span>
+      <span className="truncate">{email === me ? "you" : email.split("@")[0]}</span>
     </span>
   );
 }
@@ -109,82 +110,70 @@ export function StartButton({ task, machines, size = "xs" }: { task: Startable; 
   return <StartOn task={task} machines={machines} size={size} />;
 }
 
+/** The only machine a task may run on, by name; null when any may. */
+export const pinnedTo = (task: Pick<TaskRow, "machine_id">, machines: ReadonlyMap<string, MachineRow>) =>
+  task.machine_id && (machines.get(task.machine_id)?.name ?? HIDDEN_MACHINE);
+
+/** What a task that was started waits for. */
+export const waitingFor = (machine: string | null) => (machine ? `Waiting for ${machine}` : TASK_LABELS.ready);
+
 /** A task no runner has claimed: its page on click, and Start while it is only written down. */
 export function TaskCard({
   task,
   machines,
+  repoLabel,
   cursor,
   onFocus,
 }: {
   task: TaskRow;
   machines: ReadonlyMap<string, MachineRow>;
+  /** Shown only while more than one repo has jobs. */
+  repoLabel?: string;
   /** The board's keys stand on it. */
   cursor: boolean;
   onFocus: () => void;
 }) {
   const { key } = task;
   const issue = task.issue_url && issueRef(task.issue_url);
-  const machine = task.machine_id && (machines.get(task.machine_id)?.name ?? HIDDEN_MACHINE);
+  const machine = pinnedTo(task, machines);
   return (
     <div data-card={task.id} className={cn("relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input", cursor && "border-input bg-accent/60")}>
       <Link href={taskPath(key)} aria-label={`Open ${key}`} data-row={task.id} onFocus={onFocus} className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-      <div className="line-clamp-2 font-medium leading-snug text-pretty">{task.title}</div>
-      {task.status === "ready" && (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Spinner className="size-2.5" />
-          {machine ? `Waiting for ${machine}` : TASK_LABELS.ready}
-        </p>
-      )}
-      <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
         <span className="shrink-0 font-mono">{key}</span>
-        {issue && (
-          <span className="shrink-0" title={`From GitHub issue ${issue.text}`}>
-            #{issue.number}
+        {repoLabel && (
+          <span className="min-w-8 truncate" title={repoLabel}>
+            {repoLabel}
           </span>
         )}
+      </div>
+      <div className="line-clamp-2 font-medium leading-snug wrap-anywhere">{task.title}</div>
+      {task.status === "ready" && (
+        <p className="flex items-center gap-1.5 text-xs">
+          <Spinner className="size-2.5 text-muted-foreground" />
+          {waitingFor(machine)}
+        </p>
+      )}
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         {task.kind && <span className="shrink-0">{KIND_LABELS[task.kind]}</span>}
+        {issue && (
+          <span className="shrink-0" title={`From GitHub issue ${issue.text}`}>
+            Issue #{issue.number}
+          </span>
+        )}
         {task.assignee && <Assignee email={task.assignee} />}
-        <span className="ms-auto flex shrink-0 items-center gap-2">
-          {machine && task.status !== "ready" && (
-            <span title={`Runs only on ${machine}`}>
-              <MonitorIcon className="size-3.5" aria-label={`Runs only on ${machine}`} />
-            </span>
-          )}
-          {task.status === "backlog" && <StartButton task={task} machines={[...machines.values()]} />}
-        </span>
+        {machine && task.status !== "ready" && (
+          <span title={`Runs only on ${machine}`} className="flex min-w-0 items-center gap-1">
+            <MonitorIcon className="size-3.5 shrink-0" aria-label="Runs only on" />
+            <span className="truncate">{machine}</span>
+          </span>
+        )}
+        {task.status === "backlog" && (
+          <span className="ms-auto flex shrink-0">
+            <StartButton task={task} machines={[...machines.values()]} />
+          </span>
+        )}
       </div>
     </div>
-  );
-}
-
-/** The backlog above the list view's jobs. */
-export function TaskRows({ tasks, machines }: { tasks: readonly TaskRow[]; machines: ReadonlyMap<string, MachineRow> }) {
-  if (tasks.length === 0) return null;
-  return (
-    <section aria-label="Backlog" className="shrink-0">
-      <div className="flex h-9 items-center gap-2 border-b bg-muted/72 px-4 font-medium @3xl:px-5">
-        <span className="size-2 rounded-full bg-faint" />
-        Backlog
-        <span className="text-xs text-muted-foreground tabular-nums">{tasks.length}</span>
-      </div>
-      <ul>
-        {tasks.map((task) => {
-          const { key } = task;
-          return (
-            <li key={task.id} className="relative flex h-9 items-center gap-3 border-b px-4 transition-colors hover:bg-accent/60 @3xl:px-5">
-              <Link href={taskPath(key)} aria-label={`Open ${key}`} className="absolute inset-0" />
-              <span className="w-24 shrink-0 truncate font-mono text-xs text-muted-foreground">{key}</span>
-              <span className="min-w-0 flex-1 truncate">{task.title}</span>
-              {task.assignee && (
-                <span className="hidden max-w-40 text-xs text-muted-foreground @2xl:block">
-                  <Assignee email={task.assignee} />
-                </span>
-              )}
-              {task.status === "backlog" ? <StartButton task={task} machines={[...machines.values()]} /> : <span className="text-xs text-muted-foreground">{TASK_LABELS[task.status]}</span>}
-            </li>
-          );
-        })}
-      </ul>
-    </section>
   );
 }

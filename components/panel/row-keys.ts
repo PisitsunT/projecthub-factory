@@ -38,10 +38,13 @@ export function useRowKeys(listRef: RefObject<HTMLElement | null>, keys: RowKeys
     const onKeyDown = (e: KeyboardEvent) => {
       if (latest.current.enabled === false || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
       if (e.target !== document.body && !(e.target instanceof Node && listRef.current?.contains(e.target))) return;
-      const { cursor, setCursor, hrefOf, closeHref, columns } = latest.current;
+      const { cursor, setCursor, hrefOf, closeHref, columns: allColumns } = latest.current;
       // Focus can fall back to the body while a dialog is open.
-      if (columns && document.querySelector(OPEN_DIALOG)) return;
-      const allRows = () => Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []);
+      if (allColumns && document.querySelector(OPEN_DIALOG)) return;
+      // A narrow board shows one column and hides the rest.
+      const allRows = () => Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []).filter((row) => row.getClientRects().length > 0);
+      const seen = allColumns && new Set(allRows().map((row) => row.dataset.row!));
+      const columns = seen && allColumns.map((ids) => ids.filter((id) => seen.has(id)));
       switch (e.key) {
         case "j":
         case "k":
@@ -72,7 +75,7 @@ export function useRowKeys(listRef: RefObject<HTMLElement | null>, keys: RowKeys
         case "Enter": {
           // A focused row is a link and opens itself.
           if (e.target !== document.body) return;
-          const href = cursor && hrefOf(cursor);
+          const href = cursor && (!seen || seen.has(cursor)) && hrefOf(cursor);
           if (href) router.push(href, { scroll: false });
           return;
         }
