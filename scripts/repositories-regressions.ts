@@ -9,7 +9,7 @@ const { jobId, parseJob } = await import("../lib/sources");
 const { createLinearAdapter, linearOverrides } = await import("../lib/sources/linear");
 const { factorySchema } = await import("../lib/config");
 const repos = await import("../lib/repositories");
-const { repoFilter } = await import("../lib/repo-filter");
+const { inFilter, repoFilter } = await import("../lib/repo-filter");
 const { createJob } = await import("../lib/new-job");
 const { announceFallbacks, overrideRuntime, planLaunch, syncOverrideLabels } = await import("../runner/overrides");
 const ops = await import("../runner/ops");
@@ -121,6 +121,14 @@ assert.equal(repoFilter(undefined, "all"), null);
 assert.equal(repoFilter("not a repo", A), A, "an invalid param falls back to the cookie");
 assert.equal(repoFilter(["a/b", "c/d"], undefined), null, "a repeated param is ignored");
 assert.equal(repoFilter(undefined, undefined), null);
+assert.equal(repoFilter("project:shop", A), "project:shop", "a whole project is a filter too");
+assert.equal(repoFilter(B, "project:shop"), B);
+for (const bad of ["project:", "project:a b", "project:a/b;x"]) assert.equal(repoFilter(bad, A), A, `${bad} is no project`);
+const inShop = { repo: B, project: "shop" };
+assert.ok(inFilter(null, { repo: null, project: null }), "no filter shows everything");
+assert.ok(inFilter(B, inShop) && inFilter("project:shop", inShop));
+assert.ok(!inFilter(A, inShop) && !inFilter("project:books", inShop));
+assert.ok(!inFilter("project:null", { repo: B, project: null }), "a repo in no project is in none's filter");
 
 // Saves with validation; who else may save is in roles-regressions.ts.
 const saved: unknown[] = [];

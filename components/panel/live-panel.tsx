@@ -1,36 +1,37 @@
 "use client";
 
-import { ArchiveIcon, InboxIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, Suspense, use, useMemo, useOptimistic, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import type { AgentRow, AuditRow, EventRow, JobEvidenceRow, JobRow, MachineRow, RepoSettingsRow, RunRow, TaskRow } from "@/db/schema";
-import type { Stage } from "@/lib/events";
-import { useCan } from "./access";
-import { Board } from "./board";
-import { BOARD_EMPTY_COOKIE } from "./board-columns";
-import { panelCards } from "./cards";
+import { useCan, useMe } from "./access";
+import { Board, type PickedGroup } from "./board";
+import { groupOf, type Group } from "./board-columns";
+import { panelCards, type BoardCard } from "./cards";
 import { splitArchived } from "@/lib/archive";
 import { sandboxState } from "@/lib/execution";
 import { attemptBranch } from "@/lib/factory";
 import { inboxItems } from "@/lib/inbox";
 import { reportedHarnesses } from "@/lib/machine";
 import type { Person } from "@/lib/people";
+import { inFilter } from "@/lib/repo-filter";
 import { taskRepo, unclaimedTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
-import { groupBy, spendOf } from "./format";
+import { formatUsd, groupBy, spendOf } from "./format";
 import { Inbox } from "./inbox";
 import { FullViewToggle, useEscapeToSidePanel, useFullView } from "./full-view";
 import { JobList } from "./job-list";
-import { JOB_VIEW_COOKIE, jobsHref, type JobView } from "./job-view";
+import { isMine, JOB_VIEW_COOKIE, jobsHref, matches, MINE_COOKIE, type JobView } from "./job-view";
+import { ListBar, NoMatch, plural } from "./list-page";
 import { NewJobButton } from "./new-job-button";
 import { OtherActivity } from "./other-activity";
 import { RunDetail } from "./run-detail";
 import { RunDetailSkeleton } from "./skeletons";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader, type KeyHint } from "./panel-header";
-import { RepoSelect, repoOptions, useRepoFilter, useRepoLabels } from "./repo-filter";
+import { offeredFilter, RepoSelect, repoOptions, useRepoFilter, useRepoLabels, type ProjectName } from "./repo-filter";
 import { StatsStrip } from "./stats-strip";
 import { useAfterHydration } from "./time";
 
@@ -89,14 +90,33 @@ function viewMeta(view: PanelView) {
   }
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** How much the jobs page shows and what it cost today: the whole cost of each run that did something today. */
+function JobsSummary({
+  cards,
+  tasks,
+  agentsBySession,
+  startOfToday,
+}: {
+  cards: readonly BoardCard[];
+  tasks: readonly TaskRow[];
+  agentsBySession: Map<string, AgentRow[]>;
+  startOfToday: number;
+}) {
+  const working = cards.filter((c) => groupOf(c) === "working").length + tasks.filter((t) => t.status !== "backlog").length;
+  const today = cards.flatMap((c) => c.runs).filter((r) => r.last_event_at.getTime() >= startOfToday);
+  return (
+    <>
+      {plural(cards.length + tasks.length, "job", "jobs")}, {working} working
+      {/* The server doesn't know when the viewer's day starts. */}
+      {startOfToday > 0 && <span title="The whole cost of the runs that did something today"> · {formatUsd(spendOf(today, agentsBySession))} today</span>}
+    </>
+  );
+}
 
-function footerSummary(view: PanelView, counts: { jobs: number; sessions: number; inbox: number }) {
+function footerSummary(view: Exclude<PanelView, "jobs">, counts: { sessions: number; inbox: number }) {
   switch (view) {
     case "inbox":
       return counts.inbox === 0 ? "Nothing waiting" : `${plural(counts.inbox, "item", "items")} waiting on you`;
-    case "jobs":
-      return plural(counts.jobs, "job", "jobs");
     case "activity":
       return plural(counts.sessions, "session", "sessions");
     default: {
@@ -158,28 +178,33 @@ function useJobView(current: JobView) {
  * view and below lg.
  * Adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
  */
-function useBoardChoices(current: boolean) {
-  const [showEmpty, setShowEmpty] = useState(current);
-  const [expanded, setExpanded] = useState<ReadonlySet<Stage>>(() => new Set());
-  return {
-    showEmpty,
-    onToggleEmpty: () => {
-      document.cookie = `${BOARD_EMPTY_COOKIE}=${showEmpty ? "hidden" : "shown"}; path=/; max-age=${60 * 60 * 24 * 365}`;
-      setShowEmpty(!showEmpty);
-    },
-    expanded,
-    onExpand: (stage: Stage) => setExpanded((prev) => new Set(prev).add(stage)),
+function useBoardChoices(run: string | undefined) {
+  const [allDone, setAllDone] = useState(false);
+  const [picked, setPicked] = useState<PickedGroup | null>(null);
+  return { allDone, onAllDone: () => setAllDone(true), picked, onPick: (group: Group) => setPicked({ group, run }) };
+}
+
+type Whose = "all" | "mine";
+
+/** Whose jobs the page shows, remembered for the next visit. */
+function useWhose(current: boolean) {
+  const [whose, setWhose] = useState<Whose>(current ? "mine" : "all");
+  const pick = (next: Whose) => {
+    document.cookie = `${MINE_COOKIE}=${next === "mine" ? "1" : "0"}; path=/; max-age=${60 * 60 * 24 * 365}`;
+    setWhose(next);
   };
+  return [whose, pick] as const;
 }
 
 export function LivePanel({
   view,
   jobView: currentJobView,
-  showEmptyStages,
+  mine,
   repo: currentRepo,
   archived,
   registry,
   people,
+  projects,
   jobs,
   tasks,
   runs,
@@ -191,9 +216,9 @@ export function LivePanel({
   view: PanelView;
   /** The jobs page's layout, from ?view or the remembered one. */
   jobView: JobView;
-  /** Whether the board was last left showing its empty stages. */
-  showEmptyStages: boolean;
-  /** The repo the jobs page and the inbox show, from ?repo or the remembered one; null shows all. */
+  /** Whether the jobs page was last left showing only the viewer's own. */
+  mine: boolean;
+  /** The repo or project the jobs page and the inbox show, from ?repo or the remembered one; null shows all. */
   repo: string | null;
   /** The jobs page shows the archive, from ?archived=1. */
   archived: boolean;
@@ -202,6 +227,8 @@ export function LivePanel({
   inboxKey: string | undefined;
   /** Whom a task can be assigned to, and in which projects. */
   people: readonly Person[];
+  /** The projects the viewer sees, by name. */
+  projects: readonly ProjectName[];
   jobs: Feed<JobRow>;
   tasks: Feed<TaskRow>;
   runs: Feed<RunRow>;
@@ -250,21 +277,52 @@ export function LivePanel({
   // Here rather than in RunDetail, so Esc leaves full view while the run is still loading too.
   useEscapeToSidePanel(selectedRun && detail ? fullView : { ...fullView, full: false });
   const [jobView, switchJobView] = useJobView(currentJobView);
-  const boardChoices = useBoardChoices(showEmptyStages);
+  const boardChoices = useBoardChoices(detail?.sessionId);
+  const [search, setSearch] = useState("");
+  const me = useMe();
+  const admin = useCan("admin");
+  const [picksWhose, pickWhose] = useWhose(mine);
+  // A viewer has no tasks of their own, so there is nothing to pick.
+  const whose = mayWork ? picksWhose : "all";
 
   // The filter applies to the loaded feeds; the inbox count stays global.
-  const options = useMemo(() => repoOptions(registry, showArchive ? archivedJobs : liveJobs), [registry, showArchive, archivedJobs, liveJobs]);
+  const tasksWaiting = useMemo(() => {
+    if (view !== "jobs" || showArchive) return [];
+    const working = new Set(jobRows.filter((j) => j.stage !== "failed").map((j) => j.key));
+    return unclaimedTasks(taskRows, working).map((task) => ({ task, repo: taskRepo(task, registry) }));
+  }, [view, showArchive, taskRows, jobRows, registry]);
+  const options = useMemo(
+    () => repoOptions(registry, [...(showArchive ? archivedJobs : liveJobs), ...tasksWaiting.flatMap(({ task, repo }) => (repo ? [{ repo, project: task.project }] : []))]),
+    [registry, showArchive, archivedJobs, liveJobs, tasksWaiting],
+  );
   const repoLabels = useRepoLabels(options);
+  const taskLabels = useMemo(
+    () => new Map(tasksWaiting.flatMap(({ task, repo }) => { const label = repo && repoLabels?.get(repo); return label ? [[task.id, label] as const] : []; })),
+    [tasksWaiting, repoLabels],
+  );
   const [repoChoice, pickRepo] = useRepoFilter(currentRepo);
-  const repo = options.some((o) => o.repo === repoChoice) ? repoChoice : null;
-  const shownJobs = useMemo(() => (repo ? liveJobs.filter((j) => j.repo === repo) : liveJobs), [liveJobs, repo]);
-  const shownCards = useMemo(() => (repo ? cards.filter((c) => c.repo === repo) : cards), [cards, repo]);
+  const repo = offeredFilter(repoChoice, options, projects);
+  const shownJobs = useMemo(() => (repo ? liveJobs.filter((j) => inFilter(repo, j)) : liveJobs), [liveJobs, repo]);
   const shownInbox = useMemo(() => (repo ? inboxItems(shownJobs).length : inboxCount), [repo, shownJobs, inboxCount]);
-  const assignees = useMemo(() => new Map(taskRows.flatMap((t) => (t.assignee ? [[t.key, t.assignee] as const] : []))), [taskRows]);
-  const shownTasks = useMemo(() => {
-    const waiting = unclaimedTasks(taskRows, new Set(jobRows.filter((j) => j.stage !== "failed").map((j) => j.key)));
-    return repo ? waiting.filter((t) => taskRepo(t, registry) === repo) : waiting;
-  }, [taskRows, jobRows, repo, registry]);
+  // What the search and the repo leave, then of those the viewer's own.
+  const found = useMemo(
+    () => ({
+      cards: cards.filter((c) => inFilter(repo, c) && matches(search, { title: c.title, key: c.jobKey, pr: c.prNumber })),
+      tasks: tasksWaiting.filter(({ task, repo: of }) => inFilter(repo, { repo: of, project: task.project }) && matches(search, task)).map(({ task }) => task),
+    }),
+    [cards, tasksWaiting, repo, search],
+  );
+  const own = useMemo(
+    () => ({ cards: found.cards.filter((c) => isMine(me, c)), tasks: found.tasks.filter((t) => isMine(me, { person: t.assignee, createdBy: t.created_by })) }),
+    [found, me],
+  );
+  const { cards: shownCards, tasks: shownTasks } = whose === "mine" ? own : found;
+  const nothingMatches = shownCards.length + shownTasks.length === 0 && cards.length + tasksWaiting.length > 0;
+  const showAll = () => {
+    setSearch("");
+    pickWhose("all");
+    if (repo) pickRepo(null);
+  };
   const inboxOpen = useMemo(
     () => view === "inbox" && inboxKey !== undefined && inboxItems(shownJobs).some((i) => i.job.key === inboxKey),
     [view, inboxKey, shownJobs],
@@ -273,7 +331,7 @@ export function LivePanel({
   // Below lg an open run takes the whole width, so the list unmounts like in full view and its row keys stop.
   const wide = useWide();
   const runCovers = runFull || (selectedRun !== undefined && detail !== undefined && !wide);
-  const repoSelect = options.length > 0 && <RepoSelect options={options} value={repo} onChange={pickRepo} />;
+  const repoSelect = options.length > 0 && <RepoSelect options={options} projects={projects} value={repo} onChange={pickRepo} />;
 
   const meta = viewMeta(view);
   const active = runRows.filter((r) => r.status === "active").length;
@@ -282,12 +340,14 @@ export function LivePanel({
       case "inbox":
         return <Inbox jobs={shownJobs} cards={cards} selected={inboxKey} repoLabels={repoLabels} fullView={fullView} />;
       case "jobs":
-        return showArchive ? (
-          <JobList cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} archived />
+        return nothingMatches ? (
+          <NoMatch onReset={showAll}>No job matches.</NoMatch>
+        ) : showArchive ? (
+          <JobList key="archive" cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} archived />
         ) : jobView === "board" ? (
-          <Board cards={shownCards} tasks={shownTasks} assignees={assignees} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} {...boardChoices} />
+          <Board cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} {...boardChoices} />
         ) : (
-          <JobList cards={shownCards} tasks={shownTasks} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
+          <JobList key="list" cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
         );
       case "activity":
         return <OtherActivity runs={unstaged} agentsBySession={agentsBySession} selected={detail?.sessionId} />;
@@ -306,26 +366,19 @@ export function LivePanel({
         actions={
           meta.job ? (
             <>
-              {repoSelect}
               {(showArchive || archivedCards.length > 0) && (
-                <Button
-                  render={<Link href={jobsHref(jobView, undefined, !showArchive)} scroll={false} />}
-                  variant={showArchive ? "secondary" : "ghost"}
-                  size="sm"
-                  aria-pressed={showArchive}
-                  className={showArchive ? undefined : "text-muted-foreground"}
-                >
-                  <ArchiveIcon data-icon="inline-start" />
-                  Archived {archivedCards.length}
+                <Button render={<Link href={jobsHref(jobView, undefined, !showArchive)} scroll={false} />} variant="ghost" size="sm" className="text-muted-foreground">
+                  {!showArchive && <ArchiveIcon data-icon="inline-start" />}
+                  {showArchive ? (
+                    "Back to jobs"
+                  ) : (
+                    <>
+                      <span className="max-sm:sr-only">Archived</span> {archivedCards.length}
+                    </>
+                  )}
                 </Button>
               )}
-              {inboxCount > 0 && (
-                <Button render={<Link href="/inbox" />} variant="ghost" size="sm" className="text-muted-foreground">
-                  <InboxIcon data-icon="inline-start" />
-                  {inboxCount} {inboxCount === 1 ? "needs" : "need"} you
-                </Button>
-              )}
-              {mayWork && <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, people }} />}
+              {mayWork && !showArchive && <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, people }} />}
             </>
           ) : view === "inbox" ? (
             repoSelect
@@ -333,7 +386,28 @@ export function LivePanel({
         }
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <StatsStrip runs={runRows} agentsBySession={agentsBySession} startOfToday={startOfToday} />
+        {view === "jobs" ? (
+          <ListBar
+            search={search}
+            onSearch={setSearch}
+            label="Search jobs"
+            placeholder="Search title, key or pull request"
+            filters={
+              mayWork
+                ? [
+                    { key: "all", label: admin ? "Everyone" : "All", count: found.cards.length + found.tasks.length },
+                    { key: "mine", label: "Mine", count: own.cards.length + own.tasks.length },
+                  ]
+                : []
+            }
+            shown={whose}
+            onShown={pickWhose}
+          >
+            {repoSelect}
+          </ListBar>
+        ) : (
+          <StatsStrip runs={runRows} agentsBySession={agentsBySession} startOfToday={startOfToday} />
+        )}
         <div className={cn("grid min-h-0 flex-1 grid-cols-1", selectedRun && !runFull && "lg:grid-cols-[minmax(0,1fr)_min(600px,46%)]")}>
           {/* Below lg an open run takes the whole width; closing it brings the page back. The class covers the first paint. */}
           {!runCovers && <div className={cn("contents", selectedRun && "max-lg:hidden")}>{content}</div>}
@@ -380,8 +454,16 @@ export function LivePanel({
       </div>
       <PanelFooter
         status={status}
-        note={[`${active} active`, sandboxNote].filter(Boolean).join(" · ")}
-        summary={showArchive ? plural(shownCards.length, "archived job", "archived jobs") : footerSummary(view, { jobs: shownCards.length, sessions: unstaged.length, inbox: shownInbox })}
+        note={[view !== "jobs" && `${active} active`, sandboxNote].filter(Boolean).join(" · ")}
+        summary={
+          showArchive ? (
+            plural(shownCards.length, "archived job", "archived jobs")
+          ) : view === "jobs" ? (
+            <JobsSummary cards={shownCards} tasks={shownTasks} agentsBySession={agentsBySession} startOfToday={startOfToday} />
+          ) : (
+            footerSummary(view, { sessions: unstaged.length, inbox: shownInbox })
+          )
+        }
         keys={
           fullView.full && (selectedRun || inboxOpen)
             ? FULL_VIEW_KEYS

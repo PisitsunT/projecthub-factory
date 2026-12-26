@@ -1,7 +1,6 @@
 import { cookies } from "next/headers";
 import { Suspense } from "react";
-import { BOARD_EMPTY_COOKIE, parseShowEmpty } from "@/components/panel/board-columns";
-import { JOB_VIEW_COOKIE, parseJobView } from "@/components/panel/job-view";
+import { JOB_VIEW_COOKIE, MINE_COOKIE, parseJobView, parseMine } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
 import { db } from "@/db/client";
@@ -24,6 +23,7 @@ import {
 import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
 import { peopleFor } from "@/lib/members";
 import { panelRepos } from "@/lib/new-job-deps";
+import { projectNames } from "@/lib/projects";
 import { REPO_FILTER_COOKIE, repoFilter } from "@/lib/repo-filter";
 import { parseSessionId, runFeedPath } from "@/lib/run-links";
 
@@ -52,7 +52,7 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
   const seen = sessionId ? await runJob(sessionId) : null;
   // Not awaited: the page streams while the run's own feeds load, and the side panel waits for them on its own.
   const detail = sessionId && seen ? { sessionId, data: loadDetail(sessionId, seen) } : undefined;
-  const [jobs, tasks, runs, agents, machines, jar, registry, people] = await Promise.all([
+  const [jobs, tasks, runs, agents, machines, jar, registry, people, projects] = await Promise.all([
     load(jobsQuery(scope)),
     load(tasksQuery(scope)),
     load(runsQuery(scope)),
@@ -61,17 +61,19 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
     cookies(),
     panelRepos(user),
     peopleFor(db, user),
+    projectNames(db, user),
   ]);
   const jobView = parseJobView(rawView) ?? parseJobView(jar.get(JOB_VIEW_COOKIE)?.value) ?? "board";
   return (
     <LivePanel
       view={view}
       jobView={jobView}
-      showEmptyStages={parseShowEmpty(jar.get(BOARD_EMPTY_COOKIE)?.value)}
+      mine={parseMine(jar.get(MINE_COOKIE)?.value)}
       repo={repoFilter(repo, jar.get(REPO_FILTER_COOKIE)?.value)}
       archived={view === "jobs" && archived === "1"}
       registry={registry}
       people={people}
+      projects={projects}
       jobs={jobs}
       tasks={tasks}
       runs={runs}

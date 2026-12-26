@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 // What the Projects, Team, Repositories and Machines pages share: a searched list, and what is picked in it open beside it.
+// The Jobs page has the same bar.
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -34,6 +35,7 @@ export function ListBar<K extends string>({
   filters,
   shown,
   onShown,
+  children,
 }: {
   search: string;
   onSearch: (search: string) => void;
@@ -42,6 +44,8 @@ export function ListBar<K extends string>({
   filters: readonly Filter<K>[];
   shown: K;
   onShown: (key: K) => void;
+  /** What else narrows the list down, after the filters. */
+  children?: ReactNode;
 }) {
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
@@ -56,6 +60,7 @@ export function ListBar<K extends string>({
           ))}
         </div>
       )}
+      {children}
     </div>
   );
 }

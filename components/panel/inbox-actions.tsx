@@ -260,6 +260,7 @@ export function InboxActions({
   headSha,
   files,
   reviewReady,
+  approve = true,
 }: {
   job: JobRow;
   kind: InboxKind;
@@ -268,10 +269,12 @@ export function InboxActions({
   /** The changed files the review lists; empty until it loads. */
   files: readonly string[];
   reviewReady: boolean;
+  /** False where something else on the page merges the pull request. */
+  approve?: boolean;
 }) {
   const { busy, error, run } = useInboxAction();
   const actions: readonly InboxAction[] = INBOX_ACTIONS[kind];
-  const has = (a: InboxAction) => actions.includes(a);
+  const has = (a: InboxAction) => actions.includes(a) && (approve || a !== "approve");
   const disabled = busy !== null;
   const loading = (a: InboxAction) => busy?.action === a;
   const requestId = () => crypto.randomUUID();

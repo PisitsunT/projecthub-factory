@@ -10,13 +10,17 @@ import type { SandboxState } from "@/lib/execution";
 import type { Tracking } from "@/lib/harness";
 import { activityHref } from "@/lib/run-links";
 import { cn } from "@/lib/utils";
-import { cardStatus } from "./card-status";
-import { cardHref, whereLine, type BoardCard } from "./cards";
+import { groupOf } from "./board-columns";
+import { cardStatus, outcomeStatus, type CardStatus } from "./card-status";
+import { cardHref, HIDDEN_MACHINE, whereLine, type BoardCard } from "./cards";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
 import { ModelChip } from "./model-chip";
-import { STAGE_META } from "./stages";
+import { MAIN_PATH, STAGE_META } from "./stages";
 import { Assignee } from "./task-card";
 import { Age } from "./time";
+
+/** The stages a job works through before it is merged. */
+const STEPS = MAIN_PATH.filter((stage) => stage !== "merged");
 
 const cardClass = (selected: boolean, cursor = false) =>
   cn(
@@ -99,20 +103,20 @@ export function SandboxBadge({ state, bare = false }: { state: SandboxState; bar
   );
 }
 
-/** Cost of the attempt, or why there is none; an amount is never cut, the words only once the assignee has given way. */
+/** Cost of the attempt, or why there is none. */
 function CardCost({ card, agents }: { card: BoardCard; agents: readonly AgentRow[] }) {
   const tracking = card.harness?.tracking ?? "full";
   if (tracking === "full") {
     const cost = formatUsd(attemptCost(card.attemptRuns, agents));
     return (
-      <span className="shrink-0 font-mono" title="Spend of this attempt">
+      <span className="ms-auto shrink-0 font-mono" title="Spend of this attempt">
         {cost}
       </span>
     );
   }
   const text = tracking === "stages" ? "cost unknown" : "not tracked";
   return (
-    <span className="min-w-0 truncate" title={`${text} · ${TRACKING_HINT[tracking]}`}>
+    <span className="ms-auto min-w-0 truncate" title={`${text} · ${TRACKING_HINT[tracking]}`}>
       {text}
     </span>
   );
@@ -121,16 +125,45 @@ function CardCost({ card, agents }: { card: BoardCard; agents: readonly AgentRow
 /** Where the attempt runs, with a dot for its sandbox's state. */
 function Where({ card, machineName }: { card: BoardCard; machineName: string | null }) {
   if (!card.runsOn) return null;
-  const where = whereLine(card.runsOn, machineName);
+  const local = card.runsOn.kind === "local";
   const sandbox = card.runsOn.kind === "modal" ? card.runsOn.sandbox : null;
-  const Icon = card.runsOn.kind === "modal" ? CloudIcon : MonitorIcon;
+  const Icon = local ? MonitorIcon : CloudIcon;
   return (
-    <span title={sandbox ? `${where} · ${sandbox}` : where} className="relative flex shrink-0 items-center gap-0.5">
-      <Icon className="size-3.5" aria-label={where} />
-      {sandbox && <span role="img" className={cn("size-1.5 rounded-full", sandbox === "running" ? "bg-success" : "bg-muted-foreground/50")} aria-label={sandbox} />}
+    <span className="flex min-w-0 items-center gap-1">
+      <Icon className="size-3.5 shrink-0" aria-hidden />
+      <span className="truncate">{local ? (machineName ?? HIDDEN_MACHINE) : "Cloud sandbox"}</span>
+      {sandbox && <span role="img" className={cn("size-1.5 shrink-0 rounded-full", sandbox === "running" ? "bg-success" : "bg-muted-foreground/50")} aria-label={sandbox} />}
     </span>
   );
 }
+
+/** The stage a job is working in, and how far along the way to a merge that is. */
+function Progress({ card }: { card: BoardCard }) {
+  const step = STEPS.findIndex((stage) => stage === card.stage);
+  const { label } = STAGE_META[card.stage];
+  return (
+    <>
+      {card.latest?.status === "active" && <Spinner className="size-2.5 shrink-0 text-muted-foreground" aria-hidden />}
+      <span className="shrink-0">{label}</span>
+      <span role="img" aria-label={`Step ${step + 1} of ${STEPS.length}`} className="flex max-w-28 min-w-12 flex-1 gap-0.5">
+        {STEPS.map((stage, i) => (
+          <span key={stage} className={cn("h-1 flex-1 rounded-full", i <= step ? "bg-primary" : "bg-border")} />
+        ))}
+      </span>
+    </>
+  );
+}
+
+const Status = ({ status }: { status: CardStatus }) => (
+  // Static, so a click on it reaches the card's link.
+  <Badge variant={status.tone} size="sm" className="static" title={status.title} data-status={status.label}>
+    {status.busy && <Spinner className="size-2.5" aria-hidden />}
+    {status.label}
+  </Badge>
+);
+
+/** A card's line of small facts, on two lines when one doesn't hold them. */
+const LINE = "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground";
 
 export function StageCard({
   card,
@@ -138,7 +171,6 @@ export function StageCard({
   selected,
   machineName,
   repoLabel,
-  assignee,
   t3Href,
   cursor,
   onFocus,
@@ -160,15 +192,26 @@ export function StageCard({
   machineName: string | null;
   /** Shown only while more than one repo has jobs. */
   repoLabel?: string;
-  /** The owner responsible for a Board task, by email. */
-  assignee?: string;
   /** The job's thread in its machine's T3, for a stop that couldn't be confirmed. */
   t3Href?: string;
 }) {
   const href = cardHref(card, "board");
-  const status = cardStatus(card);
-  const harness = card.harness?.name;
-  const runner = [harness, card.model?.replace(/^claude-/, "")].filter(Boolean).join(" · ");
+  const group = groupOf(card);
+  const status = group === "working" ? cardStatus(card) : outcomeStatus(card);
+  const links = (
+    <>
+      {card.stop?.view.kind === "unconfirmed" && t3Href && (
+        <a href={t3Href} aria-label="Open in T3" title="Open in T3" className="relative shrink-0 underline underline-offset-2">
+          T3
+        </a>
+      )}
+      {card.prUrl && card.prNumber !== null && (
+        <a href={card.prUrl} target="_blank" rel="noreferrer" aria-label={`Pull request #${card.prNumber}`} className="relative shrink-0 underline-offset-2 hover:underline">
+          #{card.prNumber}
+        </a>
+      )}
+    </>
+  );
   return (
     <motion.div
       layoutId={card.id}
@@ -183,6 +226,7 @@ export function StageCard({
           href={href}
           scroll={false}
           aria-label={`Open ${card.jobKey ?? card.title}`}
+          title={[card.runsOn && whereLine(card.runsOn, machineName), card.harness?.name, card.model].filter(Boolean).join(" · ") || undefined}
           data-row={card.id}
           onFocus={onFocus}
           className={OVERLAY}
@@ -190,51 +234,51 @@ export function StageCard({
       ) : (
         <div role="group" tabIndex={0} aria-label={card.jobKey ?? card.title} data-row={card.id} onFocus={onFocus} className={OVERLAY} />
       )}
-      <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
         <span className="shrink-0 font-mono">{card.jobKey ?? card.id.slice(0, 8)}</span>
-        {card.attempt > 1 && <span className="shrink-0">attempt {card.attempt}</span>}
         {repoLabel && (
-          <span className="min-w-8 shrink-[4] truncate" title={repoLabel}>
+          <span className="min-w-8 truncate" title={repoLabel}>
             {repoLabel}
           </span>
         )}
-        {runner && (
-          <span className="ms-auto min-w-0 truncate" title={[harness, card.model].filter(Boolean).join(" · ")}>
-            {runner}
-          </span>
-        )}
-      </div>
-      <div className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</div>
-      <div className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
-        {status && (
-          // Static, so a click on it reaches the card's link.
-          <Badge variant={status.tone} size="sm" className="static" title={status.title} data-status={status.label}>
-            {status.busy && <Spinner className="size-2.5" aria-hidden />}
-            {status.label}
-          </Badge>
-        )}
-        {card.stop?.view.kind === "unconfirmed" && t3Href && (
-          <a href={t3Href} aria-label="Open in T3" title="Open in T3" className="relative shrink-0 underline underline-offset-2">
-            T3
-          </a>
-        )}
-        {card.prUrl && card.prNumber !== null && (
-          <a href={card.prUrl} target="_blank" rel="noreferrer" aria-label={`Pull request #${card.prNumber}`} className="relative shrink-0 underline-offset-2 hover:underline">
-            #{card.prNumber}
-          </a>
-        )}
-        {assignee && (
-          // Gives way before anything else, down to its icon.
-          <span className="flex min-w-3.5 shrink-[999] overflow-hidden">
-            <Assignee email={assignee} />
-          </span>
-        )}
-        <span className="ms-auto flex min-w-0 items-center gap-1">
-          <Where card={card} machineName={machineName} />
-          <CardCost card={card} agents={agents} />
+        {card.attempt > 1 && <span className="shrink-0">attempt {card.attempt}</span>}
+        <span className="ms-auto shrink-0">
           <Age since={card.stageAt} label={STAGE_META[card.stage].label} />
         </span>
       </div>
+      <div className="line-clamp-2 font-medium leading-snug wrap-anywhere">{card.title}</div>
+      {group === "working" ? (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <Progress card={card} />
+            {status && status.label !== "Working" && <Status status={status} />}
+          </div>
+          <div className={LINE}>
+            {links}
+            {card.person && <Assignee email={card.person} />}
+            <Where card={card} machineName={machineName} />
+            <CardCost card={card} agents={agents} />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className={LINE}>
+            {status && <Status status={status} />}
+            {links}
+            {group === "done" && <CardCost card={card} agents={agents} />}
+          </div>
+          {card.needs && (
+            <>
+              <p className="line-clamp-2 text-xs text-muted-foreground wrap-anywhere">{card.needs.why}</p>
+              <div className={LINE}>
+                {card.person && <Assignee email={card.person} />}
+                <Where card={card} machineName={machineName} />
+                <CardCost card={card} agents={agents} />
+              </div>
+            </>
+          )}
+        </>
+      )}
       {move !== undefined && <Highlight key={move} onDone={onHighlightEnd} />}
     </motion.div>
   );

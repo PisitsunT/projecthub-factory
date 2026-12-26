@@ -5,6 +5,7 @@ import { sandboxState, type SandboxState } from "@/lib/execution";
 import { evidenceLine, parseSummary, type EvidenceLine } from "@/lib/evidence";
 import { attemptBranch, isMcpSession } from "@/lib/factory";
 import { harnessLabel, isTracked, type Harness, type Tracking } from "@/lib/harness";
+import { inboxItems, inboxReason } from "@/lib/inbox";
 import { parseInventory, UNKNOWN } from "@/lib/machine";
 import { costKnown } from "@/lib/pricing";
 import { mergeDecisionSchema, type MergeDecision } from "@/lib/merge-decision";
@@ -54,6 +55,12 @@ export type BoardCard = {
   evidence: EvidenceLine | null;
   /** Where the attempt's stop is, and the thread it went to; null for a job never stopped. */
   stop: { view: StopView; thread: string | null } | null;
+  /** Set while it waits on a person: the inbox's one line for why, and its place in the inbox's order. */
+  needs: { why: string; rank: number } | null;
+  /** Who has the job, by email. */
+  person: string | null;
+  /** Who filed it, by email. */
+  createdBy: string | null;
   /** The newest change to the job or any of its runs. */
   updatedAt: Date;
 };
@@ -153,6 +160,8 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
   const newestFirst = (rows: readonly RunRow[]) =>
     [...rows].sort((a, b) => stagedAt(b) - stagedAt(a));
 
+  const waiting = new Map(inboxItems(jobs).map((item, rank) => [item.job.id, { why: inboxReason(item), rank }]));
+
   const fromJobs = jobs.map((job): BoardCard => {
     const jobRuns = newestFirst(byKey.get(job.key) ?? []);
     const attemptRuns = jobRuns.filter((r) => r.branch === attemptBranch(job.key, job.attempt));
@@ -185,6 +194,9 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
       mergeDecision: shownDecision(job),
       evidence: jobEvidenceLine(job),
       stop: cardStop(job),
+      needs: waiting.get(job.id) ?? null,
+      person: job.person,
+      createdBy: job.created_by,
       updatedAt: new Date(Math.max(job.updated_at.getTime(), ...jobRuns.map((r) => r.last_event_at.getTime()))),
     };
   });
@@ -226,6 +238,13 @@ export function boardCards(jobs: readonly JobRow[], runs: readonly RunRow[], har
         mergeDecision: null,
         evidence: null,
         stop: null,
+        // After everything the inbox lists, which has only claimed jobs.
+        needs:
+          latest.stage === "waiting" && latest.status !== "ended"
+            ? { why: latest.question ?? "The agent is waiting on an answer.", rank: Number.MAX_SAFE_INTEGER }
+            : null,
+        person: null,
+        createdBy: null,
         updatedAt: new Date(Math.max(...sorted.map((r) => r.last_event_at.getTime()))),
       };
     },
