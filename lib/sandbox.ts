@@ -53,7 +53,7 @@ export const sandboxImageSchema = z.object({
 });
 export type SandboxImage = z.infer<typeof sandboxImageSchema>;
 
-type Pins = Pick<SandboxLimits, "t3Version" | "claudeCodeVersion" | "codexVersion" | "playwrightMcpVersion" | "pstack">;
+type Pins = Pick<SandboxLimits, "t3Version" | "claudeCodeVersion" | "codexVersion" | "playwrightMcpVersion" | "bunVersion" | "pstack">;
 
 /** The playbooks the factory ships with its image, by file name under playbooks/. */
 export const PLAYBOOK_FILES = ["factory.md", "onboarding.md"] as const;
@@ -90,6 +90,7 @@ export const pinnedVersions = (limits: Pins): Required<ImageVersions> => ({
   claudeCode: limits.claudeCodeVersion,
   codex: limits.codexVersion,
   playwrightMcp: limits.playwrightMcpVersion,
+  bun: limits.bunVersion,
   pstack: pstackVersion(limits.pstack),
   playbooks: playbooksVersion(),
 });
@@ -108,6 +109,8 @@ export function parseVersion(component: Exclude<ImageComponent, "pstack" | "play
         return /^codex-cli (\S+)$/m;
       case "playwrightMcp":
         return /^Version (\S+)$/m;
+      case "bun":
+        return /^(\d+\.\d+\.\d+\S*)$/m;
       default: {
         const unknown: never = component;
         throw new Error(`no version format for ${String(unknown)}`);
@@ -193,7 +196,7 @@ export function sandboxReadiness(
 ): SandboxReadiness {
   const loggedIn = limits.codexSlots.filter((slot) => existsSync(slotAuthPath(slot)));
   const unusable = loggedIn.filter((slot) => slotUnusable(health, slot, slotAuthMtime(slot))).length;
-  const { t3Version, claudeCodeVersion, codexVersion, playwrightMcpVersion, pstack } = limits;
+  const { t3Version, claudeCodeVersion, codexVersion, playwrightMcpVersion, bunVersion, pstack } = limits;
   return {
     modal: Boolean(env.MODAL_TOKEN_ID) || existsSync(join(homedir(), ".modal.toml")),
     claude: Boolean(env.CLAUDE_CODE_OAUTH_TOKEN),
@@ -203,7 +206,7 @@ export function sandboxReadiness(
     // The image id stays on the runner; its version, build time and commit say nothing secret.
     imageInfo: image && { t3Version: image.t3Version, builtAt: image.builtAt, factoryCommit: image.factoryCommit, versions: builtVersions(image) },
     ...(limits.t3Version && { pinnedT3Version: limits.t3Version }),
-    ...(t3Version && claudeCodeVersion && codexVersion && playwrightMcpVersion && pstack && { pinnedVersions: pinnedVersions({ t3Version, claudeCodeVersion, codexVersion, playwrightMcpVersion, pstack }) }),
+    ...(t3Version && claudeCodeVersion && codexVersion && playwrightMcpVersion && bunVersion && pstack && { pinnedVersions: pinnedVersions({ t3Version, claudeCodeVersion, codexVersion, playwrightMcpVersion, bunVersion, pstack }) }),
     ...(limits.maxParallel && { maxParallel: limits.maxParallel }),
   };
 }

@@ -33,7 +33,7 @@ import { forbidInTest } from "./test-mode";
 // entry points are bundled here with Bun, one self-contained file each at the path the wiring
 // names, so the sandbox needs no checkout and no install; `factory-verify` on PATH runs
 // hooks/verify.ts. A sandbox from the base gets those files and the factory's playbooks,
-// and its filesystem snapshot, kept indefinitely, is the image. T3, Claude Code, Codex, Playwright MCP and PStack
+// and its filesystem snapshot, kept indefinitely, is the image. T3, Claude Code, Codex, Playwright MCP, Bun and PStack
 // install at the versions factory.sandbox pins, and the build fails unless the sandbox reports
 // exactly those, holds this checkout's playbooks and runs the hook bundles; only then is the new
 // image id written, so a failed build leaves the old image in place.
@@ -56,7 +56,7 @@ const verifyWrapper = `#!/bin/sh
 exec bun ${FACTORY_ROOT}/hooks/verify.ts "$@"
 `;
 
-export type BuildLimits = Pick<SandboxLimits, "appName" | "t3Version" | "claudeCodeVersion" | "codexVersion" | "playwrightMcpVersion" | "pstack">;
+export type BuildLimits = Pick<SandboxLimits, "appName" | "t3Version" | "claudeCodeVersion" | "codexVersion" | "playwrightMcpVersion" | "bunVersion" | "pstack">;
 type Log = (message: string) => void;
 /** Starts the build sandbox from the base layers; regressions pass a fake one. */
 export type OpenBuildSandbox = (limits: BuildLimits, log: Log) => Promise<SandboxHandle>;
@@ -67,7 +67,7 @@ export const baseLayers = (limits: BuildLimits) => [
   "RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg" +
     ' && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list' +
     " && apt-get update && apt-get install -y --no-install-recommends gh && rm -rf /var/lib/apt/lists/*",
-  "RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash",
+  `RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s bun-v${limits.bunVersion}`,
   `RUN curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=${limits.t3Version} T3CODE_INSTALL_BIN_DIR=/usr/local/bin sh`,
   `RUN npm i -g @anthropic-ai/claude-code@${limits.claudeCodeVersion} @openai/codex@${limits.codexVersion}`,
   // The playwright CLI bundled with the pinned package installs the Chromium that exact version drives, with its OS libraries.
@@ -229,12 +229,13 @@ export async function buildSandboxImage({
       claudeCode: parseVersion("claudeCode", await sh(sandbox, "claude --version")) ?? undefined,
       codex: parseVersion("codex", await sh(sandbox, "codex --version")) ?? undefined,
       playwrightMcp: parseVersion("playwrightMcp", await sh(sandbox, "playwright-mcp --version")) ?? undefined,
+      bun: parseVersion("bun", await sh(sandbox, "bun --version")) ?? undefined,
       pstack: await pstackInImage(sandbox, limits, log),
       playbooks,
     };
     const drift = imageDrift(built, pinned);
     if (drift.length > 0) throw new Error(`the build sandbox does not match the pins: ${rebuildText(drift)}`);
-    log(`versions: ${Object.entries(built).map(([component, version]) => `${component} ${version}`).join(" | ")} | bun ${await sh(sandbox, "bun --version")}`);
+    log(`versions: ${Object.entries(built).map(([component, version]) => `${component} ${version}`).join(" | ")}`);
     await sh(sandbox, `cd /tmp && echo '{}' | bun ${FACTORY_ROOT}/hooks/report.ts && echo '{}' | bun ${FACTORY_ROOT}/hooks/budget.ts`);
     // Outside a git repo factory-verify refuses with exit 2, which shows the bundle loads.
     await sh(sandbox, `cd /tmp && { factory-verify --no-post 2>/dev/null; test $? -eq 2; }`);

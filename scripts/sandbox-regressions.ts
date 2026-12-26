@@ -108,6 +108,7 @@ assert.equal(parseVersion("claudeCode", "2.1.310 (Claude Code)"), "2.1.310");
 assert.equal(parseVersion("codex", "codex-cli 0.164.0"), "0.164.0");
 assert.equal(parseVersion("codex", "error: no such command"), null, "output without a version parses to none");
 assert.equal(parseVersion("playwrightMcp", "Version 0.0.83\n"), "0.0.83");
+assert.equal(parseVersion("bun", "1.4.4\n"), "1.4.4");
 const plugins = (enabled: boolean) => JSON.stringify([{ id: PSTACK_PLUGIN, version: "0.9.69", enabled, installPath: "/root/.claude/plugins/cache/pstack-claude/pstack/0.9.69" }]);
 assert.equal(enabledPstack(plugins(true))?.version, "0.9.69");
 assert.equal(enabledPstack(plugins(false)), null, "a disabled PStack does not count");
@@ -116,12 +117,12 @@ assert.equal(enabledPstack("not json"), null);
 assert.equal(pinnedVersions(pins).pstack, `${pins.pstack.version}@${pins.pstack.commit.slice(0, 12)}`, "PStack is pinned by version and commit");
 assert.equal(imageProblem(image, pins), undefined, "an image built with every pin can launch");
 assert.match(imageProblem(null, pins)!, /no sandbox image is built/);
-for (const [component, name] of [["t3", "T3"], ["claudeCode", "Claude Code"], ["codex", "Codex"], ["playwrightMcp", "Playwright MCP"], ["pstack", "PStack"]] as const) {
+for (const [component, name] of [["t3", "T3"], ["claudeCode", "Claude Code"], ["codex", "Codex"], ["playwrightMcp", "Playwright MCP"], ["bun", "Bun"], ["pstack", "PStack"]] as const) {
   const stale = { ...image, ...(component === "t3" && { t3Version: "0.0.1" }), versions: { ...image.versions, [component]: "0.0.1" } };
   assert.equal(imageProblem(stale, pins), `Rebuild the sandbox image: ${name} 0.0.1 → ${pinnedVersions(pins)[component]}; the runner rebuilds it on its tick, or run factory-runner sandbox-image`, `a${name} mismatch alone makes the image outdated`);
 }
 const beforePins = { ...image, versions: undefined };
-assert.match(imageProblem(beforePins, pins)!, /^Rebuild the sandbox image: Claude Code missing → .+, Codex missing → .+, Playwright MCP missing → .+, PStack missing → .+;/, "an image built before the other pins is outdated");
+assert.match(imageProblem(beforePins, pins)!, /^Rebuild the sandbox image: Claude Code missing → .+, Codex missing → .+, Playwright MCP missing → .+, Bun missing → .+, PStack missing → .+;/, "an image built before the other pins is outdated");
 
 let claudeToken: string | undefined;
 const slots = [slotA];
