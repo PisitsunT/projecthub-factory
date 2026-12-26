@@ -1,19 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { can } from "@/lib/auth/owner";
+import { SIGN_IN, signInPath } from "@/lib/auth/return-to";
 import { auth, panelUser } from "@/lib/auth/server";
 
-const LOGIN = "/auth/sign-in";
 // The SDK middleware re-mints the cached session cookie that getSession alone cannot set from a proxy.
-const refreshSession = auth.middleware({ loginUrl: LOGIN });
+const refreshSession = auth.middleware({ loginUrl: SIGN_IN });
 
 export async function proxy(request: NextRequest) {
   const user = await panelUser();
   if (can(user, "view")) return refreshSession(request);
-  const api = request.nextUrl.pathname.startsWith("/api/");
+  const { pathname, search } = request.nextUrl;
+  const api = pathname.startsWith("/api/");
   if (!user) {
     return api
       ? NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-      : NextResponse.redirect(new URL(LOGIN, request.url));
+      : NextResponse.redirect(new URL(signInPath(pathname + search), request.url));
   }
   return api
     ? NextResponse.json({ error: "Forbidden" }, { status: 403 })

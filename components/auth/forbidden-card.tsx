@@ -1,16 +1,17 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { authClient } from "@/lib/auth/client";
+import { signInPath } from "@/lib/auth/return-to";
+import { attempt } from "./attempt";
+import { AuthCard } from "./parts";
 
 const COPY = {
   "not-on-team": {
-    title: "Not on the team",
-    description: "This account is signed in but is not on the factory's team. Ask an admin, or an owner of your project, to add its email.",
-    action: "Sign in with another account",
+    title: "Not on the team yet",
+    description: "Ask an admin, or an owner of your project, to add this email.",
+    action: "Use another account",
   },
   unverified: {
     title: "Email not verified",
@@ -19,40 +20,49 @@ const COPY = {
   },
 } as const;
 
-export function ForbiddenCard({ reason }: { reason: keyof typeof COPY }) {
+/** Shown in place of the page that was asked for, whose address the browser still has. */
+export function ForbiddenCard({ reason, email }: { reason: keyof typeof COPY; email: string | undefined }) {
   const copy = COPY[reason];
-  const router = useRouter();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
   async function switchAccount() {
     setPending(true);
     setFailure(null);
-    try {
-      await authClient.signOut();
-      router.replace("/auth/sign-in");
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : "Sign-out failed");
-      setPending(false);
-    }
+    const failed = await attempt(() => authClient.signOut(), "Sign-out failed");
+    if (!failed) return window.location.replace(signInPath(window.location.pathname + window.location.search));
+    setFailure(failed.message);
+    setPending(false);
+  }
+
+  function checkAgain() {
+    if (window.location.pathname.startsWith("/auth/")) window.location.replace("/");
+    else window.location.reload();
   }
 
   return (
-    <Card className="w-full max-w-sm">
-      <CardHeader>
-        <CardTitle>{copy.title}</CardTitle>
-        <CardDescription>{copy.description}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Button className="w-full" onClick={switchAccount} disabled={pending}>
+    <AuthCard title={copy.title} description={copy.description}>
+      <div className="flex flex-col gap-3">
+        {email && (
+          <p className="rounded-lg border px-3 py-2 text-sm wrap-anywhere">
+            <span className="text-muted-foreground">Signed in as </span>
+            {email}
+          </p>
+        )}
+        {reason === "not-on-team" && (
+          <Button onClick={checkAgain} disabled={pending}>
+            Check again
+          </Button>
+        )}
+        <Button variant={reason === "not-on-team" ? "outline" : "default"} onClick={switchAccount} disabled={pending}>
           {copy.action}
         </Button>
         {failure && (
-          <p role="alert" className="mt-3 text-sm text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {failure}
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </AuthCard>
   );
 }

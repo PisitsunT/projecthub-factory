@@ -1,26 +1,20 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { authClient } from "@/lib/auth/client";
 import { attempt } from "./attempt";
+import { AuthCard, CODE_LIFE, emailCode, TextField } from "./parts";
 
-const schema = z.object({
-  otp: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code from the email"),
-});
+const schema = z.object({ otp: emailCode });
 
 type Code = z.infer<typeof schema>;
 
-export function VerifyEmailForm({ email }: { email: string }) {
-  const router = useRouter();
+export function VerifyEmailForm({ email, to }: { email: string; to: string }) {
   const [resent, setResent] = useState(false);
   const form = useForm<Code>({ resolver: zodResolver(schema), defaultValues: { otp: "" } });
 
@@ -30,8 +24,7 @@ export function VerifyEmailForm({ email }: { email: string }) {
       form.setError("otp", { message: failed.message });
       return;
     }
-    router.replace("/");
-    router.refresh();
+    window.location.replace(to);
   }
 
   async function resend() {
@@ -46,48 +39,24 @@ export function VerifyEmailForm({ email }: { email: string }) {
   }
 
   return (
-    <Card className="w-full max-w-sm">
-      <CardHeader>
-        <CardTitle>Verify your email</CardTitle>
-        <CardDescription>We sent a code to {email}. It expires after 15 minutes.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
-          <div className="flex flex-col gap-5">
-            <Controller
-              name="otp"
-              control={form.control}
-              render={({ field, fieldState }) => (
-                <Field invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="otp">Verification code</FieldLabel>
-                  <Input
-                    {...field}
-                    id="otp"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    aria-invalid={fieldState.invalid}
-                  />
-                  {resent && <FieldDescription>A new code is on its way.</FieldDescription>}
-                  {fieldState.error && <FieldError match>{fieldState.error.message}</FieldError>}
-                </Field>
-              )}
-            />
-            {form.formState.errors.root && (
-              <Alert variant="error">
-                <AlertTitle>Could not send a new code</AlertTitle>
-                <AlertDescription>{form.formState.errors.root.message}</AlertDescription>
-              </Alert>
-            )}
-            <Button type="submit" disabled={form.formState.isSubmitting}>
-              {form.formState.isSubmitting ? "Verifying" : "Verify"}
-            </Button>
-            <Button type="button" variant="ghost" onClick={resend}>
-              Send a new code
-            </Button>
-          </div>
-        </form>
-      </CardContent>
-    </Card>
+    <AuthCard title="Verify your email" description={`We sent a code to ${email}. ${CODE_LIFE}`}>
+      <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
+        <div className="flex flex-col gap-5">
+          <TextField control={form.control} name="otp" label="Verification code" inputMode="numeric" maxLength={6} autoComplete="one-time-code" hint={resent ? "A new code is on its way." : undefined} />
+          {form.formState.errors.root && (
+            <Alert variant="error">
+              <AlertTitle>Could not send a new code</AlertTitle>
+              <AlertDescription>{form.formState.errors.root.message}</AlertDescription>
+            </Alert>
+          )}
+          <Button type="submit" disabled={form.formState.isSubmitting}>
+            {form.formState.isSubmitting ? "Verifying" : "Verify"}
+          </Button>
+          <Button type="button" variant="ghost" onClick={resend}>
+            Send a new code
+          </Button>
+        </div>
+      </form>
+    </AuthCard>
   );
 }

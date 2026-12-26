@@ -13,7 +13,7 @@ export default async function ForbiddenPage() {
   const reason = data?.user && !data.user.emailVerified ? "unverified" : "not-on-team";
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
-      <ForbiddenCard reason={reason} />
+      <ForbiddenCard reason={reason} email={data?.user?.email} />
     </main>
   );
 }

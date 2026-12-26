@@ -5,7 +5,7 @@ import { LayoutGroup, MotionConfig, motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, type ReactElement, type ReactNode, useContext, useEffect, useState } from "react";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { Logo } from "@/components/auth/parts";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Sheet, SheetPopup, SheetTitle } from "@/components/ui/sheet";
@@ -13,6 +13,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { allows, type Capability } from "@/lib/auth/roles";
 import { cn } from "@/lib/utils";
 import { useAccess } from "./access";
+import { UserMenu } from "./user-menu";
 
 /** The layout reads this cookie, so a reload keeps the rail collapsed. */
 export const COLLAPSED_COOKIE = "sidebar_state";
@@ -81,7 +82,7 @@ function Nav({
   return (
     <div className="flex h-full min-h-0 flex-col whitespace-nowrap">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b px-3.5">
-        <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-primary text-[11px] font-semibold text-primary-foreground">M</span>
+        <Logo />
         <span className={cn("min-w-0 truncate font-medium", fade)}>ProjectHub Factory</span>
       </div>
       <nav aria-label="Panel" data-collapsed={collapsed || undefined} className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-1.5 py-2">
@@ -112,8 +113,8 @@ function Nav({
           </div>
         ))}
       </nav>
-      {/* The rail toggle keeps the bottom-left corner in both states; the theme menu sits beside it, or above it when collapsed. */}
-      <div className="relative flex h-10 shrink-0 items-center gap-1 border-t px-1.5">
+      <div className={cn("flex shrink-0 items-center gap-1 border-t px-1.5 py-1", collapsed && "flex-col")}>
+        <UserMenu collapsed={collapsed} onNavigate={onNavigate} />
         {onToggle && (
           <RailTip
             collapsed
@@ -129,9 +130,6 @@ function Nav({
             </Button>
           </RailTip>
         )}
-        <div className={cn(collapsed && "absolute bottom-full left-1.5 mb-1.5")}>
-          <ThemeToggle />
-        </div>
       </div>
     </div>
   );

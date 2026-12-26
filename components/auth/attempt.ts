@@ -1,11 +1,15 @@
-type AuthError = { message?: string; code?: string };
-export type AuthFailure = { message: string; unverified: boolean };
+type AuthError = { message?: string; code?: string; status?: number };
+export type AuthFailure = { message: string; unverified: boolean; wrong: boolean };
 
 // Better Auth returns EMAIL_NOT_VERIFIED; the Neon client rethrows it as email_not_confirmed.
 const UNVERIFIED = new Set(["EMAIL_NOT_VERIFIED", "email_not_confirmed"]);
+const WRONG = new Set(["INVALID_EMAIL_OR_PASSWORD", "INVALID_PASSWORD", "invalid_credentials"]);
 
 function failure(error: AuthError, fallback: string): AuthFailure {
-  return { message: error.message || fallback, unverified: UNVERIFIED.has(error.code ?? "") };
+  const code = error.code ?? "";
+  // The Neon client also calls a missing session invalid_credentials, but keeps the server's words.
+  if (/^unauthorized$/i.test(error.message ?? "")) return { message: "Your session ended. Sign in again.", unverified: false, wrong: false };
+  return { message: error.message || fallback, unverified: UNVERIFIED.has(code), wrong: WRONG.has(code) };
 }
 
 export async function attempt(call: () => Promise<{ error: AuthError | null }>, fallback: string) {

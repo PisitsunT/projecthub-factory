@@ -25,6 +25,7 @@ import { CloudSection, sandboxChecks } from "./settings-cloud";
 import { Heading, LINK, Note, Row, Rows, useEdits, When } from "./settings-parts";
 import { slackConfig, slackProblem, SlackSection, slackShows, slackValues, useSlackTest } from "./settings-slack";
 import { useAfterHydration, useNow } from "./time";
+import { useUnsaved } from "./unsaved";
 
 const CLOCK_TICK_MS = 30_000;
 
@@ -192,6 +193,7 @@ export function Settings({
   const savedTeam = { model: saved ? choice(saved.provider, saved.model) : UNSET, execution: saved?.execution ?? DEFAULT_EXECUTION };
   const teamEdits = useEdits(savedTeam);
   const slackEdits = useEdits(slackValues(parseNotificationConfig(notifications?.config), browserZone), slackShows);
+  useUnsaved("Settings", () => myEdits.changes + teamEdits.changes + slackEdits.changes > 0);
   const { testing, test } = useSlackTest();
 
   const teamProblem = () => {

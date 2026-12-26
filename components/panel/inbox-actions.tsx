@@ -27,6 +27,7 @@ import type { MergeDecision } from "@/lib/merge-decision";
 import { mergeOnGithub } from "@/lib/trusted-checks";
 import { useCanIn } from "./access";
 import { MergeOnGithub } from "./merge-on-github";
+import { useUnsaved } from "./unsaved";
 
 const POLL_MS = 1_500;
 /** The runner works one step at a time, so a busy queue can hold a request for a few minutes. */
@@ -145,6 +146,7 @@ function Compose({
   onSend: (text: string, clear: () => void) => void;
 }) {
   const [text, setText] = useState(initial);
+  useUnsaved(label, () => text.trim() !== "" && text !== initial);
   const send = () => (optional || text.trim()) && onSend(text, () => setText(""));
   return (
     <Field className="w-full">
