@@ -5,6 +5,7 @@ import { boardCards, type BoardCard } from "../components/panel/cards";
 import { formatAge } from "../components/panel/format";
 import { STAGES, type Stage } from "../lib/events";
 import { decideMerge, DEFAULT_POLICY, type Autonomy, type DecisionInput, type MergeDecision, type MergeWatch, type PrFacts } from "../lib/merge-decision";
+import { NO_SECRETS } from "../lib/secret-scan";
 import type { StopView } from "../lib/stop";
 import { linearJob, usageRun } from "./fixtures";
 
@@ -37,6 +38,7 @@ const facts = (over: Partial<PrFacts> = {}): PrFacts => ({
   checks: "success",
   bugbot: { review: { state: "reviewed" }, findings: [] },
   files: [],
+  secrets: NO_SECRETS,
   ...over,
 });
 function decide(autonomy: Autonomy, over: Partial<DecisionInput> = {}): MergeDecision {

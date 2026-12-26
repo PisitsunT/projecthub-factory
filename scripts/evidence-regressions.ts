@@ -285,6 +285,25 @@ try {
   assert.ok(fromRecipe.kind === "evidence");
   assert.deepEqual([fromRecipe.source, fromRecipe.attempt, fromRecipe.checks.map((c) => c.name)], ["recipe", 2, ["test", "typecheck"]], "the recipe wins over package.json; the attempt comes from the branch");
 
+  // A secret's value in a commit fails the run even when the final tree no longer has it.
+  const deep = "apps/web/src/components/settings/billing/PaymentMethodForm.tsx";
+  const leaky = repoWith(`factory/${CLI}`, { test: "true" }, { [deep]: `const key = "${SECRET_TOKEN}";\n` });
+  writeFileSync(join(leaky, deep), "const key = process.env.KEY;\n");
+  gitIn(leaky, "commit", "-qam", "read it from the environment");
+  const leaked = await runVerify(leaky, ["--json", "--no-post"], { GITHUB_TOKEN: SECRET_TOKEN });
+  assert.equal(leaked.code, 1, "a secret fails the run");
+  const leakEvent = eventSchema.parse(JSON.parse(leaked.stdout));
+  assert.ok(leakEvent.kind === "evidence");
+  assert.deepEqual(leakEvent.checks.map((c) => [c.name, c.command, c.passed]), [["test", "npm run test", true], ["custom", "factory-secrets", false]]);
+  assert.ok(leakEvent.checks[1]!.outputTail.includes(`the value of GITHUB_TOKEN in ${deep}:1`), "it says which and where, a long path in full");
+  assert.ok(!leaked.stdout.includes(SECRET_TOKEN) && !leaked.stderr.includes(SECRET_TOKEN), "and never the value");
+  assert.deepEqual(
+    headEvidence([{ ...leakEvent, recordedAt: new Date() }], leakEvent.sha, [{ name: "test", command: "npm run test" }]),
+    { state: "failed", sha: leakEvent.sha, failed: ["secrets"], passed: 1, total: 2 },
+    "so the head hands over",
+  );
+  assert.equal((await runVerify(leaky, ["--no-post"])).code, 0, "a session without the secret can't know it, and its shape is too short for a token");
+
   const offBranch = repoWith("main", { test: "true" });
   const off = await runVerify(offBranch, []);
   assert.equal(off.code, 0);
@@ -347,7 +366,7 @@ try {
   await pr(LOCAL, { execution: "local" });
   await pr(TRIAL, { sandbox_id: "sb-evidence-trial", pr_url: `https://github.com/${TRIAL_REPO}/pull/1` });
   github.pullDetail = async (url) => ({ state: "open", mergeable: "mergeable", headSha: heads.get(byUrl.get(url)!)!, baseRef: "main" });
-  github.pullFiles = async () => [{ path: "src/a.ts", additions: 1, deletions: 1 }];
+  github.pullChanges = async () => ({ files: [{ path: "src/a.ts", additions: 1, deletions: 1 }], secrets: { found: null, unread: null } });
   github.checkState = async () => ({ checks: "success", bugbot: { state: "reviewed" } });
   github.bugbotFindings = async () => [];
   github.upsertComment = async () => "created";
@@ -391,6 +410,16 @@ try {
     [[true], [true]],
     "overlapping runs at one commit don't share a worktree",
   );
+
+  // The runner looks for secrets with the sandbox's own scanner, where the recipe's values are.
+  verifyRuntime.scanner = join(import.meta.dirname, "../hooks/secrets.ts");
+  process.env.EVIDENCE_REGRESS_KEY = "runner ran";
+  const withKey = { setup: [], checks: { test: "true" }, env: [{ name: "EVIDENCE_REGRESS_KEY", purpose: "", required: true }] };
+  const scanned = await verifyAtHead(localHost, { key: RUNNER, attempt: 1, repo: REPO }, heads.get(RUNNER)!, withKey);
+  delete process.env.EVIDENCE_REGRESS_KEY;
+  assert.ok(scanned.kind === "evidence");
+  assert.deepEqual(scanned.checks.map((c) => [c.command, c.passed]), [["true", true], ["factory-secrets", false]]);
+  assert.match(scanned.checks[1]!.outputTail, /the value of EVIDENCE_REGRESS_KEY in package\.json:1/, "a recipe secret on a pushed branch is found");
 
   hosts.sandbox = (id) => {
     if (id === "sb-evidence-gone") return { ...localHost, run: async () => Promise.reject(Object.assign(new Error("gone"), { code: 128 })) };

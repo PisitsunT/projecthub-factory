@@ -26,6 +26,7 @@ const { github, pullsClient } = await import("../lib/github/pulls");
 const { writeRepoAutonomy } = await import("../lib/settings");
 const { allows, approveDetailSchema, changesMessage, feedbackDetailSchema, followUpHint, followUpIssue, inboxItems, inboxKind, isDismissed } = await import("../lib/inbox");
 const { approvalBlockers, reviewSummary } = await import("../lib/merge-decision");
+const { NO_SECRETS } = await import("../lib/secret-scan");
 const { githubIntent } = await import("../lib/webhooks");
 const { REFUSED } = await import("../lib/auth/roles");
 const inbox = await import("../lib/inbox-actions");
@@ -97,13 +98,14 @@ assert.ok(allows("failed", "dismiss") && allows("failed", "close") && !allows("f
 assert.ok(allows("failed", "retry") && !allows("handover", "retry") && !allows("stop_unconfirmed", "retry") && !allows(null, "retry"), "only a failed job offers Retry");
 assert.ok(allows("question", "answer") && !allows("question", "approve") && !allows(null, "dismiss"));
 
-assert.deepEqual(approvalBlockers({ checks: "success", mergeable: "mergeable" }), [], "green and clean: nothing blocks");
-assert.deepEqual(approvalBlockers({ checks: "failure", mergeable: "conflicting" }), ["A check failed on the latest commit.", "The pull request conflicts with its base branch."]);
-assert.deepEqual(approvalBlockers({ checks: "pending", mergeable: "unknown" }).length, 2, "running checks and unknown mergeability are facts too");
-assert.deepEqual(approvalBlockers({ checks: "pending", mergeable: "mergeable" }), ["Checks are still running on the latest commit."]);
-const [waitsForCi] = approvalBlockers({ checks: "pending", ciWaitUntil: Date.parse("2026-01-01T10:04:30Z"), mergeable: "mergeable" });
+assert.deepEqual(approvalBlockers({ secrets: NO_SECRETS, checks: "success", mergeable: "mergeable" }), [], "green and clean: nothing blocks");
+assert.deepEqual(approvalBlockers({ secrets: NO_SECRETS, checks: "failure", mergeable: "conflicting" }), ["A check failed on the latest commit.", "The pull request conflicts with its base branch."]);
+assert.deepEqual(approvalBlockers({ secrets: NO_SECRETS, checks: "pending", mergeable: "unknown" }).length, 2, "running checks and unknown mergeability are facts too");
+assert.deepEqual(approvalBlockers({ secrets: NO_SECRETS, checks: "pending", mergeable: "mergeable" }), ["Checks are still running on the latest commit."]);
+const [waitsForCi] = approvalBlockers({ secrets: NO_SECRETS, checks: "pending", ciWaitUntil: Date.parse("2026-01-01T10:04:30Z"), mergeable: "mergeable" });
 assert.match(waitsForCi!, /^No check has reported .* merge again after \d\d:05 \S+\.$/, "a commit without checks yet says when to try again, rounded up to the minute");
-assert.deepEqual(approvalBlockers({ checks: "none", mergeable: "mergeable" }), [], "a repo without CI has no checks to wait for");
+assert.deepEqual(approvalBlockers({ secrets: NO_SECRETS, checks: "none", mergeable: "mergeable" }), [], "a repo without CI has no checks to wait for");
+assert.deepEqual(approvalBlockers({ checks: "success", mergeable: "mergeable", secrets: { found: "A secret.", unread: "A big file." } }), ["A secret."], "a secret stops the owner's merge too; a file nobody could look through is theirs to judge");
 assert.deepEqual(
   reviewSummary({
     headSha: "h1",

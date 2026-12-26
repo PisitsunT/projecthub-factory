@@ -3,7 +3,7 @@
 import { CheckIcon, ShieldCheckIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import type { JobEvidenceRow, JobRow } from "@/db/schema";
-import { CHECK_NAME_LABELS, formatDuration, parseSummary, PRODUCER_LABELS, shortSha, type EvidenceCheck, type EvidenceLine as Line, type EvidenceSummary } from "@/lib/evidence";
+import { checkLabel, formatDuration, parseSummary, PRODUCER_LABELS, shortSha, type EvidenceCheck, type EvidenceLine as Line, type EvidenceSummary } from "@/lib/evidence";
 import { cn } from "@/lib/utils";
 import { jobEvidenceLine, shownDecision } from "./cards";
 import { useFeed, type Feed } from "./sealed";
@@ -34,7 +34,7 @@ function CheckItem({ check }: { check: CheckRow }) {
   const head = (
     <div className="flex min-w-0 items-baseline gap-2">
       {check.passed ? <CheckIcon className="size-3.5 shrink-0 self-center text-success" /> : <XIcon className="size-3.5 shrink-0 self-center text-destructive" />}
-      <span className="font-medium">{CHECK_NAME_LABELS[check.name]}</span>
+      <span className="font-medium">{checkLabel(check)}</span>
       {check.command && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{check.command}</span>}
       <span className="ml-auto shrink-0 text-xs text-faint tabular-nums">{meta}</span>
     </div>

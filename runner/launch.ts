@@ -6,6 +6,7 @@ import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, localHost, type JobHost } from "../lib/host";
 import { terminateSandbox } from "../lib/modal-host";
 import { withPlaybook } from "../lib/playbook";
+import { checkPushes, localScanner } from "../lib/push-check";
 import { builtVersions, imageProblem, REPO_DIR } from "../lib/sandbox";
 import { baseImageBuild } from "./base-image";
 import { modalSecretName, parseDetail, repoImage } from "../lib/onboarding";
@@ -328,6 +329,7 @@ async function launchLocal(
     start: async (entry) => {
       const host = hosts.forJob(entry);
       const checkout = checkouts.get(entry.repo)!;
+      await checkPushes(host, entry.repo, checkout, localScanner(), overrideRuntime.log);
       const message = await withPlaybook(await withLocalImages(entry, entry.message), "local", host, checkout, entry.base);
       return startThread(host, checkout, entry.branch, entry.threadTitle, message, entry.harness, entry.base);
     },

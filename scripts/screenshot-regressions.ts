@@ -23,6 +23,7 @@ const { parseAssessment } = await import("../lib/assessment");
 const { appendEvent, flushOutbox, localFs } = await import("../lib/outbox");
 const { isWindows } = await import("../lib/platform");
 const { decideMerge, DEFAULT_POLICY } = await import("../lib/merge-decision");
+const { NO_SECRETS } = await import("../lib/secret-scan");
 const { MAX_SCREENSHOT_BYTES, screenshotUrl, sniffType, uiFiles } = await import("../lib/screenshots");
 const { readScreenshot, screenshotEvents, unreadable } = await import("../lib/screenshot-files");
 const { GET } = await import("../app/api/jobs/[key]/screenshots/[index]/route");
@@ -157,7 +158,7 @@ try {
     policy: { ...DEFAULT_POLICY, autonomy: "auto" },
     assessment: assessment(),
     labels: [],
-    pr: { headSha: "h1", mergeable: "mergeable", checks: "success", bugbot: { review: { state: "reviewed" }, findings: [] }, files: [{ path: "src/list.tsx", additions: 3, deletions: 1 }] },
+    pr: { headSha: "h1", mergeable: "mergeable", checks: "success", bugbot: { review: { state: "reviewed" }, findings: [] }, files: [{ path: "src/list.tsx", additions: 3, deletions: 1 }], secrets: NO_SECRETS },
     headSeenAt: 0,
     now: 1,
     evidence: { state: "verified", sha: "h1", passed: 1, total: 1, producer: "agent" },

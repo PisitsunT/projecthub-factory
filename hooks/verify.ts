@@ -4,12 +4,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { eventSchema, type FactoryEvent } from "../lib/events";
-import { combined, CHECK_TIMEOUT_MS, formatDuration, OUTPUT_KEEP_CHARS, planChecks, runChecks, SECRET_ENV, shortSha, type CheckRunner, type EvidenceCheck } from "../lib/evidence";
+import { combined, CHECK_TIMEOUT_MS, failedSecretCheck, formatDuration, MAX_EVIDENCE_CHECKS, OUTPUT_KEEP_CHARS, planChecks, runChecks, shortSha, type CheckRunner, type EvidenceCheck } from "../lib/evidence";
 import { parseBranch } from "../lib/factory";
-import { readIngestTarget, reportEvents } from "../lib/outbox";
+import { reportEvents } from "../lib/outbox";
 import { isWindows, scriptShellEnv, shell } from "../lib/platform";
 import { parseRecipe, RECIPE_PATH, UNMERGED_RECIPE_PATH } from "../lib/recipe";
 import { mcpIdentity } from "../lib/report-identity";
+import { BRANCH_COMMITS, knownSecrets, secretsInCommits } from "../lib/secret-commits";
+import { describeFindings, type KnownSecret } from "../lib/secret-scan";
 
 // factory-verify: runs the repo's checks at the current HEAD and reports what ran as evidence for
 // that exact commit, through the outbox, so the merge decision can hold the PR's head to it.
@@ -18,8 +20,8 @@ import { mcpIdentity } from "../lib/report-identity";
 //
 // The checks are the recipe's (.factory/setup.json), else the package.json scripts test, lint,
 // typecheck and build. Uncommitted changes, or a HEAD that moves while the checks run, mark the
-// evidence dirty: it then proves nothing about the commit. Exits 0 only when the tree is clean and
-// every check passed.
+// evidence dirty: it then proves nothing about the commit. A secret in the branch's commits is a
+// failed check of its own. Exits 0 only when the tree is clean and every check passed.
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", ["-C", cwd, ...args], { timeout: 30_000 })).stdout.trim();
@@ -99,6 +101,18 @@ function readRecipe(top: string) {
   return null;
 }
 
+/** The failed check for a secret in the branch's commits, or for a look that failed; null when there is none. */
+async function secretCheck(top: string, known: readonly KnownSecret[]) {
+  const started = Date.now();
+  const failed = (exitCode: number, output: string) => failedSecretCheck(exitCode, output, started, Date.now());
+  try {
+    const found = await secretsInCommits(top, BRANCH_COMMITS, known);
+    return found.length > 0 ? failed(1, `Found ${describeFindings(found, 20)}. Replace it where it was issued, and take it out of the branch.`) : null;
+  } catch (error) {
+    return failed(2, `Couldn't look for secrets: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+  }
+}
+
 function printResults(checks: readonly EvidenceCheck[]) {
   for (const check of checks) say(`${check.passed ? "passed" : "failed"} ${check.name} · ${check.command} · ${formatDuration(check.durationMs)}${check.passed ? "" : ` · exit ${check.exitCode ?? "none"}`}`);
   for (const check of checks.filter((c) => !c.passed)) process.stderr.write(`\n--- ${check.name}: ${check.command}\n${check.outputTail}\n`);
@@ -118,8 +132,10 @@ async function main() {
   if (plan.checks.length === 0) say(`no checks defined: ${RECIPE_PATH} names none and package.json has no test, lint, typecheck or build script`);
   else say(`running ${plan.checks.length} check${plan.checks.length === 1 ? "" : "s"} from the ${plan.source === "recipe" ? "recipe" : "package.json scripts"} at ${shortSha(sha)}`);
 
-  const secrets = [...plan.envNames, ...SECRET_ENV].map((name) => process.env[name] ?? "").concat(readIngestTarget()?.secret ?? "");
-  const checks = await runChecks({ checks: plan.checks, envNames: plan.envNames }, localRunner(top), { secrets, timeoutMs });
+  const known = knownSecrets(plan.envNames);
+  const ran = await runChecks({ checks: plan.checks, envNames: plan.envNames }, localRunner(top), { secrets: known.map((k) => k.value), timeoutMs });
+  const leak = await secretCheck(top, known);
+  const checks = leak ? [...ran.slice(0, MAX_EVIDENCE_CHECKS - 1), leak] : ran;
   const moved = (await git(top, "rev-parse", "HEAD")) !== sha;
   if (moved) say("HEAD moved while the checks ran, so they prove neither commit");
   const clean = !dirty && !moved;

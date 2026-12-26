@@ -73,7 +73,8 @@ export async function revertMerge(prUrl: string, merged: FactoryMerge, failed: r
     }
     const head = await git(["rev-parse", "HEAD"]);
     const token = await revertDeps.token(repo);
-    await git([...CREDENTIALS, "push", "--force", `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], dir, tokenEnv(token));
+    // Past the clone's look for secrets (lib/push-check.ts): what a revert brings back was on the base before.
+    await git([...CREDENTIALS, "push", "--no-verify", "--force", `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], dir, tokenEnv(token));
     const title = `Revert "${merged.title}" (#${number})`;
     url ??= (
       await github.createPull(repo, {

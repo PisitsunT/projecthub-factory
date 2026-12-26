@@ -23,6 +23,7 @@ import {
   PSTACK_PLUGIN,
   pstackVersion,
   SANDBOX_PLAYBOOKS,
+  SECRET_SCANNER,
   type SandboxImage,
 } from "./sandbox";
 import { forbidInTest } from "./test-mode";
@@ -237,8 +238,9 @@ export async function buildSandboxImage({
     if (drift.length > 0) throw new Error(`the build sandbox does not match the pins: ${rebuildText(drift)}`);
     log(`versions: ${Object.entries(built).map(([component, version]) => `${component} ${version}`).join(" | ")}`);
     await sh(sandbox, `cd /tmp && echo '{}' | bun ${FACTORY_ROOT}/hooks/report.ts && echo '{}' | bun ${FACTORY_ROOT}/hooks/budget.ts`);
-    // Outside a git repo factory-verify refuses with exit 2, which shows the bundle loads.
+    // Outside a git repo both refuse with exit 2, which shows the bundles load.
     await sh(sandbox, `cd /tmp && { factory-verify --no-post 2>/dev/null; test $? -eq 2; }`);
+    await sh(sandbox, `cd /tmp && { bun ${SECRET_SCANNER} 2>/dev/null; test $? -eq 2; }`);
     log("hook bundles run");
 
     // A stop from here on ends the sandbox under the snapshot, which then fails; one after it records the image, which passed every check.

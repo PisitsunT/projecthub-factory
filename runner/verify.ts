@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ExecError } from "../lib/exec";
 import { eventSchema, type FactoryEvent } from "../lib/events";
-import { combined, planChecks, runChecks, type CheckRunner } from "../lib/evidence";
+import { combined, failedSecretCheck, MAX_EVIDENCE_CHECKS, planChecks, runChecks, type CheckRunner } from "../lib/evidence";
 import { attemptBranch } from "../lib/factory";
 import { ensureAwake, HostAsleepError, HostGoneError, WakeDeferredError, type HostedJob, type JobHost } from "../lib/host";
 import type { MergeDecision, RepoPolicy, RunnerVerification } from "../lib/merge-decision";
 import { parseRecipe, RECIPE_PATH, type Recipe } from "../lib/recipe";
-import { REPO_DIR } from "../lib/sandbox";
+import { REPO_DIR, SECRET_SCANNER } from "../lib/sandbox";
 
 // The runner's own proof for a Modal job's PR head: in the job's sandbox it checks out exactly
 // that commit in a fresh worktree, runs the recipe's setup and checks, and posts the result as
@@ -20,8 +20,8 @@ export const MAX_RUNNER_VERIFICATIONS = 2;
 /** A run recorded on the decision that this runner doesn't know of (it restarted) is retried after this. */
 export const VERIFY_RETRY_MS = 10 * 60_000;
 
-/** Where the sandbox keeps the repo and the verification worktrees; regressions point them at temp dirs. */
-export const verifyRuntime = { repoDir: REPO_DIR, workDir: "/work/verify" };
+/** Where the sandbox keeps the repo, the verification worktrees and the look for secrets; regressions point them at this checkout and temp dirs. */
+export const verifyRuntime = { repoDir: REPO_DIR, workDir: "/work/verify", scanner: SECRET_SCANNER };
 
 type VerifyJob = HostedJob & { attempt: number; repo: string; execution: string | null };
 type Flight = { sha: string; finished: boolean; failed?: string; done: Promise<void> };
@@ -71,6 +71,20 @@ const hostRunner =
   };
 
 /**
+ * Looks for secrets in the branch's commits inside the sandbox, the one place besides the agent's
+ * session that holds the repo's secret values. Null when there are none, and in a sandbox from an
+ * image built before the scanner existed.
+ */
+async function secretCheck(host: JobHost, dir: string, envNames: readonly string[], now: () => number) {
+  const { scanner } = verifyRuntime;
+  if (!(await host.exists(scanner))) return null;
+  const started = now();
+  // Env var names are words, which parseRecipe holds them to, so they need no quoting.
+  const { exitCode, output } = await hostRunner(host, dir)(`bun "${scanner}"${envNames.length > 0 ? ` --env ${envNames.join(",")}` : ""}`, 180_000);
+  return exitCode === 0 ? null : failedSecretCheck(exitCode, output, started, now());
+}
+
+/**
  * Checks out `sha` from the job's branch in a fresh worktree on the host, runs the setup and the
  * checks there, and returns the evidence event. The recipe the factory recorded wins over the one
  * in the commit; without either, package.json scripts are the checks.
@@ -91,7 +105,9 @@ export async function verifyAtHead(host: JobHost, job: { key: string; attempt: n
     const fileRecipe = recipe ? null : await host.readFile(`${dir}/${RECIPE_PATH}`);
     const parsed = fileRecipe ? parseRecipe(fileRecipe) : null;
     const plan = planChecks({ recipe: recipe ?? (parsed?.ok ? parsed.recipe : null), packageJson: await host.readFile(`${dir}/package.json`), files: await host.list(dir) });
-    const checks = await runChecks(plan, hostRunner(host, dir), { now });
+    const ran = await runChecks(plan, hostRunner(host, dir), { now });
+    const leak = await secretCheck(host, dir, plan.envNames, now);
+    const checks = leak ? [...ran.slice(0, MAX_EVIDENCE_CHECKS - 1), leak] : ran;
     const at = now();
     return eventSchema.parse({
       eventId: createHash("sha256").update(`evidence\nrunner\n${job.key}\n${sha}\n${at}`).digest("hex"),
