@@ -7,10 +7,9 @@ import { Button } from "@/components/ui/button";
 import type { AgentRow, MachineRow, RunRow, TaskRow } from "@/db/schema";
 import { cn } from "@/lib/utils";
 import { t3ThreadLink } from "@/lib/machine";
-import { taskPath } from "@/lib/tasks";
 import { firstGroup, GROUP_META, groupCards, groupOf, GROUPS, movedCards, placeOf, shownCards, type Group } from "./board-columns";
-import { cardHref, HIDDEN_MACHINE, t3EnvironmentId, type BoardCard } from "./cards";
-import { jobsHref } from "./job-view";
+import { cardHref, HIDDEN_MACHINE, isOpenCard, t3EnvironmentId, type BoardCard } from "./cards";
+import { jobsHref, taskHref } from "./job-view";
 import { useRowKeys } from "./row-keys";
 import { StageCard } from "./run-card";
 import { TaskCard } from "./task-card";
@@ -46,8 +45,8 @@ function useMovedCards(cards: readonly BoardCard[]) {
   return { moved: seen.moved, settle };
 }
 
-/** The group picked on a narrow board, and the run that was open then. */
-export type PickedGroup = { group: Group; run: string | undefined };
+/** The group picked on a narrow board, and what was open beside it then. */
+export type PickedGroup = { group: Group; opened: string | undefined };
 
 /**
  * One column per group, side by side; where they don't fit, one at a time behind buttons with their counts.
@@ -71,6 +70,7 @@ export function Board({
   /** The short name of each task's repo, by task id, while more than one repo has jobs. */
   taskLabels: ReadonlyMap<string, string>;
   agentsBySession: Map<string, AgentRow[]>;
+  /** What is open beside the board: a run's session id, a task's key, or neither's for the New job form. */
   selected: string | undefined;
   machines: ReadonlyMap<string, MachineRow>;
   /** Each repo's short name, while more than one repo has jobs; undefined shows no repo. */
@@ -101,11 +101,13 @@ export function Board({
   const { moved, settle } = useMovedCards(cards);
   const layoutDependency = cards.map((c) => `${c.id}:${placeOf(c)}`).join();
   const boardRef = useRef<HTMLDivElement>(null);
-  const isOpen = (card: BoardCard) => card.runs.some((r) => r.session_id === selected);
-  const openCard = cards.find(isOpen);
-  // A run opened from another column brings its column along.
-  const current = (picked?.run === selected ? picked?.group : undefined) ?? (openCard && groupOf(openCard)) ?? picked?.group ?? firstGroup(counts);
-  const [cursor, setCursor] = useState<string | null>(() => openCard?.id ?? null);
+  const openTask = tasks.find((t) => t.key === selected);
+  // A task back in the backlog has the key of its failed job, whose card stays.
+  const openCard = openTask ? undefined : cards.find((c) => isOpenCard(c, selected));
+  const openGroup = openCard ? groupOf(openCard) : openTask && (openTask.status === "backlog" ? "backlog" : "working");
+  // A job opened from another column brings its column along.
+  const current = (picked?.opened === selected ? picked?.group : undefined) ?? openGroup ?? picked?.group ?? firstGroup(counts);
+  const [cursor, setCursor] = useState<string | null>(() => openCard?.id ?? openTask?.id ?? null);
   useRowKeys(boardRef, {
     cursor,
     setCursor,
@@ -114,7 +116,7 @@ export function Board({
       const card = cards.find((c) => c.id === id);
       if (card) return cardHref(card, "board");
       const task = tasks.find((t) => t.id === id);
-      return task ? taskPath(task.key) : null;
+      return task ? taskHref("board", task.key) : null;
     },
     closeHref: selected ? jobsHref("board") : null,
   });
@@ -159,7 +161,7 @@ export function Board({
                     card={card}
                     machineName={card.machineId && (machines.get(card.machineId)?.name ?? HIDDEN_MACHINE)}
                     agents={agentsOf(card.runs)}
-                    selected={isOpen(card)}
+                    selected={card === openCard}
                     cursor={cursor === card.id}
                     onFocus={() => setCursor(card.id)}
                     layoutDependency={layoutDependency}
@@ -170,7 +172,15 @@ export function Board({
                   />
                 ))}
                 {tasksIn[group].map((task) => (
-                  <TaskCard key={task.id} task={task} machines={machines} repoLabel={taskLabels.get(task.id)} cursor={cursor === task.id} onFocus={() => setCursor(task.id)} />
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    machines={machines}
+                    repoLabel={taskLabels.get(task.id)}
+                    selected={task === openTask}
+                    cursor={cursor === task.id}
+                    onFocus={() => setCursor(task.id)}
+                  />
                 ))}
                 {group === "done" && done.hidden > 0 && (
                   <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onAllDone}>

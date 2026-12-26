@@ -16,18 +16,11 @@ import { cardHref, HIDDEN_MACHINE, whereLine, type BoardCard } from "./cards";
 import { formatUsd, runCost, runTitle, shortId } from "./format";
 import { ModelChip } from "./model-chip";
 import { MAIN_PATH, STAGE_META } from "./stages";
-import { Assignee } from "./task-card";
+import { Assignee, cardClass } from "./task-card";
 import { Age } from "./time";
 
 /** The stages a job works through before it is merged. */
 const STEPS = MAIN_PATH.filter((stage) => stage !== "merged");
-
-const cardClass = (selected: boolean, cursor = false) =>
-  cn(
-    "relative flex flex-col gap-1 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input",
-    cursor && "border-input bg-accent/60",
-    selected && "border-primary ring-1 ring-primary",
-  );
 
 const spring = { type: "spring", stiffness: 500, damping: 40 } as const;
 
@@ -226,6 +219,7 @@ export function StageCard({
           href={href}
           scroll={false}
           aria-label={`Open ${card.jobKey ?? card.title}`}
+          aria-current={selected ? "true" : undefined}
           title={[card.runsOn && whereLine(card.runsOn, machineName), card.harness?.name, card.model].filter(Boolean).join(" · ") || undefined}
           data-row={card.id}
           onFocus={onFocus}

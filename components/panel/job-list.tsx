@@ -16,16 +16,15 @@ import { isFinished } from "@/lib/archive";
 import { allowsIn } from "@/lib/auth/roles";
 import { stopLine } from "@/lib/stop";
 import { KIND_LABELS } from "@/lib/task-kinds";
-import { taskPath } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { useAccess } from "./access";
 import { Count } from "./board";
 import { GROUP_META, groupCards, groupOf, GROUPS, type Group } from "./board-columns";
 import { cardStatus, outcomeStatus, type CardStatus } from "./card-status";
-import { cardHref, harnessLine, HIDDEN_MACHINE, showsDecision, whereLine, type BoardCard } from "./cards";
+import { cardHref, harnessLine, HIDDEN_MACHINE, isOpenCard, showsDecision, whereLine, type BoardCard } from "./cards";
 import { EvidenceLine } from "./evidence";
 import { formatUsd, spendOf } from "./format";
-import { jobsHref } from "./job-view";
+import { jobsHref, taskHref } from "./job-view";
 import { decisionLine } from "./merge-decision";
 import { useRowKeys } from "./row-keys";
 import { STAGE_META } from "./stages";
@@ -143,7 +142,7 @@ function Line({ cursor, open, children }: { cursor: boolean; open: boolean | "pi
 }
 
 /**
- * Every job as one dense row, in the board's groups. J and K walk the rows, Enter opens one, Esc closes the run.
+ * Every job as one dense row, in the board's groups. J and K walk the rows, Enter opens one, Esc closes it.
  * Finished jobs have a checkbox, and the picked ones are archived together; the archive lists them the same way to restore.
  */
 export function JobList({
@@ -162,6 +161,7 @@ export function JobList({
   /** The short name of each task's repo, by task id, while more than one repo has jobs. */
   taskLabels?: ReadonlyMap<string, string>;
   agentsBySession: Map<string, AgentRow[]>;
+  /** What is open beside the list: a run's session id, a task's key, or neither's for the New job form. */
   selected: string | undefined;
   machines: ReadonlyMap<string, MachineRow>;
   /** Each repo's short name, while more than one repo has jobs; undefined shows no repo. */
@@ -173,8 +173,10 @@ export function JobList({
   const [closed, setClosed] = useState<readonly Group[]>([]);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [pending, startTransition] = useTransition();
-  const isOpen = (card: BoardCard) => card.runs.some((r) => r.session_id === selected);
-  const [cursor, setCursor] = useState<string | null>(() => cards.find(isOpen)?.id ?? null);
+  const openTask = tasks.find((t) => t.key === selected);
+  // A task back in the backlog has the key of its failed job, whose row stays.
+  const isOpen = (card: BoardCard) => !openTask && isOpenCard(card, selected);
+  const [cursor, setCursor] = useState<string | null>(() => cards.find(isOpen)?.id ?? openTask?.id ?? null);
   useRowKeys(listRef, {
     cursor,
     setCursor,
@@ -182,7 +184,7 @@ export function JobList({
       const card = cards.find((c) => c.id === id);
       if (card) return cardHref(card, "list", archived);
       const task = tasks.find((t) => t.id === id);
-      return task ? taskPath(task.key) : null;
+      return task ? taskHref("list", task.key) : null;
     },
     closeHref: selected ? jobsHref("list", undefined, archived) : null,
   });
@@ -309,9 +311,17 @@ export function JobList({
                         );
                       })}
                       {waiting.map((task) => (
-                        <Line key={task.id} cursor={cursor === task.id} open={false}>
+                        <Line key={task.id} cursor={cursor === task.id} open={task === openTask}>
                           <PickCell />
-                          <Link href={taskPath(task.key)} aria-label={`Open ${task.key}`} data-row={task.id} onFocus={() => setCursor(task.id)} className={cn(ROW, "pe-3 @3xl:pe-3")}>
+                          <Link
+                            href={taskHref("list", task.key)}
+                            scroll={false}
+                            aria-label={`Open ${task.key}`}
+                            aria-current={task === openTask ? "true" : undefined}
+                            data-row={task.id}
+                            onFocus={() => setCursor(task.id)}
+                            className={cn(ROW, "pe-3 @3xl:pe-3")}
+                          >
                             <TaskCells task={task} machine={pinnedTo(task, machines)} repo={taskLabels?.get(task.id)} />
                           </Link>
                           {/* As wide as the spend and the time of a job's row. */}

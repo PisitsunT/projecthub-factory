@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { PageSkeleton, RowsSkeleton } from "@/components/panel/skeletons";
-import { TaskDetail } from "@/components/panel/task-detail";
+import { TaskPage } from "@/components/panel/task-detail";
 import { db } from "@/db/client";
 import { jobsQuery, load, machinesQuery, taskCommentsQuery, taskIdForKey, taskQuery } from "@/lib/live-queries";
 import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
@@ -23,7 +23,7 @@ async function Task({ params }: { params: Promise<{ key: string }> }) {
     peopleFor(db, user),
   ]);
   return (
-    <TaskDetail
+    <TaskPage
       key={id}
       id={id}
       task={task}
@@ -36,7 +36,7 @@ async function Task({ params }: { params: Promise<{ key: string }> }) {
   );
 }
 
-export default function TaskPage(props: PageProps<"/tasks/[key]">) {
+export default function Page(props: PageProps<"/tasks/[key]">) {
   return (
     <Suspense fallback={<PageSkeleton title="Task"><RowsSkeleton /></PageSkeleton>}>
       <Task params={props.params} />

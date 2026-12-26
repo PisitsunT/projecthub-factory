@@ -1,9 +1,10 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CheckIcon, ExternalLinkIcon, InboxIcon, PencilIcon, UndoIcon, XIcon } from "lucide-react";
+import { CheckIcon, EllipsisIcon, ExternalLinkIcon, InboxIcon, PencilIcon, PlusIcon, UndoIcon, XIcon } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { use, useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { backlogTask, cancelTask, editTask, finishTask } from "@/app/actions/tasks";
 import {
@@ -14,28 +15,32 @@ import {
   AlertDialogHeader,
   AlertDialogPopup,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
+import type { Harness } from "@/lib/harness";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import type { Person } from "@/lib/people";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
 import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskRepo } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
+import { cn } from "@/lib/utils";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
-import { jobsHref } from "./job-view";
+import { FullViewToggle, leaveOnEscape, type FullView } from "./full-view";
+import { jobsHref, type JobView } from "./job-view";
+import { PANE_BODY } from "./list-page";
 import type { PanelRepo } from "./live-panel";
+import { FormBar, NewJobLink } from "./new-job";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { useFeed, type Feed } from "./sealed";
 import { STAGE_META } from "./stages";
-import { StartButton, useTaskAction } from "./task-card";
+import { StartButton, useTaskAction, waitingFor } from "./task-card";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
 import { ShortTime } from "./time";
 
@@ -46,7 +51,7 @@ function TaskText({ text }: { text: string }) {
   return (
     <div className="flex flex-col gap-3 text-sm">
       {parts.map((part, i) => {
-        if (i % 4 === 0) return part.trim() ? <p key={i} className="whitespace-pre-wrap break-words">{part.trim()}</p> : null;
+        if (i % 4 === 0) return part.trim() ? <p key={i} className="whitespace-pre-wrap wrap-anywhere">{part.trim()}</p> : null;
         if (i % 4 !== 2) return null;
         return (
           <a key={i} href={part} target="_blank" rel="noreferrer" className="w-fit">
@@ -60,13 +65,14 @@ function TaskText({ text }: { text: string }) {
   );
 }
 
-function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) {
-  const [open, setOpen] = useState(false);
+/** The task's own form, filled in with what it says as it opens. */
+function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choices: TaskChoices; controls: ReactNode; onDone: () => void }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const current = (): NewJob => {
-    const { provider, execution } = ticketOverrides(task.overrides, choices.harnesses);
-    return {
+  const { provider, execution } = ticketOverrides(task.overrides, choices.harnesses);
+  const form = useForm<NewJob>({
+    resolver: zodResolver(newJobSchema),
+    defaultValues: {
       requestId: task.id,
       title: task.title,
       description: task.description,
@@ -77,74 +83,55 @@ function EditButton({ task, choices }: { task: TaskRow; choices: TaskChoices }) 
       execution,
       assignee: task.assignee ?? undefined,
       machineId: task.machine_id ?? undefined,
-    };
-  };
-  const form = useForm<NewJob>({ resolver: zodResolver(newJobSchema), defaultValues: current() });
+    },
+  });
   const images = useTaskImages(form);
   const busy = pending || images.uploading;
   const submit = form.handleSubmit((values) => {
     setFailure(null);
     startTransition(async () => {
-      const outcome = await editTask(task.id, values);
+      const outcome = await editTask(task.id, values).catch((e: unknown) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
       if (!outcome.ok) return setFailure(outcome.message);
       toastManager.add({ type: "success", title: outcome.message });
-      setOpen(false);
+      onDone();
     });
   });
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (pending) return;
-        setOpen(next);
-        if (!next) return;
-        form.reset(current());
-        images.clear();
-        setFailure(null);
-      }}
+    <form
+      aria-label={`Edit ${task.key}`}
+      onSubmit={submit}
+      onKeyDown={leaveOnEscape(() => {
+        if (!pending) onDone();
+      })}
+      className="flex min-h-0 flex-1 flex-col"
     >
-      <DialogTrigger render={<Button size="sm" variant="outline" />}>
-        <PencilIcon data-icon="inline-start" />
-        Edit
-      </DialogTrigger>
-      <DialogPopup className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Edit {task.key}</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="contents">
-          <DialogPanel className="flex flex-col gap-5">
-            <TaskFields form={form} images={images} choices={choices} unassigned="nobody" />
-            {failure && (
-              <p role="alert" className="text-sm text-destructive">
-                {failure}
-              </p>
-            )}
-          </DialogPanel>
-          <DialogFooter>
-            <DialogClose disabled={pending} render={<Button variant="outline" />}>
-              Cancel
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              {busy && <Spinner data-icon="inline-start" />}
-              {images.uploading ? "Uploading images" : "Save"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogPopup>
-    </Dialog>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className={cn(PANE_BODY, "mx-auto w-full max-w-3xl gap-5")}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="min-w-0 text-base font-semibold">Edit {task.key}</h2>
+            {controls}
+          </div>
+          <TaskFields form={form} images={images} choices={choices} unassigned="nobody" />
+        </div>
+      </div>
+      <FormBar failure={failure}>
+        <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={busy}>
+          {busy && <Spinner data-icon="inline-start" />}
+          {images.uploading ? "Uploading images" : "Save"}
+        </Button>
+      </FormBar>
+    </form>
   );
 }
 
-function CancelButton({ task, running }: { task: TaskRow; running: boolean }) {
-  const [open, setOpen] = useState(false);
-  const { pending, run } = useTaskAction();
+/** Takes the task off the Board once confirmed, and stops its job when one is going. */
+function CancelDialog({ task, running, open, onOpenChange, onCancel }: { task: TaskRow; running: boolean; open: boolean; onOpenChange: (open: boolean) => void; onCancel: () => void }) {
   const { key } = task;
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
-      <AlertDialogTrigger render={<Button size="sm" variant="destructive-outline" loading={pending} />}>
-        <XIcon data-icon="inline-start" />
-        {running ? "Stop" : "Cancel task"}
-      </AlertDialogTrigger>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>{running ? `Stop ${key}?` : `Cancel ${key}?`}</AlertDialogTitle>
@@ -159,8 +146,8 @@ function CancelButton({ task, running }: { task: TaskRow; running: boolean }) {
           <Button
             variant="destructive"
             onClick={() => {
-              setOpen(false);
-              run(() => cancelTask(task.id));
+              onOpenChange(false);
+              onCancel();
             }}
           >
             {running ? "Stop the job" : "Cancel the task"}
@@ -171,163 +158,328 @@ function CancelButton({ task, running }: { task: TaskRow; running: boolean }) {
   );
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+/** What can be done with the task now; nothing for a viewer. */
+function TaskActions({ task, job, startable, machines, onEdit }: { task: TaskRow; job: JobRow | undefined; startable: boolean; machines: readonly MachineRow[]; onEdit: () => void }) {
+  const { pending, run } = useTaskAction();
+  const [canceling, setCanceling] = useState(false);
+  const work = useCanIn("work", task.project);
+  if (!work) return null;
+  const { key, status } = task;
+  const running = isRunning(job);
+  const reopenable = status === "ready" || status === "failed" || status === "canceled" || (status === "done" && job?.stage !== "merged");
+  const finishable = !running && FINISHABLE.includes(status);
+  const cancelable = status !== "done" && status !== "canceled";
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="truncate text-sm">{children}</dd>
+    <div className="ms-auto flex flex-wrap items-center gap-1.5">
+      {startable && <StartButton task={task} machines={machines} size="sm" />}
+      {job && (job.stage === "waiting" || job.stage === "failed") && !job.dismissed_at && (
+        <Button size="sm" render={<Link href={`/inbox?job=${key}`} />}>
+          <InboxIcon data-icon="inline-start" />
+          {job.stage === "waiting" ? "Answer in the inbox" : "Retry in the inbox"}
+        </Button>
+      )}
+      {!running && reopenable && (
+        <Button size="sm" variant="outline" loading={pending} onClick={() => run(() => backlogTask(task.id))}>
+          <UndoIcon data-icon="inline-start" />
+          Move to backlog
+        </Button>
+      )}
+      {!running && EDITABLE.includes(status) && (
+        <Button size="sm" variant="outline" onClick={onEdit}>
+          <PencilIcon data-icon="inline-start" />
+          Edit
+        </Button>
+      )}
+      {running && cancelable && (
+        <Button size="sm" variant="destructive-outline" loading={pending} onClick={() => setCanceling(true)}>
+          <XIcon data-icon="inline-start" />
+          Stop
+        </Button>
+      )}
+      {!running && (finishable || cancelable) && (
+        <Menu>
+          <MenuTrigger render={<Button variant="outline" size="icon-sm" disabled={pending} aria-label="More actions" />}>
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            {finishable && (
+              <MenuItem onClick={() => run(() => finishTask(task.id))}>
+                <CheckIcon />
+                Mark as done
+              </MenuItem>
+            )}
+            {cancelable && (
+              <MenuItem variant="destructive" onClick={() => setCanceling(true)}>
+                <XIcon />
+                Cancel task
+              </MenuItem>
+            )}
+          </MenuPopup>
+        </Menu>
+      )}
+      {/* Outside the menu, which unmounts what is in it as it closes. */}
+      <CancelDialog task={task} running={running} open={canceling} onOpenChange={setCanceling} onCancel={() => run(() => cancelTask(task.id))} />
     </div>
   );
 }
 
+const isRunning = (job: JobRow | undefined) => job !== undefined && job.stage !== "failed" && job.stage !== "merged";
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="text-sm wrap-anywhere">{children}</dd>
+    </div>
+  );
+}
+
+/** What a task is shown against, whichever page it is on. */
+type TaskContext = {
+  jobRows: readonly JobRow[];
+  machineRows: readonly MachineRow[];
+  /** The enabled ones the machines report. */
+  harnesses: readonly Harness[];
+  registry: readonly PanelRepo[];
+  people: readonly Person[];
+};
+
+type TaskViewProps = TaskContext & {
+  task: TaskRow | undefined;
+  /** Newest first. */
+  comments: readonly TaskCommentRow[];
+  editing: boolean;
+  onEditing: (editing: boolean) => void;
+  /** The jobs page's layout, which the task's run opens in. */
+  jobView: JobView;
+  /** Full view and close, in the side panel. */
+  controls?: ReactNode;
+  /** Said above the task's actions. */
+  notice?: ReactNode;
+};
+
 /** One Board task: what it asks for, who has it, what was said on it, and what can be done with it now. */
-export function TaskDetail({
+function TaskView({ task, comments, editing, onEditing, jobView, controls, notice, jobRows, machineRows, harnesses, registry, people }: TaskViewProps) {
+  const manage = useCanIn("manage", task?.project);
+  const me = useMe();
+  if (!task) {
+    return (
+      <div className={cn(PANE_BODY, "flex-1")}>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">This task is no longer on the Board.</p>
+          {controls}
+        </div>
+      </div>
+    );
+  }
+  if (editing) {
+    const choices: TaskChoices = { harnesses, repos: registry, machines: machineRows, people: manage || ownsTask(me, task.created_by) ? people : null };
+    return <TaskEditor task={task} choices={choices} controls={controls} onDone={() => onEditing(false)} />;
+  }
+  const job = jobRows.find((j) => j.key === task.key);
+  const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? HIDDEN_MACHINE);
+  const asked = [...task.overrides.harness, ...task.overrides.runsOn].join(" · ");
+  const wrongRepo = repoProblem(task, registry);
+  const repo = wrongRepo ? task.overrides.repository.join(", ") : taskRepo(task, registry);
+  const problems = task.status === "backlog" ? [...missingToStart(task), ...(wrongRepo ? [wrongRepo] : [])] : [];
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={cn(PANE_BODY, "mx-auto w-full max-w-3xl gap-5")}>
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 font-mono text-xs text-faint">
+            <span className="min-w-0 truncate">{[task.key, repo].filter(Boolean).join(" · ")}</span>
+            {controls}
+          </div>
+          <h2 className="text-base font-semibold text-pretty wrap-anywhere">{task.title}</h2>
+          {notice}
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="rounded-md font-normal">
+              {task.status === "ready" ? waitingFor(machine) : TASK_LABELS[task.status]}
+            </Badge>
+            {job && (
+              <Badge variant="outline" className="gap-1.5 rounded-md font-normal">
+                <span className={`size-1.5 rounded-full ${STAGE_META[job.stage].dot}`} />
+                {STAGE_META[job.stage].label}
+                {job.attempt > 1 && ` · attempt ${job.attempt}`}
+              </Badge>
+            )}
+            {task.issue_url && (
+              <Button size="sm" variant="ghost" render={<a href={task.issue_url} target="_blank" rel="noreferrer" />}>
+                {issueRef(task.issue_url)?.text ?? "GitHub issue"}
+                <ExternalLinkIcon data-icon="inline-end" />
+              </Button>
+            )}
+            {job?.session_id && (
+              <Button size="sm" variant="ghost" render={<Link href={jobsHref(jobView, job.session_id)} />}>
+                Open run
+              </Button>
+            )}
+            {job?.pr_url && (
+              <Button size="sm" variant="ghost" render={<a href={job.pr_url} target="_blank" rel="noreferrer" />}>
+                Pull request
+                <ExternalLinkIcon data-icon="inline-end" />
+              </Button>
+            )}
+            <TaskActions task={task} job={job} startable={task.status === "backlog" && problems.length === 0} machines={machineRows} onEdit={() => onEditing(true)} />
+          </div>
+          {problems.length > 0 && (
+            <div className="text-sm text-warning">
+              <p>Before it can start:</p>
+              <ul className="list-disc ps-5">
+                {problems.map((problem) => (
+                  <li key={problem}>{problem}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-y py-4">
+          <Fact label="Kind of work">{task.kind ? KIND_LABELS[task.kind] : "Not said"}</Fact>
+          <Fact label="Assignee">{task.assignee ?? "Nobody"}</Fact>
+          <Fact label="Machine">{machine ?? "Any"}</Fact>
+          <Fact label="Harness and place">{asked || "Settings default"}</Fact>
+        </dl>
+        <section aria-label="Description" className="flex flex-col gap-2">
+          <h3 className="text-sm font-semibold">Description</h3>
+          {task.description.trim() ? <TaskText text={task.description} /> : <p className="text-sm text-muted-foreground">No description.</p>}
+        </section>
+        {task.done_when && (
+          <section aria-label="Done when" className="flex flex-col gap-2">
+            <h3 className="text-sm font-semibold">Done when</h3>
+            <TaskText text={task.done_when} />
+          </section>
+        )}
+        <section aria-label="Activity" className="flex flex-col gap-2">
+          <h3 className="text-sm font-semibold">Activity</h3>
+          <p className="text-xs text-muted-foreground">
+            Added by {task.created_by} · <ShortTime date={task.created_at} />
+          </p>
+          {/* The query reads the newest; they are shown oldest first. */}
+          {[...comments].reverse().map((comment) => (
+            <article key={comment.id} className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
+              <p className="text-xs text-muted-foreground">
+                {comment.author} · <ShortTime date={comment.created_at} />
+              </p>
+              <TaskText text={comment.body} />
+            </article>
+          ))}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** A task's own feeds; the rest of what it shows comes from the page it is on. */
+export type TaskFeeds = { task: Feed<TaskRow>; comments: Feed<TaskCommentRow> };
+
+function useTask(id: string, feeds: TaskFeeds) {
+  const { rows, status } = useFeed(feeds.task, `/api/live/tasks/${id}`);
+  const { rows: comments } = useFeed(feeds.comments, `/api/live/tasks/${id}/comments`);
+  return { task: rows[0], comments, status };
+}
+
+/** The task on a page of its own, which its links outside the panel open. */
+export function TaskPage({
   id,
-  task: taskFeed,
-  comments: commentFeed,
   jobs,
   machines,
   registry,
   people,
-}: {
+  ...feeds
+}: TaskFeeds & {
   id: string;
-  task: Feed<TaskRow>;
-  comments: Feed<TaskCommentRow>;
   jobs: Feed<JobRow>;
   machines: Feed<MachineRow>;
   registry: readonly PanelRepo[];
   people: readonly Person[];
 }) {
-  const { rows: taskRows, status } = useFeed(taskFeed, `/api/live/tasks/${id}`);
-  const { rows: comments } = useFeed(commentFeed, `/api/live/tasks/${id}/comments`);
+  const { task, comments, status } = useTask(id, feeds);
   const { rows: jobRows } = useFeed(jobs, "/api/live/jobs");
   const { rows: machineRows } = useFeed(machines, "/api/live/machines");
   const harnesses = useMemo(() => (reportedHarnesses(machineRows, 0) ?? []).filter((h) => h.enabled), [machineRows]);
-  const { pending, run } = useTaskAction();
-  const task = taskRows[0];
-  const work = useCanIn("work", task?.project);
-  const manage = useCanIn("manage", task?.project);
-  const me = useMe();
-  if (!task) {
-    return (
-      <>
-        <PanelHeader title="Task" />
-        <p className="flex-1 p-5 text-sm text-muted-foreground">This task is no longer on the Board.</p>
-        <PanelFooter status={status} />
-      </>
-    );
-  }
-  const { key } = task;
-  const job = jobRows.find((j) => j.key === key);
-  const running = job !== undefined && job.stage !== "failed" && job.stage !== "merged";
-  const machine = task.machine_id && (machineRows.find((m) => m.id === task.machine_id)?.name ?? HIDDEN_MACHINE);
-  const choices: TaskChoices = { harnesses, repos: registry, machines: machineRows, people };
-  const asked = [...task.overrides.harness, ...task.overrides.runsOn].join(" · ");
-  const wrongRepo = repoProblem(task, registry);
-  const problems = task.status === "backlog" ? [...missingToStart(task), ...(wrongRepo ? [wrongRepo] : [])] : [];
-
+  const [editing, setEditing] = useState(false);
   return (
     <>
-      <PanelHeader title={key} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 md:p-6">
-          <div className="flex flex-col gap-3">
-            <h2 className="text-lg font-semibold text-pretty">{task.title}</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="rounded-md font-normal">
-                {TASK_LABELS[task.status]}
-              </Badge>
-              {job && (
-                <Badge variant="outline" className="gap-1.5 rounded-md font-normal">
-                  <span className={`size-1.5 rounded-full ${STAGE_META[job.stage].dot}`} />
-                  {STAGE_META[job.stage].label}
-                  {job.attempt > 1 && ` · attempt ${job.attempt}`}
-                </Badge>
-              )}
-              {task.issue_url && (
-                <Button size="sm" variant="ghost" render={<a href={task.issue_url} target="_blank" rel="noreferrer" />}>
-                  {issueRef(task.issue_url)?.text ?? "GitHub issue"}
-                  <ExternalLinkIcon data-icon="inline-end" />
-                </Button>
-              )}
-              {job?.session_id && (
-                <Button size="sm" variant="ghost" render={<Link href={jobsHref("board", job.session_id)} />}>
-                  Open run
-                </Button>
-              )}
-              {job?.pr_url && (
-                <Button size="sm" variant="ghost" render={<a href={job.pr_url} target="_blank" rel="noreferrer" />}>
-                  Pull request
-                  <ExternalLinkIcon data-icon="inline-end" />
-                </Button>
-              )}
-            </div>
-            {work && <div className="flex flex-wrap items-center gap-2">
-              {task.status === "backlog" && problems.length === 0 && <StartButton task={task} machines={machineRows} size="sm" />}
-              {job && (job.stage === "waiting" || job.stage === "failed") && !job.dismissed_at && (
-                <Button size="sm" render={<Link href={`/inbox?job=${key}`} />}>
-                  <InboxIcon data-icon="inline-start" />
-                  {job.stage === "waiting" ? "Answer in the inbox" : "Retry in the inbox"}
-                </Button>
-              )}
-              {!running && (task.status === "ready" || task.status === "failed" || task.status === "canceled" || (task.status === "done" && job?.stage !== "merged")) && (
-                <Button size="sm" variant="outline" loading={pending} onClick={() => run(() => backlogTask(task.id))}>
-                  <UndoIcon data-icon="inline-start" />
-                  Move to backlog
-                </Button>
-              )}
-              {!running && EDITABLE.includes(task.status) && <EditButton task={task} choices={{ ...choices, people: manage || ownsTask(me, task.created_by) ? people : null }} />}
-              {!running && FINISHABLE.includes(task.status) && (
-                <Button size="sm" variant="outline" loading={pending} onClick={() => run(() => finishTask(task.id))}>
-                  <CheckIcon data-icon="inline-start" />
-                  Mark as done
-                </Button>
-              )}
-              {task.status !== "done" && task.status !== "canceled" && <CancelButton task={task} running={running} />}
-            </div>}
-            {problems.length > 0 && (
-              <div className="text-sm text-warning">
-                <p>Before it can start:</p>
-                <ul className="list-disc ps-5">
-                  {problems.map((problem) => (
-                    <li key={problem}>{problem}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-          <dl className="grid grid-cols-2 gap-4 border-y py-4 sm:grid-cols-5">
-            <Fact label="Kind of work">{task.kind ? KIND_LABELS[task.kind] : "Not said"}</Fact>
-            <Fact label="Assignee">{task.assignee ?? "Nobody"}</Fact>
-            <Fact label="Machine">{machine ?? "Any"}</Fact>
-            <Fact label="Repository">{task.overrides.repository.join(", ") || "Default"}</Fact>
-            <Fact label="Harness and place">{asked || "Settings default"}</Fact>
-          </dl>
-          <section aria-label="Description">{task.description.trim() ? <TaskText text={task.description} /> : <p className="text-sm text-muted-foreground">No description.</p>}</section>
-          {task.done_when && (
-            <section aria-label="Done when" className="flex flex-col gap-3">
-              <h3 className="font-medium">Done when</h3>
-              <TaskText text={task.done_when} />
-            </section>
-          )}
-          <section aria-label="Activity" className="flex flex-col gap-3">
-            <h3 className="font-medium">Activity</h3>
-            <p className="text-xs text-muted-foreground">
-              Added by {task.created_by} · <ShortTime date={task.created_at} />
-            </p>
-            {/* The query reads the newest; they are shown oldest first. */}
-            {[...comments].reverse().map((comment) => (
-              <article key={comment.id} className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
-                <p className="text-xs text-muted-foreground">
-                  {comment.author} · <ShortTime date={comment.created_at} />
-                </p>
-                <TaskText text={comment.body} />
-              </article>
-            ))}
-          </section>
-        </div>
-      </div>
+      <PanelHeader title={task?.key ?? "Task"} />
+      <TaskView task={task} comments={comments} editing={editing} onEditing={setEditing} jobView="board" jobRows={jobRows} machineRows={machineRows} harnesses={harnesses} registry={registry} people={people} />
       <PanelFooter status={status} />
     </>
+  );
+}
+
+/** Where a task just filed went, and the way to file the next one. */
+function Added({ status, jobView }: { status: TaskRow["status"]; jobView: JobView }) {
+  const text =
+    status === "backlog"
+      ? "Added to the backlog. No runner touches it until someone presses Start."
+      : status === "ready"
+        ? "Waiting for a runner. Its run opens here once one picks it up."
+        : null;
+  if (!text) return null;
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2.5 text-sm">
+      <p className="min-w-40 flex-1">{text}</p>
+      <NewJobLink view={jobView} variant="outline">
+        <PlusIcon data-icon="inline-start" />
+        Add another
+      </NewJobLink>
+    </div>
+  );
+}
+
+/** The task beside the jobs. Suspends until its feeds arrive, and gives way to its run once there is one. */
+export function TaskPane({
+  id,
+  data,
+  runHref,
+  added,
+  jobView,
+  fullView,
+  controls,
+  ...context
+}: TaskContext & {
+  id: string;
+  data: Promise<TaskFeeds>;
+  /** The run now working on the task; null while there is none. */
+  runHref: string | null;
+  /** It was just filed with New job. */
+  added: boolean;
+  jobView: JobView;
+  fullView: FullView;
+  controls: ReactNode;
+}) {
+  const { task, comments } = useTask(id, use(data));
+  const [editing, setEditing] = useState(false);
+  const router = useRouter();
+  useEffect(() => {
+    // Not over a form being filled in; it goes on once that closes.
+    if (runHref && !editing) router.replace(runHref, { scroll: false });
+  }, [router, runHref, editing]);
+  return (
+    <aside aria-label="Task details" className={cn("flex min-h-0 min-w-0 flex-col bg-card", !fullView.full && "lg:border-l")}>
+      <TaskView
+        task={task}
+        comments={comments}
+        editing={editing}
+        onEditing={setEditing}
+        jobView={jobView}
+        controls={controls}
+        notice={added && task && <Added status={task.status} jobView={jobView} />}
+        {...context}
+      />
+    </aside>
+  );
+}
+
+/** Full view and close, for a detail open in the side panel. */
+export function PaneControls({ closeLabel, closeHref, fullView }: { closeLabel: string; closeHref: string; fullView: FullView }) {
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      <FullViewToggle {...fullView} />
+      <Button render={<Link href={closeHref} scroll={false} />} variant="ghost" size="icon-sm" aria-label={closeLabel}>
+        <XIcon />
+      </Button>
+    </span>
   );
 }

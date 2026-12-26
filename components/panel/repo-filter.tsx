@@ -23,7 +23,8 @@ export function repoOptions(
   return [...registered, ...others].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const remember = (repo: string | null) => {
+/** Keeps the pick for the next page load; the page showing now doesn't change. */
+export const rememberRepoFilter = (repo: string | null) => {
   document.cookie = `${REPO_FILTER_COOKIE}=${repo ?? ALL_REPOS}; path=/; max-age=${60 * 60 * 24 * 365}`;
 };
 
@@ -37,9 +38,9 @@ export function useRepoFilter(current: string | null) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [repo, setOptimistic] = useOptimistic(current);
-  useEffect(() => remember(current), [current]);
+  useEffect(() => rememberRepoFilter(current), [current]);
   const pick = (next: string | null) => {
-    remember(next);
+    rememberRepoFilter(next);
     const params = new URLSearchParams(searchParams);
     if (next) params.set("repo", next);
     else params.delete("repo");

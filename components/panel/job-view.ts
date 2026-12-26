@@ -23,3 +23,10 @@ export const matches = (search: string, of: { title: string; key: string | null;
  */
 export const jobsHref = (view: JobView, run?: string, archived = false) =>
   `/?${new URLSearchParams({ ...(!archived && { view }), ...(run && { run }), ...(archived && { archived: "1" }) })}`;
+
+/** The jobs page with a Board task open on the right. `added` says it was just filed there. */
+export const taskHref = (view: JobView, key: string, { archived = false, added = false } = {}) =>
+  `/?${new URLSearchParams({ ...(!archived && { view }), task: key, ...(archived && { archived: "1" }), ...(added && { added: "1" }) })}`;
+
+/** The jobs page with the New job form open on the right. */
+export const newJobHref = (view: JobView) => `/?${new URLSearchParams({ view, new: "1" })}`;

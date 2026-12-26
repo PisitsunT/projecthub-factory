@@ -1,6 +1,6 @@
 "use client";
 
-import { ArchiveIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, PlusIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, Suspense, use, useMemo, useOptimistic, useState, useSyncExternalStore, type ComponentProps } from "react";
@@ -21,18 +21,19 @@ import { taskRepo, unclaimedTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { formatUsd, groupBy, spendOf } from "./format";
 import { Inbox } from "./inbox";
-import { FullViewToggle, useEscapeToSidePanel, useFullView } from "./full-view";
+import { useEscapeToSidePanel, useFullView } from "./full-view";
 import { JobList } from "./job-list";
-import { isMine, JOB_VIEW_COOKIE, jobsHref, matches, MINE_COOKIE, type JobView } from "./job-view";
+import { isMine, JOB_VIEW_COOKIE, jobsHref, matches, MINE_COOKIE, taskHref, type JobView } from "./job-view";
 import { ListBar, NoMatch, plural } from "./list-page";
-import { NewJobButton } from "./new-job-button";
+import { NewJobLink, NewJobPane, useNewJob } from "./new-job";
 import { OtherActivity } from "./other-activity";
 import { RunDetail } from "./run-detail";
-import { RunDetailSkeleton } from "./skeletons";
+import { DetailSkeleton } from "./skeletons";
 import { useFeed, type Feed } from "./sealed";
 import { PanelFooter, PanelHeader, type KeyHint } from "./panel-header";
-import { offeredFilter, RepoSelect, repoOptions, useRepoFilter, useRepoLabels, type ProjectName } from "./repo-filter";
+import { offeredFilter, rememberRepoFilter, RepoSelect, repoOptions, useRepoFilter, useRepoLabels, type ProjectName } from "./repo-filter";
 import { StatsStrip } from "./stats-strip";
+import { PaneControls, TaskPane, type TaskFeeds } from "./task-detail";
 import { useAfterHydration } from "./time";
 
 export type DetailProps = {
@@ -49,6 +50,9 @@ export type DetailProps = {
 
 /** The open run: its id right away, its feeds once they load. */
 export type OpenRun = { sessionId: string; data: Promise<DetailProps> };
+
+/** The open Board task, the same way. */
+export type OpenTask = { id: string; key: string; data: Promise<TaskFeeds> };
 
 type LoadedDetailProps = Omit<ComponentProps<typeof RunDetail>, "agents" | "events" | "stages" | "stagesPath" | "audit" | "evidence"> & {
   data: Promise<DetailProps>;
@@ -178,10 +182,10 @@ function useJobView(current: JobView) {
  * view and below lg.
  * Adapted from ski043/marshal-factory-v2 (MIT), see LICENSES/marshal-factory-v2.txt.
  */
-function useBoardChoices(run: string | undefined) {
+function useBoardChoices(opened: string | undefined) {
   const [allDone, setAllDone] = useState(false);
   const [picked, setPicked] = useState<PickedGroup | null>(null);
-  return { allDone, onAllDone: () => setAllDone(true), picked, onPick: (group: Group) => setPicked({ group, run }) };
+  return { allDone, onAllDone: () => setAllDone(true), picked, onPick: (group: Group) => setPicked({ group, opened }) };
 }
 
 type Whose = "all" | "mine";
@@ -210,7 +214,8 @@ export function LivePanel({
   runs,
   agents,
   machines,
-  detail,
+  detail: loadedRun,
+  openTask: loadedTask,
   inboxKey,
 }: {
   view: PanelView;
@@ -235,7 +240,11 @@ export function LivePanel({
   agents: Feed<AgentRow>;
   machines: Feed<MachineRow>;
   detail: OpenRun | undefined;
+  /** The Board task open on the jobs page, while no run is. */
+  openTask: OpenTask | undefined;
 }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const mayWork = useCan("work");
   const { rows: jobRows } = useFeed(jobs, "/api/live/jobs");
   const { rows: taskRows } = useFeed(tasks, "/api/live/tasks");
@@ -267,6 +276,12 @@ export function LivePanel({
     return `${running} in sandboxes${hibernated > 0 ? `, ${hibernated} hibernated` : ""}`;
   }, [jobRows]);
   const startOfToday = useAfterHydration(() => new Date().setHours(0, 0, 0, 0), 0);
+  // Opened without asking the server, so what it last opened is still in the props and must not show.
+  const creating = view === "jobs" && !showArchive && mayWork && searchParams.get("new") === "1";
+  const detail = creating ? undefined : loadedRun;
+  const task = creating ? undefined : loadedTask;
+  /** What is open on the right, as the board and the list know it. */
+  const opened = creating ? "new" : (detail?.sessionId ?? task?.key);
   const selectedRun = detail && runRows.find((r) => r.session_id === detail.sessionId);
   const selectedJob = selectedRun?.job_key
     ? jobRows.find((j) => j.key === selectedRun.job_key)
@@ -274,10 +289,11 @@ export function LivePanel({
 
   const inboxCount = useMemo(() => inboxItems(liveJobs).length, [liveJobs]);
   const fullView = useFullView();
-  // Here rather than in RunDetail, so Esc leaves full view while the run is still loading too.
-  useEscapeToSidePanel(selectedRun && detail ? fullView : { ...fullView, full: false });
+  const paneFull = fullView.full && (selectedRun ?? task) !== undefined;
+  // Here rather than in the pane, so Esc leaves full view while what it shows is still loading too.
+  useEscapeToSidePanel({ ...fullView, full: paneFull });
   const [jobView, switchJobView] = useJobView(currentJobView);
-  const boardChoices = useBoardChoices(detail?.sessionId);
+  const boardChoices = useBoardChoices(opened);
   const [search, setSearch] = useState("");
   const me = useMe();
   const admin = useCan("admin");
@@ -323,14 +339,26 @@ export function LivePanel({
     pickWhose("all");
     if (repo) pickRepo(null);
   };
+  const newJob = useNewJob(creating, (key, job) => {
+    // Nothing the page is narrowed to may hide the job just added.
+    if (!matches(search, { title: job.title, key })) setSearch("");
+    if (job.assignee && job.assignee !== me) pickWhose("all");
+    const to = registry.find((r) => (job.repo ? r.repo === job.repo : r.is_default));
+    if (!inFilter(repo, { repo: to?.repo, project: to?.project_id ?? null })) rememberRepoFilter(null);
+    router.push(taskHref(jobView, key, { added: true }), { scroll: false });
+  });
   const inboxOpen = useMemo(
     () => view === "inbox" && inboxKey !== undefined && inboxItems(shownJobs).some((i) => i.job.key === inboxKey),
     [view, inboxKey, shownJobs],
   );
-  const runFull = fullView.full && selectedRun !== undefined;
-  // Below lg an open run takes the whole width, so the list unmounts like in full view and its row keys stop.
+  const paneOpen = creating || (selectedRun ?? task) !== undefined;
+  // Below lg the open pane takes the whole width, so the list unmounts like in full view and its row keys stop.
   const wide = useWide();
-  const runCovers = runFull || (selectedRun !== undefined && detail !== undefined && !wide);
+  const paneCovers = paneFull || (paneOpen && !wide);
+  const back = closeHref(view, jobView, showArchive);
+  // The run working on the open task, which takes its place on the right.
+  const taskRun = task && liveCards.find((c) => c.jobKey === task.key && c.stage !== "failed" && c.stage !== "merged")?.latest;
+  const taskRunHref = taskRun ? `${jobsHref(jobView, taskRun.session_id)}${paneFull ? "&full=1" : ""}` : null;
   const repoSelect = options.length > 0 && <RepoSelect options={options} projects={projects} value={repo} onChange={pickRepo} />;
 
   const meta = viewMeta(view);
@@ -343,11 +371,11 @@ export function LivePanel({
         return nothingMatches ? (
           <NoMatch onReset={showAll}>No job matches.</NoMatch>
         ) : showArchive ? (
-          <JobList key="archive" cards={shownCards} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} archived />
+          <JobList key="archive" cards={shownCards} agentsBySession={agentsBySession} selected={opened} machines={machineById} repoLabels={repoLabels} archived />
         ) : jobView === "board" ? (
-          <Board cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} {...boardChoices} />
+          <Board cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={opened} machines={machineById} repoLabels={repoLabels} {...boardChoices} />
         ) : (
-          <JobList key="list" cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={detail?.sessionId} machines={machineById} repoLabels={repoLabels} />
+          <JobList key="list" cards={shownCards} tasks={shownTasks} taskLabels={taskLabels} agentsBySession={agentsBySession} selected={opened} machines={machineById} repoLabels={repoLabels} />
         );
       case "activity":
         return <OtherActivity runs={unstaged} agentsBySession={agentsBySession} selected={detail?.sessionId} />;
@@ -378,7 +406,12 @@ export function LivePanel({
                   )}
                 </Button>
               )}
-              {mayWork && !showArchive && <NewJobButton choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, people }} />}
+              {mayWork && !showArchive && (
+                <NewJobLink view={jobView}>
+                  <PlusIcon data-icon="inline-start" />
+                  <span className="max-sm:sr-only">New job</span>
+                </NewJobLink>
+              )}
             </>
           ) : view === "inbox" ? (
             repoSelect
@@ -408,30 +441,38 @@ export function LivePanel({
         ) : (
           <StatsStrip runs={runRows} agentsBySession={agentsBySession} startOfToday={startOfToday} />
         )}
-        <div className={cn("grid min-h-0 flex-1 grid-cols-1", selectedRun && !runFull && "lg:grid-cols-[minmax(0,1fr)_min(600px,46%)]")}>
-          {/* Below lg an open run takes the whole width; closing it brings the page back. The class covers the first paint. */}
-          {!runCovers && <div className={cn("contents", selectedRun && "max-lg:hidden")}>{content}</div>}
+        <div className={cn("grid min-h-0 flex-1 grid-cols-1", paneOpen && !paneFull && "lg:grid-cols-[minmax(0,1fr)_min(600px,46%)]")}>
+          {/* Below lg the open pane takes the whole width; closing it brings the page back. The class covers the first paint. */}
+          {!paneCovers && <div className={cn("contents", paneOpen && "max-lg:hidden")}>{content}</div>}
+          {creating && <NewJobPane job={newJob} choices={{ harnesses: enabledHarnesses, repos: registry, machines: machineRows, people }} closeHref={back} />}
+          {task && (
+            <Suspense key={task.id} fallback={<DetailSkeleton label="Loading task" controls={<PaneControls closeLabel="Close task" closeHref={back} fullView={fullView} />} />}>
+              <TaskPane
+                id={task.id}
+                data={task.data}
+                runHref={taskRunHref}
+                added={searchParams.get("added") === "1"}
+                jobView={jobView}
+                fullView={fullView}
+                controls={<PaneControls closeLabel="Close task" closeHref={back} fullView={fullView} />}
+                jobRows={jobRows}
+                machineRows={machineRows}
+                harnesses={enabledHarnesses}
+                registry={registry}
+                people={people}
+              />
+            </Suspense>
+          )}
           {selectedRun && detail && (
             // Keyed by run, so opening another card shows the skeleton instead of holding the last run.
             <Suspense
               key={detail.sessionId}
-              fallback={
-                <RunDetailSkeleton
-                  controls={
-                    <>
-                      <FullViewToggle {...fullView} />
-                      <Button render={<Link href={closeHref(view, jobView, showArchive)} scroll={false} />} variant="ghost" size="icon-sm" aria-label="Close run">
-                        <XIcon />
-                      </Button>
-                    </>
-                  }
-                />
-              }
+              fallback={<DetailSkeleton label="Loading run" controls={<PaneControls closeLabel="Close run" closeHref={back} fullView={fullView} />} />}
             >
               <LoadedRunDetail
                 data={detail.data}
                 run={selectedRun}
-                closeHref={closeHref(view, jobView, showArchive)}
+                closeHref={back}
                 fullView={fullView}
                 job={selectedJob}
                 machine={selectedJob?.machine_id ? machineById.get(selectedJob.machine_id) : undefined}
@@ -465,7 +506,7 @@ export function LivePanel({
           )
         }
         keys={
-          fullView.full && (selectedRun || inboxOpen)
+          paneFull || (fullView.full && inboxOpen)
             ? FULL_VIEW_KEYS
             : view === "jobs" && jobView === "board" && !showArchive
               ? BOARD_KEYS
