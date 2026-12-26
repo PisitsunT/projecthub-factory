@@ -8,9 +8,10 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import type { MachineRow } from "@/db/schema";
 import { isOnline, parseHeartbeat, parseInventory, UNKNOWN, type Heartbeat, type Inventory, type Known } from "@/lib/machine";
+import type { WaitingMachine } from "@/lib/machine-requests";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
-import { AddMachine, type Setup } from "./add-machine";
+import { AddMachine, ConnectMachine } from "./add-machine";
 import { CopyButton } from "./commands";
 import { Fact, Facts, ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural, Section } from "./list-page";
 import { MachineKey } from "./machine-key";
@@ -356,14 +357,17 @@ export function Machines({
   keyed,
   me,
   projects,
-  setup,
+  panelUrl,
+  waiting,
   selected,
 }: {
   machines: Feed<MachineRow>;
   keyed: readonly string[];
   me: string;
   projects: readonly ShareTarget[];
-  setup: Setup;
+  panelUrl: string;
+  /** The machine the opened link asks to let in: null when none waits with its code, undefined without such a link. */
+  waiting: WaitingMachine | null | undefined;
   selected: string | undefined;
 }) {
   const { rows: live, status } = useFeed(machines, "/api/live/machines");
@@ -403,7 +407,8 @@ export function Machines({
 
   return (
     <>
-      <PanelHeader title="Machines" actions={mayWork && <AddMachine setup={setup} />} />
+      <PanelHeader title="Machines" actions={mayWork && <AddMachine panelUrl={panelUrl} />} />
+      {mayWork && waiting !== undefined && <ConnectMachine waiting={waiting} />}
       <ListPage
         open={item !== undefined}
         bar={

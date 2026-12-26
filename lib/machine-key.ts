@@ -21,6 +21,28 @@ export const isReportToken = (text: string) => REPORT.test(text);
 /** How a key or a report token is stored. Both are long and random, so a plain hash is enough. */
 export const hashOf = (secret: string) => sha256(secret);
 
+/** What the panel keeps of a key: its hash, and that of the report token derived from it. */
+export type KeyHashes = { key_hash: string; report_hash: string };
+export const hashesOf = (key: string): KeyHashes => ({ key_hash: hashOf(key), report_hash: hashOf(reportToken(key)) });
+
+/** No vowels, so no words, and nothing that reads as something else. */
+const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
+
+/**
+ * The code someone compares between the machine and the panel before connecting it. Both work it out
+ * from the hash of the machine's new key, so the page can't show it for another key.
+ */
+export function connectCode(keyHash: string): string {
+  const letters = [...createHash("sha256").update(`connect:${keyHash}`).digest().subarray(0, 8)].map((byte) => CODE_LETTERS[byte % CODE_LETTERS.length]).join("");
+  return `${letters.slice(0, 4)}-${letters.slice(4)}`;
+}
+
+/** A code as someone typed it, in the form it is stored in. */
+export function readCode(typed: string): string {
+  const letters = typed.toUpperCase().replace(/[^A-Z]/g, "");
+  return `${letters.slice(0, 4)}-${letters.slice(4)}`;
+}
+
 /** The credential in an Authorization header. */
 export const bearer = (headers: Headers) => /^Bearer (\S+)$/.exec(headers.get("authorization") ?? "")?.[1] ?? "";
 

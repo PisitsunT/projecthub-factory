@@ -469,6 +469,23 @@ export const machineKeys = pgTable("machine_keys", {
   created_by: text("created_by").notNull(),
 });
 
+/**
+ * Machines that ask to be connected, until someone signed in says on the Machines page that one is
+ * theirs; see lib/machine-requests.ts. Anyone can write a row, so nothing here counts until then.
+ */
+export const machineRequests = pgTable("machine_requests", {
+  /** What the machine and the page both show; it follows from key_hash. */
+  code: text("code").primaryKey(),
+  machine_id: text("machine_id").notNull(),
+  /** What the machine calls itself, and the system it runs. */
+  name: text("name").notNull(),
+  system: text("system").notNull(),
+  /** Of the key the machine made for itself; the key never leaves it. */
+  key_hash: text("key_hash").notNull(),
+  report_hash: text("report_hash").notNull(),
+  created_at: ts("created_at").notNull().defaultNow(),
+});
+
 /** Factory-wide settings the panel edits; the one row has id "factory". */
 export const settings = pgTable("settings", {
   id: text("id").primaryKey(),

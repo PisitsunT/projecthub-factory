@@ -4,7 +4,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../lib/config";
 import { identify } from "../lib/machine-id";
-import { isLinux, isWindows, runnerLogPath } from "../lib/platform";
+import { installedT3, isLinux, isWindows, runnerLogPath } from "../lib/platform";
 import { commandText, RUNNER_ROOT, startCommand } from "../lib/release";
 import { installRunnerLinux } from "./install-runner-linux";
 import { installRunnerWindows } from "./install-runner-windows";
@@ -81,8 +81,8 @@ const optional = (bin: string) => {
 // launchd starts with a bare PATH, so carry the directories of every tool the runner and a repo's checks call.
 const tools = [start[0]!, which("git"), ...["gh", "node", "claude"].flatMap(optional)];
 // T3 exports its CLI path only to sessions it starts; the daemon gets it from here.
-// T3 installs its launcher at ~/.t3/bin/t3 and puts it on the login shell's PATH; launchd has neither.
-const t3 = process.env.T3CODE_CLI_PATH ?? [join(homedir(), ".t3/bin/t3")].find(existsSync) ?? which("t3");
+// T3 puts its launcher in its own folder and on the login shell's PATH; launchd has neither.
+const t3 = process.env.T3CODE_CLI_PATH ?? installedT3() ?? which("t3");
 const path = [...new Set([...tools.map(dirname), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

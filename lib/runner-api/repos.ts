@@ -1,6 +1,7 @@
 import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 import { repoSettings, type RepoSettingsRow } from "../../db/schema";
+import { GitHubError, minting, type Minted, type RepoName } from "../github/app";
 import { reconcileIssues, type LabeledIssue } from "../issue-intake";
 import { ONBOARDING_STATES, type OnboardingDetail } from "../onboarding";
 import { forgetSecretNames, recordSecretNames } from "../repo-onboarding";
@@ -42,7 +43,22 @@ async function needsRepo({ db, me }: Ctx, repo: string) {
   if (!mine) throw new Refusal(`This machine can't work in ${repo}.`);
 }
 
-const stateInput =z.enum(ONBOARDING_STATES).nullable();
+/**
+ * A token for one repository the machine may work in, for an hour. A new one each time, since the
+ * runner keeps it and asks again when GitHub refuses it or too little of the hour is left.
+ */
+export async function githubToken({ db, me }: Ctx, { repo }: { repo: string }): Promise<Minted> {
+  const [mine] = await db.select({ repo: repoSettings.repo }).from(repoSettings).where(and(sql`lower(${repoSettings.repo}) = lower(${repo})`, repoInReach(me)));
+  if (!mine) throw new Refusal(`This machine can't work in ${repo}.`);
+  try {
+    return await minting.app(mine.repo as RepoName);
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) throw new Refusal(`The GitHub App can't reach ${mine.repo}. Install the App on it.`);
+    throw error;
+  }
+}
+
+const stateInput = z.enum(ONBOARDING_STATES).nullable();
 const detailInput = z.custom<OnboardingDetail | null>((v) => v === null || (typeof v === "object" && !Array.isArray(v)));
 export const onboardingInput = z.strictObject({
   repo: z.string(),

@@ -2,8 +2,9 @@
 
 import { db } from "@/db/client";
 import { panelUser } from "@/lib/auth/server";
-import { addMachine as add, issueKey, revokeKey } from "@/lib/machine-keys";
+import { issueKey, revokeKey } from "@/lib/machine-keys";
 import { claimMachine as claim, releaseMachine as release, shareMachine as share, shareWithProject as shareInProject } from "@/lib/machine-owner";
+import { connectMachine as connect } from "@/lib/machine-requests";
 import { harnessesFor } from "@/lib/new-job-deps";
 import {
   savePersonDefault,
@@ -35,9 +36,9 @@ export async function claimMachine(id: string) {
   return claim(deps, id);
 }
 
-/** Adds a machine by its ID, for its person or everyone, and returns the key its runner signs in with. */
-export async function addMachine(id: string, shared: boolean) {
-  return add(deps, id, shared);
+/** Lets in the machine that shows this code, for its person or everyone. */
+export async function connectMachine(code: string, shared: boolean) {
+  return connect(deps, code, shared);
 }
 
 export async function issueMachineKey(id: string) {
