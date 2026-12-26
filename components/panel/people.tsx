@@ -21,9 +21,10 @@ import { Switch } from "@/components/ui/switch";
 import { toastManager } from "@/components/ui/toast";
 import { mayManage, PROJECT_ROLES, ROLE_LABELS, type ProjectRole } from "@/lib/auth/roles";
 import type { MemberOutcome } from "@/lib/members";
+import type { SettingsOutcome } from "@/lib/settings";
 import { useAccess } from "./access";
 
-// What the Team, Projects and Machines pages share: a change that says how it went, and rows of people.
+// What the Team, Projects, Repositories and Machines pages share: a change that says how it went, and rows of people.
 
 /** Runs one change at a time and says how it went. */
 export function useTeamAction() {
@@ -38,6 +39,12 @@ export function useTeamAction() {
       if (outcome.ok) onDone?.();
     });
   return { pending, run };
+}
+
+/** For an action that only says why it was refused: what to say when it wasn't. */
+export async function saying(message: string, sent: Promise<SettingsOutcome>): Promise<MemberOutcome> {
+  const outcome = await sent;
+  return outcome.ok ? { ok: true, message } : outcome;
 }
 
 /** Asks before it removes or deletes. */

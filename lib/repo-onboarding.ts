@@ -9,7 +9,7 @@ import { REFUSED } from "@/lib/auth/roles";
 import type { Installable } from "@/lib/github/installation";
 import { lockClaims } from "@/lib/machine-owner";
 import { scrubbed } from "@/lib/modal-secrets";
-import { afterRecipe, modalSecretName, parseDetail, type OnboardingState } from "@/lib/onboarding";
+import { afterRecipe, modalSecretName, parseDetail, secretCommand, type OnboardingState } from "@/lib/onboarding";
 import { REPO_NAME, repoName } from "@/lib/repo-name";
 import { REPOSITORY_GROUP, type Registry } from "@/lib/repositories";
 import { missingEnv } from "@/lib/recipe";
@@ -135,8 +135,6 @@ export type SecretsDeps = {
   recordNames: (repo: string, names: string[]) => Promise<void>;
 };
 
-export const secretCommand = (repo: string, name: string) => `~/.config/projecthub-factory/bin/factory-runner repo-secret ${repo} ${name}`;
-
 /**
  * Puts the pasted values in the repo's Modal secret, then records their names. The values exist
  * only in this call: they are never stored, logged, put in an intent or echoed in an error.
@@ -157,7 +155,7 @@ export async function saveRepoSecrets(deps: SecretsDeps, input: unknown): Promis
   const known = new Set((recipe?.env ?? []).map((e) => e.name));
   const unknown = names.filter((n) => !known.has(n));
   if (unknown.length > 0) return invalid(`The recipe names no env var ${unknown.join(", ")}.`);
-  if (!deps.modalConfigured()) return invalid(`This panel has no cloud sandbox token. On the runner Mac, run ${secretCommand(repo, names[0]!)} for each secret.`);
+  if (!deps.modalConfigured()) return invalid(`This panel has no cloud sandbox token. On a runner's machine, run ${secretCommand(repo, names[0]!)} for each secret.`);
   const secret = modalSecretName(repo);
   try {
     await deps.upsert(secret, values);
@@ -197,6 +195,64 @@ export async function recordSecretNames(database: Db, repo: string, names: reado
   });
 }
 
+const removeInput = repoInput.extend({ name: z.string() });
+
+export type RemoveSecretDeps = Pick<SecretsDeps, "user" | "registry" | "modalConfigured"> & {
+  remove: (secret: string, names: string[]) => Promise<void>;
+  /** Records that the names are no longer set. */
+  forgetNames: (repo: string, names: string[]) => Promise<void>;
+};
+
+/** Takes one value out of the repo's Modal secret, then its name off the row, so a failure in between leaves the name to try again. */
+export async function removeRepoSecret(deps: RemoveSecretDeps, input: unknown): Promise<SettingsOutcome> {
+  const user = await deps.user();
+  if (!can(user, "lead")) return FORBIDDEN;
+  const parsed = removeInput.safeParse(input);
+  if (!parsed.success) return invalid("Name the repo as owner/name, and the secret.");
+  const { repo, name } = parsed.data;
+  const row = (await deps.registry()).find((r) => r.repo === repo);
+  if (!canIn(user, "manage", row?.project_id ?? null)) return FORBIDDEN;
+  if (!row) return invalid(`${repo} is not a registered repository.`);
+  // Not checked against the recipe: a name it dropped since can still hold a value.
+  if (!parseDetail(row.onboarding_detail).secretsSet?.includes(name)) return invalid(`${repo} has no secret ${name}.`);
+  if (!deps.modalConfigured()) return invalid(`This panel has no cloud sandbox token. On a runner's machine, run ${secretCommand(repo, name)} --remove.`);
+  try {
+    await deps.remove(modalSecretName(repo), [name]);
+    await deps.forgetNames(repo, [name]);
+    return { ok: true };
+  } catch (error) {
+    return failed(`remove ${name}`, error);
+  }
+}
+
+/**
+ * Drops names from the row. A repo whose recipe requires one needs input again, its image serving
+ * meanwhile; otherwise its image, which setup may have written the value into, is built again.
+ */
+export async function forgetSecretNames(database: Db, repo: string, names: readonly string[], at: Date) {
+  await database.transaction(async (tx) => {
+    const [row] = await tx.select().from(repoSettings).where(eq(repoSettings.repo, repo)).for("update");
+    if (!row) throw new Error(`${repo} is not in the registry`);
+    const detail = parseDetail(row.onboarding_detail);
+    const before = detail.secretsSet ?? [];
+    const secretsSet = before.filter((name) => !names.includes(name));
+    if (secretsSet.length === before.length) return;
+    const missing = missingEnv(detail.recipe, secretsSet);
+    const state = row.onboarding_state;
+    const built = state === "ready" || state === "building" || state === "rebuilding";
+    const next: OnboardingState | null = built && missing.length > 0 ? "needs_input" : state;
+    await tx
+      .update(repoSettings)
+      .set({
+        onboarding_detail: { ...detail, secretsSet, missingSecrets: missing },
+        onboarding_state: next,
+        ...(next !== state && { onboarding_at: at }),
+      })
+      .where(eq(repoSettings.repo, repo));
+    if (built && detail.recipe && missing.length === 0) await tx.insert(intents).values(intentRow("rebuild_repo_image", repo, at));
+  });
+}
+
 export type RepoActionDeps = {
   user: () => Promise<SessionUser | null | undefined>;
   registry: () => Promise<Registry>;
@@ -231,7 +287,7 @@ export async function rebuildRepoImage(deps: RepoActionDeps, input: unknown): Pr
   if (!canIn(user, "manage", row?.project_id ?? null)) return FORBIDDEN;
   if (!row) return invalid(`${parsed.data.repo} is not a registered repository.`);
   const detail = parseDetail(row.onboarding_detail);
-  if (!detail.recipe) return invalid(`${row.repo} has no setup recipe yet. Retry onboarding instead.`);
+  if (!detail.recipe) return invalid(`${row.repo} has no setup recipe yet. Set it up first.`);
   const missing = missingEnv(detail.recipe, detail.secretsSet ?? []);
   if (missing.length > 0) return invalid(`Save ${missing.join(", ")} first.`);
   try {

@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDownIcon, ChevronRightIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { claimMachine, releaseMachine, shareMachine, shareWithProject } from "@/app/actions/personal";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
 import { AddMachine, type Setup } from "./add-machine";
 import { CopyButton } from "./commands";
-import { ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural } from "./list-page";
+import { Fact, Facts, ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural, Section } from "./list-page";
 import { MachineKey } from "./machine-key";
 import { machineProblems, neverStarted, type Problem } from "./machine-problems";
 import { PanelFooter, PanelHeader } from "./panel-header";
@@ -55,18 +55,6 @@ type Item = {
   /** Whose it is, in a word or by the project's name. */
   who: string;
 };
-
-function Section({ title, children }: { title: ReactNode; children: ReactNode }) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-3">
-      <h3 id={id} className="text-sm font-semibold">
-        {title}
-      </h3>
-      {children}
-    </section>
-  );
-}
 
 /** One resource as a bar: how full it is, with the numbers beside the label. */
 function Meter({ label, value, used }: { label: string; value: string | null; used: number | null }) {
@@ -260,15 +248,6 @@ function Runs({ item, me, projects }: { item: Item; me: string; projects: readon
   );
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
-    </>
-  );
-}
-
 function MachinePane({ item, me, projects }: { item: Item; me: string; projects: readonly ShareTarget[] }) {
   const { machine, keyed, online, problems, whose } = item;
   const mayWork = useCan("work");
@@ -315,7 +294,7 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
           </Section>
         )}
         <Section title="Details">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-sm">
+          <Facts>
             {started && (
               <>
                 <Fact label="T3">
@@ -334,7 +313,7 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
                 <CopyButton label="machine ID" text={machine.id} />
               </span>
             </Fact>
-          </dl>
+          </Facts>
         </Section>
       </div>
     </Pane>

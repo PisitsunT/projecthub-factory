@@ -2,23 +2,26 @@
 
 import { ExternalLinkIcon, LockIcon, PlusIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
-import { addableRepositories, addRepository, rebuildRepositoryImage, retryOnboarding, saveRepositorySecrets } from "@/app/actions/repositories";
+import { useEffect, useId, useState, useTransition } from "react";
+import { addableRepositories, addRepository, rebuildRepositoryImage, removeRepositorySecret, retryOnboarding, saveRepositorySecrets } from "@/app/actions/repositories";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { RepoSettingsRow } from "@/db/schema";
 import { baseBranch } from "@/lib/base-branch";
 import { componentName, IMAGE_COMPONENTS } from "@/lib/machine";
-import { parseDetail, STATE_LABELS, stateLine, type OnboardingState } from "@/lib/onboarding";
-import { CHECKS, RECIPE_PATH } from "@/lib/recipe";
+import { parseDetail, secretCommand, STATE_LABELS, stateLine, type OnboardingDetail, type OnboardingState } from "@/lib/onboarding";
+import { CHECKS, RECIPE_PATH, type EnvVar } from "@/lib/recipe";
 import type { AddableOutcome } from "@/lib/repo-onboarding";
 import { cn } from "@/lib/utils";
 import { useCan, useCanIn } from "./access";
+import { Commands } from "./commands";
+import { Section } from "./list-page";
+import { ConfirmButton, saying, useTeamAction } from "./people";
 import { ShortTime } from "./time";
 
 const BADGE: Record<OnboardingState, "info" | "warning" | "success" | "error"> = {
@@ -31,7 +34,7 @@ const BADGE: Record<OnboardingState, "info" | "warning" | "success" | "error"> =
 };
 
 /** States a runner is working through; the page refreshes itself while any repo is in one. */
-const MOVING: readonly OnboardingState[] = ["analyzing", "building", "rebuilding"];
+export const MOVING: readonly OnboardingState[] = ["analyzing", "building", "rebuilding"];
 const REFRESH_MS = 10_000;
 
 export function OnboardingBadge({ state }: { state: OnboardingState }) {
@@ -52,8 +55,6 @@ export function useOnboardingRefresh(registry: readonly RepoSettingsRow[]) {
     return () => clearInterval(id);
   }, [moving, router]);
 }
-
-export const onboardingLine = (row: RepoSettingsRow) => (row.onboarding_state ? stateLine(row.onboarding_state, parseDetail(row.onboarding_detail)) : null);
 
 type Addable = Extract<AddableOutcome, { ok: true }>;
 
@@ -204,181 +205,192 @@ export function AddRepository({ projects }: { projects: readonly { id: string; n
   );
 }
 
-function Secrets({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesSecrets: boolean }) {
-  const router = useRouter();
-  const detail = parseDetail(row.onboarding_detail);
-  const env = detail.recipe?.env ?? [];
-  const set = new Set(detail.secretsSet ?? []);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [failure, setFailure] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-  if (env.length === 0) return null;
-  const save = () => {
-    setFailure(null);
-    startTransition(async () => {
-      const outcome = await saveRepositorySecrets({ repo: row.repo, values });
-      if (!outcome.ok) {
-        setFailure(outcome.message);
-        return;
-      }
-      setValues({});
-      router.refresh();
-    });
-  };
+/** One of the repo's env values: whether it is set, and a way to set, replace and remove it. What is pasted stays in this field until it is sent. */
+function Secret({ repo, name, env, set, image, panelTakesSecrets }: { repo: string; name: string; env: EnvVar | undefined; set: boolean; image: boolean; panelTakesSecrets: boolean }) {
+  const id = useId();
+  const [value, setValue] = useState("");
+  const { pending, run } = useTeamAction();
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="text-sm font-medium">Secrets</h3>
-      <p className="text-sm text-muted-foreground">
-        Values go straight to the secret every cloud sandbox of this repo gets. The factory keeps only their names.
-      </p>
-      {env.map((e) => (
-        <Field key={e.name}>
-          <FieldLabel htmlFor={`secret-${e.name}`} className="font-mono text-xs">
-            {e.name}
-            {e.required ? "" : " (optional)"}
-            {set.has(e.name) && (
-              <Badge variant="success" size="sm">
-                Set
-              </Badge>
-            )}
-          </FieldLabel>
-          {panelTakesSecrets ? (
-            <Input
-              id={`secret-${e.name}`}
-              type="password"
-              autoComplete="off"
-              value={values[e.name] ?? ""}
-              onChange={(event) => setValues((current) => ({ ...current, [e.name]: event.target.value }))}
-              placeholder={set.has(e.name) ? "Paste to replace" : "Paste the value"}
-            />
-          ) : (
-            <code className="rounded-md bg-muted px-2 py-1 font-mono text-xs break-all">
-              ~/.config/projecthub-factory/bin/factory-runner repo-secret {row.repo} {e.name}
-            </code>
+    <li className="flex flex-col gap-2 p-3 text-sm">
+      <div className="flex items-baseline gap-3">
+        <label htmlFor={env && panelTakesSecrets ? id : undefined} className="min-w-0 flex-1 font-mono text-xs break-all">
+          {name}
+        </label>
+        <span className={cn("shrink-0 text-xs", set ? "text-success" : env?.required ? "text-warning" : "text-muted-foreground")}>{set ? "Set" : env?.required ? "Missing" : "Optional"}</span>
+      </div>
+      <p className="text-pretty text-muted-foreground empty:hidden">{env ? env.purpose : "The recipe no longer uses it."}</p>
+      {panelTakesSecrets ? (
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            run(
+              () => saying(`${name} is saved.`, saveRepositorySecrets({ repo, values: { [name]: value } })),
+              () => setValue(""),
+            );
+          }}
+        >
+          {env && (
+            <>
+              <Input id={id} type="password" autoComplete="off" size="sm" className="min-w-0 flex-1" value={value} onChange={(event) => setValue(event.target.value)} placeholder={set ? "Paste to replace" : "Paste the value"} />
+              <Button type="submit" size="sm" variant="outline" disabled={pending || value.trim() === ""}>
+                Save
+              </Button>
+            </>
           )}
-          {e.purpose && <FieldDescription>{e.purpose}</FieldDescription>}
-        </Field>
-      ))}
-      {!panelTakesSecrets && <p className="text-sm text-muted-foreground">This panel has no cloud sandbox token, so run each command on the runner Mac; it asks for the value without showing it. From a checkout, use <code className="font-mono">bun scripts/repo-secret.ts</code> with the same repository and name.</p>}
-      {panelTakesSecrets && (
-        <div>
-          <Button size="sm" onClick={save} disabled={pending || Object.values(values).every((v) => v.trim() === "")}>
-            {pending && <Spinner data-icon="inline-start" />}
-            Save secrets
-          </Button>
-        </div>
+          {set && (
+            <ConfirmButton
+              label="Remove"
+              title={`Remove ${name}?`}
+              description={`It is deleted from Modal, so new cloud sandboxes don't get it. Ones already running keep it until they end. ${
+                !image ? "" : env?.required ? "The image built with it stays in use until you save a new value, since no new one is built before that. " : "The image built with it is replaced by a new one. "
+              }If the value leaked, also change it where it came from.`}
+              action="Remove"
+              disabled={pending}
+              onConfirm={() => run(() => saying(`${name} is removed.`, removeRepositorySecret({ repo, name })))}
+            />
+          )}
+        </form>
+      ) : (
+        <>
+          {env && (
+            <Commands wrap label={`${set ? "replace" : "set"} ${name}`}>
+              {secretCommand(repo, name)}
+            </Commands>
+          )}
+          {set && (
+            <>
+              <p className="text-muted-foreground">To remove it:</p>
+              <Commands wrap label={`remove ${name}`}>{`${secretCommand(repo, name)} --remove`}</Commands>
+            </>
+          )}
+        </>
       )}
-      {failure && (
-        <p role="alert" className="text-sm text-destructive">
-          {failure}
-        </p>
-      )}
-    </div>
+    </li>
   );
 }
 
-/** Where onboarding stands, the recipe and the warm image, with Retry; an owner of its project also gets the secrets and Rebuild. */
-export function OnboardingSection({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesSecrets: boolean }) {
-  const router = useRouter();
+function Secrets({ row, detail, panelTakesSecrets }: { row: RepoSettingsRow; detail: OnboardingDetail; panelTakesSecrets: boolean }) {
+  const env = detail.recipe?.env ?? [];
+  const set = detail.secretsSet ?? [];
+  // One the recipe dropped still holds its value until it is removed.
+  const names = [...new Set([...env.map((e) => e.name), ...set])];
+  if (names.length === 0) return null;
+  return (
+    <Section title="Secrets">
+      <div className="flex flex-col gap-1 text-sm text-pretty">
+        <p className="text-muted-foreground">Values are stored at Modal, not in the repository. The factory keeps only their names.</p>
+        <p className="text-warning">Use test values only, never production ones: agents working in this repository can read them.</p>
+        {!panelTakesSecrets && <p className="text-muted-foreground">This panel has no Modal token, so run the commands on a runner&apos;s machine. They ask for the value without showing it.</p>}
+      </div>
+      <ul aria-label="Secrets" className="divide-y rounded-lg border">
+        {names.map((name) => (
+          <Secret key={name} repo={row.repo} name={name} env={env.find((e) => e.name === name)} set={set.includes(name)} image={detail.image !== undefined} panelTakesSecrets={panelTakesSecrets} />
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+function Recipe({ row, recipe, detail }: { row: RepoSettingsRow; recipe: NonNullable<OnboardingDetail["recipe"]>; detail: OnboardingDetail }) {
+  return (
+    <Section title="Recipe">
+      <p className="text-sm text-muted-foreground">
+        <span className="font-mono text-xs">{RECIPE_PATH}</span> {detail.recipeSource === "committed" ? `on ${baseBranch(row)}` : "from the agent that set it up"}
+        {detail.recipePr && (
+          <>
+            {", "}
+            <a href={detail.recipePr} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-foreground">
+              pull request
+              <ExternalLinkIcon className="size-3" />
+            </a>
+          </>
+        )}
+      </p>
+      <ul aria-label="Recipe" className="divide-y rounded-lg border text-sm">
+        {(recipe.system?.length ?? 0) > 0 && (
+          <li className="p-3">
+            System packages
+            <p className="font-mono text-xs break-words text-muted-foreground">{recipe.system!.join(", ")}</p>
+          </li>
+        )}
+        {recipe.setup.length > 0 && (
+          <li className="p-3">
+            Setup
+            {recipe.setup.map((command, i) => (
+              <p key={i} className="font-mono text-xs break-words text-muted-foreground">
+                {command}
+              </p>
+            ))}
+          </li>
+        )}
+        {CHECKS.filter((name) => recipe.checks[name]).map((name) => {
+          const result = detail.checks?.find((c) => c.name === name);
+          return (
+            <li key={name} className="flex items-center gap-3 p-3">
+              <div className="min-w-0 flex-1">
+                <span className="capitalize">{name}</span>
+                <p className="font-mono text-xs break-words text-muted-foreground">{recipe.checks[name]}</p>
+              </div>
+              {result && <span className={cn("max-w-1/2 text-xs", result.ok ? "text-success" : "text-warning")}>{result.ok ? "Passed" : (result.note ?? "Failed")}</span>}
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
+}
+
+/** Where a repo's setup stands, its recipe and its image; an owner of its project also gets the secrets and Rebuild. */
+export function RepositorySetup({ row, panelTakesSecrets }: { row: RepoSettingsRow; panelTakesSecrets: boolean }) {
   const detail = parseDetail(row.onboarding_detail);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const { pending, run } = useTeamAction();
   const manage = useCanIn("manage", row.project_id);
   const work = useCanIn("work", row.project_id);
   const state = row.onboarding_state;
-  const act = (action: (input: { repo: string }) => Promise<{ ok: true } | { ok: false; message: string }>) => {
-    setFailure(null);
-    startTransition(async () => {
-      const outcome = await action({ repo: row.repo });
-      if (outcome.ok) router.refresh();
-      else setFailure(outcome.message);
-    });
-  };
-  const recipe = detail.recipe;
-  const checks = recipe ? CHECKS.filter((name) => recipe.checks[name]) : [];
-  const result = (name: string) => detail.checks?.find((c) => c.name === name);
-  const versions = detail.image?.base.versions;
+  const { recipe, image } = detail;
+  const versions = image?.base.versions;
 
   return (
-    <div className="flex flex-col gap-4 px-4.5 py-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-medium">Onboarding</h3>
-        {state ? <OnboardingBadge state={state} /> : <Badge variant="outline" size="sm">Not onboarded</Badge>}
-      </div>
-      <p className={cn("text-sm", state === "failed" || state === "needs_input" ? "text-warning" : "text-muted-foreground")}>
-        {state ? stateLine(state, detail) : "Registered before onboarding. Its cloud sandbox jobs start from the base image and set themselves up."}
-      </p>
-      {detail.failure?.log && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap">{detail.failure.log}</pre>}
-      {detail.summary && <p className="text-sm">{detail.summary}</p>}
-      {recipe && (
-        <div className="flex flex-col gap-2 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted-foreground">Recipe</span>
-            <span className="font-mono text-xs">{RECIPE_PATH}</span>
-            <span className="text-muted-foreground">{detail.recipeSource === "committed" ? `on ${baseBranch(row)}` : "from the onboarding agent"}</span>
-            {detail.recipePr && (
-              <a href={detail.recipePr} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-2 hover:underline">
-                Recipe pull request
-                <ExternalLinkIcon className="size-3" />
-              </a>
-            )}
-          </div>
-          {(recipe.system?.length ?? 0) > 0 && <p className="text-muted-foreground">System packages: {recipe.system!.join(", ")}</p>}
-          <div>
-            <p className="text-muted-foreground">Setup</p>
-            <ul className="font-mono text-xs">
-              {recipe.setup.map((cmd, i) => (
-                <li key={i}>{cmd}</li>
-              ))}
-            </ul>
-          </div>
-          {checks.length > 0 && (
-            <div>
-              <p className="text-muted-foreground">Checks</p>
-              <ul className="flex flex-col gap-0.5">
-                {checks.map((name) => {
-                  const r = result(name);
-                  return (
-                    <li key={name} className="flex items-center gap-2">
-                      <span className="w-20 shrink-0 capitalize">{name}</span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs">{recipe.checks[name]}</span>
-                      {r && (
-                        <Badge variant={r.ok ? "success" : "error"} size="sm">
-                          {r.ok ? "Passed" : (r.note ?? "Failed")}
-                        </Badge>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+    <>
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+        <div className="min-w-0 flex-1 basis-48">
+          {state ? <OnboardingBadge state={state} /> : <p className="font-medium">Not set up</p>}
+          <p className={cn("mt-1 break-words", state === "failed" || state === "needs_input" ? "text-warning" : "text-muted-foreground")}>
+            {state ? stateLine(state, detail) : "Its cloud jobs start from the base image and install everything themselves."}
+          </p>
         </div>
-      )}
-      {detail.image && (
-        <p className="text-sm text-muted-foreground">
-          Warm image built <ShortTime date={new Date(detail.image.builtAt)} /> at <span className="font-mono text-xs">{detail.image.commit.slice(0, 7)}</span>
-          {versions && ` · ${IMAGE_COMPONENTS.filter((c) => versions[c]).map((c) => `${componentName(c)} ${versions[c]}`).join(", ")}`}
-        </p>
-      )}
-      {manage && <Secrets key={(detail.secretsSet ?? []).join(",")} row={row} panelTakesSecrets={panelTakesSecrets} />}
-      <div className="flex flex-wrap gap-2">
         {work && (
-          <Button variant="outline" size="sm" disabled={pending || Boolean(detail.run)} onClick={() => act(retryOnboarding)}>
-            {state ? "Retry onboarding" : "Onboard"}
-          </Button>
-        )}
-        {manage && recipe && (
-          <Button variant="outline" size="sm" disabled={pending || state === "needs_input" || detail.run?.kind === "agent"} onClick={() => act(rebuildRepositoryImage)}>
-            Rebuild image
+          <Button variant="outline" size="sm" disabled={pending || Boolean(detail.run)} onClick={() => run(() => saying("Its setup starts.", retryOnboarding({ repo: row.repo })))}>
+            {state ? "Run again" : "Set up"}
           </Button>
         )}
       </div>
-      {failure && (
-        <p role="alert" className="text-sm text-destructive">
-          {failure}
-        </p>
+      {detail.failure?.log && <pre className="max-h-48 shrink-0 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap">{detail.failure.log}</pre>}
+      {detail.summary && <p className="text-sm text-pretty">{detail.summary}</p>}
+      {manage && <Secrets row={row} detail={detail} panelTakesSecrets={panelTakesSecrets} />}
+      {recipe && <Recipe row={row} recipe={recipe} detail={detail} />}
+      {recipe && (image || manage) && (
+        <Section title="Image">
+          {image && (
+            <p className="text-sm text-muted-foreground">
+              Built <ShortTime date={new Date(image.builtAt)} /> at <span className="font-mono text-xs">{image.commit.slice(0, 7)}</span>
+              {versions && ` with ${IMAGE_COMPONENTS.filter((c) => versions[c]).map((c) => `${componentName(c)} ${versions[c]}`).join(", ")}`}
+            </p>
+          )}
+          {manage && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-start"
+              disabled={pending || state === "needs_input" || detail.run?.kind === "agent"}
+              onClick={() => run(() => saying("Its image will be built again.", rebuildRepositoryImage({ repo: row.repo })))}
+            >
+              Rebuild image
+            </Button>
+          )}
+        </Section>
       )}
-    </div>
+    </>
   );
 }

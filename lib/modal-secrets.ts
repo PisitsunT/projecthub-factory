@@ -8,6 +8,8 @@ import { forbidInTest } from "./test-mode";
 export type SecretStore = {
   /** Sets these keys in the named secret, creating it if missing; keys it already holds stay. */
   upsert(name: string, entries: Record<string, string>): Promise<void>;
+  /** Drops these keys from the named secret; a secret that doesn't exist holds none of them. */
+  remove(name: string, keys: readonly string[]): Promise<void>;
 };
 
 type Request = Parameters<ModalClient["cpClient"]["secretGetOrCreate"]>[0];
@@ -42,6 +44,19 @@ export function modalSecretStore(client = () => new ModalClient()): SecretStore 
         }
       } catch (error) {
         throw scrubbed(error, values);
+      } finally {
+        modal.close();
+      }
+    },
+    async remove(name, keys) {
+      forbidInTest("Modal");
+      const modal = client();
+      try {
+        const { secretId } = await modal.secrets.fromName(name);
+        // An update without a value removes the key.
+        await modal.cpClient.secretUpdate({ secretId, updates: keys.map((key) => ({ key })) });
+      } catch (error) {
+        if (!(error instanceof NotFoundError)) throw error;
       } finally {
         modal.close();
       }

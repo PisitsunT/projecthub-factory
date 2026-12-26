@@ -9,9 +9,11 @@ import { reportedHarnesses } from "@/lib/machine";
 import { modalEnvConfigured, modalSecretStore } from "@/lib/modal-secrets";
 import {
   addRepository as add,
+  forgetSecretNames,
   listAddable,
   rebuildRepoImage as rebuild,
   recordSecretNames,
+  removeRepoSecret,
   retryOnboarding as retry,
   saveRepoSecrets as saveSecrets,
   writeNewRepository,
@@ -67,6 +69,19 @@ export async function saveRepositorySecrets(input: SecretsInput) {
       modalConfigured: () => modalEnvConfigured(),
       upsert: (name, entries) => modalSecretStore().upsert(name, entries),
       recordNames: (repo, names) => recordSecretNames(db, repo, names, new Date()),
+    },
+    input,
+  );
+}
+
+export async function removeRepositorySecret(input: { repo: string; name: string }) {
+  return removeRepoSecret(
+    {
+      user,
+      registry,
+      modalConfigured: () => modalEnvConfigured(),
+      remove: (secret, names) => modalSecretStore().remove(secret, names),
+      forgetNames: (repo, names) => forgetSecretNames(db, repo, names, new Date()),
     },
     input,
   );
