@@ -172,6 +172,7 @@ export function TaskCard({
             Issue #{issue.number}
           </span>
         )}
+        {task.issue_edit && <span className="shrink-0 text-warning">Issue changed</span>}
         {task.assignee && <Assignee email={task.assignee} />}
         {machine && task.status !== "ready" && (
           <span title={`Runs only on ${machine}`} className="flex min-w-0 items-center gap-1">

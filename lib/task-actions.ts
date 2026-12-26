@@ -51,6 +51,21 @@ const closeClaims = (tx: Tx, id: string) =>
     .set({ handled_at: new Date(), result: "the task changed" })
     .where(and(eq(intents.kind, "claim"), eq(intents.job_id, jobId("board", id)), isNull(intents.handled_at)));
 
+/** Asks for a waiting task's claim again, so the runner takes it as it now is. */
+async function reclaim(tx: Tx, task: TaskRow) {
+  await closeClaims(tx, task.id);
+  await tx.insert(intents).values(await claimIntent(tx, task));
+}
+
+/** Whether a runner has the task. It takes the claim's lock first, so a runner either claims the task as it was or as it is once this transaction ends. */
+async function runnerHas(tx: Tx, id: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
+  const [running] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, jobId("board", id)), ne(jobs.stage, "failed")));
+  return running !== undefined;
+}
+
+const RUNNING = "A runner is working on this task. Stop it first.";
+
 /** The task's job, once a runner claimed it. */
 const jobOf = async (tx: Tx, id: string) => (await tx.select().from(jobs).where(eq(jobs.id, jobId("board", id))))[0];
 
@@ -202,10 +217,7 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
   if (!pin.ok) return pin;
   const target = pin.machine_id;
   return deps.db.transaction(async (tx) => {
-    // The claim's lock, so a runner either claims the task as it was or as it is now.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('projecthub-factory linear-poll'))`);
-    const [running] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, jobId("board", id)), ne(jobs.stage, "failed")));
-    if (running) return refuse("A runner is working on this task. Stop it first.");
+    if (await runnerHas(tx, id)) return refuse(RUNNING);
     const found = await lockTask(tx, id, me);
     if (!found.ok) return found;
     const before = found.task;
@@ -221,10 +233,40 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
     if (!task) return refuse(STALE);
     // A retry goes to the machine the job names.
     await tx.update(jobs).set({ target_machine_id: target }).where(and(eq(jobs.id, jobId("board", id)), or(isNull(jobs.machine_id), eq(jobs.stage, "failed"))));
-    if (task.status === "ready") {
-      await closeClaims(tx, id);
-      await tx.insert(intents).values(await claimIntent(tx, task));
-    }
+    if (task.status === "ready") await reclaim(tx, task);
     return { ok: true, message: `Saved ${task.key}.${target === picked ? "" : assignee ? DROPPED : " Nobody has it, so it no longer names a machine."}` };
+  });
+}
+
+/**
+ * Takes the edited GitHub issue's new title and description, which lib/issue-intake.ts noted beside the
+ * task. `edit` names the version the person saw, so one edited again since is not let in unread.
+ */
+export async function acceptIssueEdit(deps: TaskDeps, id: string, edit: unknown): Promise<TaskOutcome> {
+  const me = await worker(deps);
+  if (!me) return refuse(REFUSED.work);
+  const seen = z.uuid().safeParse(edit);
+  if (!seen.success) return refuse(STALE);
+  return deps.db.transaction(async (tx) => {
+    const running = await runnerHas(tx, id);
+    // Before saying a runner has it, so someone else's task answers as a missing one does.
+    const found = await lockTask(tx, id, me);
+    if (!found.ok) return found;
+    if (running) return refuse(RUNNING);
+    const before = found.task;
+    if (!EDITABLE.includes(before.status)) return refuse(STALE);
+    const pending = before.issue_edit;
+    if (pending?.id !== seen.data) return refuse("The GitHub issue changed again since this page loaded. Read the new text first.");
+    const missing = before.status === "ready" ? missingToStart({ ...before, description: pending.description }) : [];
+    if (missing.length > 0) return refuse(`It is waiting for a runner, so it has to say enough to start. ${missing.join(" ")}`);
+    const { title, description, at } = pending;
+    const [task] = await tx
+      .update(tasks)
+      .set({ title, description, issue_text: { title, description, at }, issue_edit: null, updated_at: sql`now()` })
+      .where(eq(tasks.id, id))
+      .returning();
+    if (task!.status === "ready") await reclaim(tx, task!);
+    await tx.insert(taskComments).values({ id: `${id}:accepted:${randomUUID()}`, task_id: id, author: me.user.email, body: "Accepted the GitHub issue's new text." });
+    return { ok: true, message: `${task!.key} has the issue's new text.` };
   });
 }

@@ -13,14 +13,15 @@ process.env.FACTORY_OWNER_EMAILS = OWNER;
 const { desc, eq } = await import("drizzle-orm");
 const { default: ingestFunction } = await import("../functions/ingest/index");
 const { db } = await import("../db/client");
-const { intents, jobs, repoSettings, taskComments, tasks } = await import("../db/schema");
+const { intents, jobs, projects, repoSettings, taskComments, tasks } = await import("../db/schema");
+const { REFUSED } = await import("../lib/auth/roles");
 const { ensureFactoryLabel, labeledIssues } = await import("../lib/github/issues");
 const { applyIssueChange, issueChange, reconcileIssues } = await import("../lib/issue-intake");
 const { newJobSchema } = await import("../lib/new-job-schema");
 const { readRegistry } = await import("../lib/repositories");
 const { SOURCES } = await import("../lib/sources");
 const { jobId } = await import("../lib/sources/shapes");
-const { cancelTask, editTask, startTask } = await import("../lib/task-actions");
+const { acceptIssueEdit, cancelTask, editTask, startTask } = await import("../lib/task-actions");
 const { issueRef, taskBrief, taskRepo } = await import("../lib/tasks");
 const { linearJob } = await import("./fixtures");
 const { syncIssues } = await import("../runner/issues");
@@ -33,9 +34,10 @@ const repoRow = (repo: string, over: object = {}) => ({ repo, updated_at: at, up
 await db.insert(repoSettings).values([repoRow("o/default", { is_default: true }), repoRow(REPO), repoRow("o/off", { enabled: false })]);
 
 const urlOf = (n: number, repo = REPO) => `https://github.com/${repo}/issues/${n}`;
-const delivery = (action: string, n: number, over: { repo?: string; labels?: string[]; label?: string; title?: string; body?: string | null; state?: string; updatedAt?: string } = {}) => ({
+const delivery = (action: string, n: number, over: { repo?: string; labels?: string[]; label?: string; title?: string; body?: string | null; state?: string; updatedAt?: string; changes?: { title?: { from: string }; body?: { from?: string | null } } } = {}) => ({
   action,
   ...(over.label && { label: { name: over.label } }),
+  ...(over.changes && { changes: over.changes }),
   issue: {
     html_url: urlOf(n, over.repo),
     title: over.title ?? `Issue ${n}`,
@@ -69,7 +71,9 @@ assert.equal(issueChange("issues", { action: "created", installation: { id: 7 } 
 assert.equal(issueChange("pull_request", labeled(1)), null);
 assert.equal(issueChange("issues", delivery("labeled", 1, { label: "bug" })), null, "adding another label to a labelled issue does nothing");
 assert.equal(issueChange("issues", delivery("opened", 1, { labels: ["bug"] })), null);
-assert.equal(issueChange("issues", delivery("edited", 1)), null, "an edit is not copied, so its author can't change what was reviewed");
+assert.equal(issueChange("issues", delivery("edited", 1))?.kind, "edit", "an edit is noted, never imported");
+assert.equal(issueChange("issues", delivery("edited", 1, { labels: ["bug"] })), null);
+assert.equal(issueChange("issues", delivery("edited", 1, { state: "closed" })), null);
 assert.equal(issueChange("issues", labeled(1, { state: "closed" })), null, "labelling a closed issue does nothing");
 assert.equal(issueChange("issues", labeled(1, { label: "Factory" }))?.kind, "import", "labels match in any case");
 assert.equal(issueChange("issues", delivery("unlabeled", 1, { label: "bug" })), null);
@@ -240,6 +244,136 @@ try {
   const both = await Promise.all([post(delivery("reopened", 20)), post(delivery("reopened", 20))]);
   assert.deepEqual(both.map((r) => r.task).filter(Boolean), ["reopened"]);
   assert.deepEqual((await rounds()).map((t) => [t.issue_round, t.status]), [[1, "done"], [2, "done"], [3, "backlog"]]);
+}
+
+// An edited issue is shown beside its task, which takes the new text only when a person accepts it
+{
+  const user = async () => ({ email: OWNER, emailVerified: true });
+  const deps = { db, user, newJob: { harnesses: async () => null, registry: () => readRegistry(db) } } as never;
+  const t = (minute: number) => `2021-01-01T00:${String(minute).padStart(2, "0")}:00Z`;
+  const ORIGINAL = "line one\nline two";
+  const add = async (n: number) => {
+    assert.equal((await post(labeled(n, { body: ORIGINAL, updatedAt: t(0) }))).task, "imported");
+    return (await byIssue(n))!;
+  };
+  const edit = async (n: number, body: string, minute: number, over: Parameters<typeof delivery>[2] = {}) =>
+    (await post(delivery("edited", n, { body, updatedAt: t(minute), changes: { body: { from: ORIGINAL } }, ...over }))).task;
+  const textOf = async (n: number) => {
+    const task = (await byIssue(n))!;
+    return [task.title, task.description, task.issue_edit?.description ?? null];
+  };
+  const commentsOf = async (id: string) => (await db.select().from(taskComments).where(eq(taskComments.task_id, id))).map((c) => [c.author, c.body]);
+  const listed = (n: number, body: string) => ({ repo: REPO, url: urlOf(n), title: `Issue ${n}`, body, author: "reporter", labels: ["factory"] });
+  const read = (n: number, body: string) => reconcileIssues(db, REPO, [listed(n, body)], { complete: false, readAt: new Date() });
+
+  // Noted, not copied
+  const first = await add(30);
+  assert.deepEqual([first.issue_text, first.issue_edit], [{ title: "Issue 30", description: ORIGINAL, at: t(0) }, null]);
+  assert.equal(await edit(30, "Also this", 2), "edited");
+  assert.deepEqual(await textOf(30), ["Issue 30", ORIGINAL, "Also this"]);
+  const older = (await byIssue(30))!.issue_edit!;
+  assert.deepEqual([older.title, older.at], ["Issue 30", t(2)]);
+  assert.equal((await byIssue(30))!.updated_at.getTime(), first.updated_at.getTime(), "a note leaves the task's place among withdrawals and rounds");
+
+  // A second edit outdates what the person saw
+  assert.equal(await edit(30, "Third", 3), "edited");
+  const newer = (await byIssue(30))!.issue_edit!;
+  assert.notEqual(newer.id, older.id);
+  assert.equal((await acceptIssueEdit(deps, first.id, older.id)).ok, false);
+  assert.equal((await acceptIssueEdit(deps, first.id, undefined)).ok, false);
+  assert.deepEqual([await textOf(30), await commentsOf(first.id)], [["Issue 30", ORIGINAL, "Third"], []]);
+  assert.equal(await edit(30, "Also this", 2), undefined, "an older delivery sent again is ignored");
+  assert.equal(await edit(30, "Third", 4), undefined);
+  assert.equal((await byIssue(30))!.issue_edit!.id, newer.id, "the same text keeps its id");
+
+  // Edited back
+  assert.equal(await edit(30, ORIGINAL, 5), undefined);
+  assert.deepEqual([(await byIssue(30))!.issue_edit, (await byIssue(30))!.issue_text?.at], [null, t(5)]);
+  assert.equal(await edit(30, "Third", 3), undefined, "nor does one from before it was edited back");
+  assert.equal(await edit(30, "line one\r\nline two\r\n  ", 6), undefined, "line endings and outer space are no edit");
+  assert.equal((await byIssue(30))!.issue_edit, null);
+
+  // Accepted
+  await db.update(tasks).set({ kind: "feature", done_when: "It works", assignee: OWNER }).where(eq(tasks.id, first.id));
+  assert.equal(await edit(30, "New words", 7, { title: "New title" }), "edited");
+  const pending = (await byIssue(30))!.issue_edit!;
+  const accepted = await acceptIssueEdit(deps, first.id, pending.id);
+  assert.ok(accepted.ok, accepted.message);
+  const now = (await byIssue(30))!;
+  assert.deepEqual([now.title, now.description, now.issue_edit, now.issue_text], ["New title", "New words", null, { title: "New title", description: "New words", at: t(7) }]);
+  assert.deepEqual([now.status, now.kind, now.done_when, now.assignee], ["backlog", "feature", "It works", OWNER]);
+  assert.deepEqual(await commentsOf(first.id), [[OWNER, "Accepted the GitHub issue's new text."]]);
+  assert.equal((await acceptIssueEdit(deps, first.id, pending.id)).ok, false, "accepted once");
+
+  // A task from before issue_text was kept
+  const legacy = await add(31);
+  await db.update(tasks).set({ issue_text: null }).where(eq(tasks.id, legacy.id));
+  await read(31, "Changed");
+  assert.equal((await post(labeled(31, { body: "Changed", updatedAt: t(1) }))).task, undefined);
+  assert.deepEqual([(await byIssue(31))!.issue_text, (await byIssue(31))!.issue_edit], [null, null], "without the delivery's earlier text there is nothing to compare with");
+  assert.equal(await edit(31, "Changed", 2), "edited");
+  assert.deepEqual((await byIssue(31))!.issue_text, { title: "Issue 31", description: ORIGINAL, at: null });
+  await db.update(tasks).set({ issue_text: null, issue_edit: null }).where(eq(tasks.id, legacy.id));
+  assert.equal(await edit(31, ORIGINAL, 3, { title: "Retitled", changes: { title: { from: "Issue 31" } } }), "edited", "a field that did not change was as it is");
+  assert.deepEqual((await byIssue(31))!.issue_text, { title: "Issue 31", description: ORIGINAL, at: null });
+  assert.equal(await edit(31, "Filled in", 4, { changes: { body: {} } }), "edited");
+
+  // Missed deliveries
+  const missed = await add(32);
+  assert.deepEqual(await read(32, "Missed edit"), { imported: 0, withdrawn: 0 });
+  assert.deepEqual(await textOf(32), ["Issue 32", ORIGINAL, "Missed edit"]);
+  const found = (await byIssue(32))!.issue_edit!;
+  await read(32, "Missed edit");
+  assert.equal((await byIssue(32))!.issue_edit!.id, found.id, "a second read keeps the id");
+  assert.equal((await post(labeled(32, { body: "Relabelled", updatedAt: new Date(Date.now() + 60_000).toISOString() }))).task, "edited", "labelling a task that is still open notes the text too");
+  assert.deepEqual(await textOf(32), ["Issue 32", ORIGINAL, "Relabelled"]);
+
+  // A task edited on the Board is not an edited issue
+  await db.update(tasks).set({ issue_edit: null }).where(eq(tasks.id, missed.id));
+  assert.ok((await editTask(deps, missed.id, { title: "Ours", description: "Rewritten here", repo: REPO })).ok);
+  await read(32, ORIGINAL);
+  assert.equal((await byIssue(32))!.issue_edit, null);
+
+  // Nothing to note
+  const quiet = await add(33);
+  assert.equal(await edit(33, "Unlabelled", 2, { labels: [] }), undefined);
+  await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, quiet.id));
+  assert.equal(await edit(33, "After done", 3), undefined);
+  assert.equal((await byIssue(33))!.issue_edit, null);
+  assert.equal(await edit(39, "No task", 2), undefined);
+  assert.equal(await byIssue(39), undefined, "an edit never files a task");
+
+  // Waiting for a runner: the claim is asked for again
+  const waiting = await add(34);
+  await db.update(tasks).set({ kind: "bug", done_when: "It works" }).where(eq(tasks.id, waiting.id));
+  assert.ok((await startTask(deps, waiting.id)).ok);
+  const claims = () => db.select().from(intents).where(eq(intents.job_id, jobId("board", waiting.id)));
+  const [asked] = await claims();
+  await edit(34, "", 2);
+  assert.equal((await acceptIssueEdit(deps, waiting.id, (await byIssue(34))!.issue_edit!.id)).ok, false, "it still has to say enough to start");
+  await edit(34, "Before it runs", 3);
+  assert.ok((await acceptIssueEdit(deps, waiting.id, (await byIssue(34))!.issue_edit!.id)).ok);
+  const after = await claims();
+  assert.equal(after.find((i) => i.id === asked!.id)!.result, "the task changed");
+  assert.equal(after.filter((i) => i.handled_at === null).length, 1);
+  assert.deepEqual([(await byIssue(34))!.status, (await byIssue(34))!.description], ["ready", "Before it runs"]);
+
+  // Running
+  const running = await add(35);
+  await db.update(tasks).set({ status: "in_progress" }).where(eq(tasks.id, running.id));
+  await db.insert(jobs).values({ ...linearJob("y", running.key, { repo: REPO, stage: "pr" }), id: jobId("board", running.id), source: "board", external_id: running.id, writeback: { kind: "board", taskId: running.id } as never, source_state: { announced: true, overrides: running.overrides } as never });
+  assert.equal(await edit(35, "Too late", 2), "edited");
+  assert.deepEqual(await acceptIssueEdit(deps, running.id, (await byIssue(35))!.issue_edit!.id), { ok: false, message: "A runner is working on this task. Stop it first." });
+  assert.deepEqual(await textOf(35), ["Issue 35", ORIGINAL, "Too late"]);
+
+  // Someone who only looks
+  await db.insert(projects).values({ id: "p", name: "P", updated_by: OWNER });
+  await db.update(repoSettings).set({ project_id: "p" }).where(eq(repoSettings.repo, REPO));
+  const seen = await add(36);
+  await edit(36, "For a member", 2);
+  const viewer = async () => ({ email: "viewer@example.com", emailVerified: true, access: { admin: false, projects: [{ id: "p", name: "P", role: "viewer", canMerge: false }] } });
+  assert.deepEqual(await acceptIssueEdit({ ...(deps as object), user: viewer } as never, seen.id, (await byIssue(36))!.issue_edit!.id), { ok: false, message: REFUSED.work });
+  assert.deepEqual(await textOf(36), ["Issue 36", ORIGINAL, "For a member"]);
 }
 console.log("issue intake regressions passed");
 process.exit(0);
