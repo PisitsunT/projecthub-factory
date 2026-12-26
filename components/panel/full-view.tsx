@@ -3,7 +3,7 @@
 import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { fullViewHref } from "@/lib/run-links";
 import { isTyping } from "./panel-shell";
@@ -19,6 +19,14 @@ export function useFullView(): FullView {
 }
 
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** Esc anywhere in a form leaves it, a field included, unless an open list, menu or dialog has the key. */
+export const leaveOnEscape = (leave: () => void) => (e: ReactKeyboardEvent) => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+  if (e.target instanceof Element && e.target.closest(OVERLAY)) return;
+  e.preventDefault();
+  leave();
+};
 
 /** Esc in full view goes back to the side panel, unless a field, dialog or menu has the key. */
 export function useEscapeToSidePanel({ full, toggleHref }: FullView) {

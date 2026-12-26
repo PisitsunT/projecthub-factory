@@ -64,7 +64,7 @@ export function useTaskImages(form: TaskForm) {
       const id = crypto.randomUUID();
       setImages((current) => [...current, { id, name: file.name, preview: URL.createObjectURL(file), status: "uploading" }]);
       void uploadImage(file).then((outcome) => {
-        // The dialog was closed or reopened while this uploaded; the image belongs to a draft that is gone.
+        // The form was filed or cleared while this uploaded; the image belongs to a draft that is gone.
         if (form.getValues("requestId") !== draft) return;
         if (outcome.ok) {
           const description = form.getValues("description").trimEnd();

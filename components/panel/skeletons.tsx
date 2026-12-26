@@ -117,10 +117,10 @@ export function PanelPageSkeleton({ view }: { view: PanelView }) {
   );
 }
 
-/** The run detail side panel while its agents, events and timeline load; `controls` keep full view and close working meanwhile. */
-export function RunDetailSkeleton({ controls }: { controls?: ReactNode }) {
+/** The side panel while a run's or a task's own feeds load; `controls` keep full view and close working meanwhile. */
+export function DetailSkeleton({ label, controls }: { label: string; controls?: ReactNode }) {
   return (
-    <div aria-busy="true" aria-label="Loading run" className="flex min-h-0 flex-col gap-6 border-l bg-card px-4.5 py-4">
+    <div aria-busy="true" aria-label={label}className="flex min-h-0 flex-col gap-6 border-l bg-card px-4.5 py-4">
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <Skeleton className="h-3 w-40" />

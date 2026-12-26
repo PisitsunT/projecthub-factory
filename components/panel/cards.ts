@@ -12,7 +12,7 @@ import { mergeDecisionSchema, type MergeDecision } from "@/lib/merge-decision";
 import { sourceLink, type JobId } from "@/lib/sources/shapes";
 import { parseStop, stopView, type StopView } from "@/lib/stop";
 import { groupBy } from "./format";
-import { jobsHref, type JobView } from "./job-view";
+import { jobsHref, taskHref, type JobView } from "./job-view";
 
 /** One board card: a claimed job, or a staged run whose job the factory never claimed. */
 export type BoardCard = {
@@ -113,11 +113,15 @@ export function harnessLine(harness: CardHarness) {
   }
 }
 
-/** What a card opens: its latest run, else its Board task, which has Stop before there is a run; null for neither. */
-export function cardHref(card: Pick<BoardCard, "latest" | "sourceLink">, view: JobView, archived = false) {
+/** What a card opens beside it: its latest run, else its Board task, which has Stop before there is a run; null for neither. */
+export function cardHref(card: Pick<BoardCard, "jobKey" | "latest" | "sourceLink">, view: JobView, archived = false) {
   if (card.latest) return jobsHref(view, card.latest.session_id, archived);
-  return card.sourceLink?.href.startsWith("/") ? card.sourceLink.href : null;
+  return card.jobKey && card.sourceLink?.href.startsWith("/") ? taskHref(view, card.jobKey, { archived }) : null;
 }
+
+/** Whether what is open beside the cards is this one's: `selected` is a run's session id or a task's key. */
+export const isOpenCard = (card: Pick<BoardCard, "jobKey" | "runs">, selected: string | undefined) =>
+  selected !== undefined && (card.jobKey === selected || card.runs.some((r) => r.session_id === selected));
 
 /** A tracked job in pr waits on a merge decision; a merged one shows the factory's watch on main. */
 export const showsDecision = (card: Pick<BoardCard, "stage" | "sourceLink" | "mergeDecision">) =>

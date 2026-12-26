@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { JOB_VIEW_COOKIE, MINE_COOKIE, parseJobView, parseMine } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
+import type { TaskFeeds } from "@/components/panel/task-detail";
 import { db } from "@/db/client";
 import {
   agentsOverviewQuery,
@@ -18,6 +19,9 @@ import {
   sessionAgentsQuery,
   sessionEventsQuery,
   sessionStagesQuery,
+  taskCommentsQuery,
+  taskIdForKey,
+  taskQuery,
   tasksQuery,
 } from "@/lib/live-queries";
 import { assertMachineScope, assertScope, assertUser } from "@/lib/auth/server";
@@ -43,8 +47,13 @@ async function loadDetail(sessionId: string, { jobKey, jobId }: NonNullable<Awai
   return { sessionId, agents, events, stages, stagesPath, audit: auditFeed, evidence: evidenceFeed };
 }
 
+async function loadTask(id: string): Promise<TaskFeeds> {
+  const [task, comments] = await Promise.all([load(taskQuery(id)), load(taskCommentsQuery(id))]);
+  return { task, comments };
+}
+
 async function Panel({ view, searchParams }: { view: PanelView; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { run, job, view: rawView, repo, archived } = await searchParams;
+  const { run, job, task, view: rawView, repo, archived } = await searchParams;
   const sessionId = parseSessionId(typeof run === "string" ? run : undefined);
   const user = await assertUser();
   const scope = await assertScope();
@@ -52,6 +61,8 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
   const seen = sessionId ? await runJob(sessionId) : null;
   // Not awaited: the page streams while the run's own feeds load, and the side panel waits for them on its own.
   const detail = sessionId && seen ? { sessionId, data: loadDetail(sessionId, seen) } : undefined;
+  const taskId = view === "jobs" && !detail && typeof task === "string" ? await taskIdForKey(task) : undefined;
+  const openTask = taskId && typeof task === "string" ? { id: taskId, key: task, data: loadTask(taskId) } : undefined;
   const [jobs, tasks, runs, agents, machines, jar, registry, people, projects] = await Promise.all([
     load(jobsQuery(scope)),
     load(tasksQuery(scope)),
@@ -80,6 +91,7 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
       agents={agents}
       machines={machines}
       detail={detail}
+      openTask={openTask}
       inboxKey={typeof job === "string" ? parseJobKey(job) : undefined}
     />
   );

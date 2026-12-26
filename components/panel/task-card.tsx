@@ -13,10 +13,11 @@ import { isOnline } from "@/lib/machine";
 import { machineChoices, type MachineChoices, type PickableMachine } from "@/lib/machine-choices";
 import type { TaskOutcome } from "@/lib/task-actions";
 import { KIND_LABELS, missingToStart } from "@/lib/task-kinds";
-import { issueRef, TASK_LABELS, taskPath } from "@/lib/tasks";
+import { issueRef, TASK_LABELS } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
+import { taskHref } from "./job-view";
 import { useNow } from "./time";
 
 /** Runs one task action at a time and says how it went. */
@@ -117,11 +118,19 @@ export const pinnedTo = (task: Pick<TaskRow, "machine_id">, machines: ReadonlyMa
 /** What a task that was started waits for. */
 export const waitingFor = (machine: string | null) => (machine ? `Waiting for ${machine}` : TASK_LABELS.ready);
 
-/** A task no runner has claimed: its page on click, and Start while it is only written down. */
+export const cardClass = (selected: boolean, cursor = false) =>
+  cn(
+    "relative flex flex-col gap-1 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input",
+    cursor && "border-input bg-accent/60",
+    selected && "border-primary ring-1 ring-primary",
+  );
+
+/** A task no runner has claimed: opens beside the board on click, with Start while it is only written down. */
 export function TaskCard({
   task,
   machines,
   repoLabel,
+  selected,
   cursor,
   onFocus,
 }: {
@@ -129,6 +138,8 @@ export function TaskCard({
   machines: ReadonlyMap<string, MachineRow>;
   /** Shown only while more than one repo has jobs. */
   repoLabel?: string;
+  /** Open in the side panel. */
+  selected: boolean;
   /** The board's keys stand on it. */
   cursor: boolean;
   onFocus: () => void;
@@ -137,8 +148,8 @@ export function TaskCard({
   const issue = task.issue_url && issueRef(task.issue_url);
   const machine = pinnedTo(task, machines);
   return (
-    <div data-card={task.id} className={cn("relative flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left text-sm transition-colors hover:border-input", cursor && "border-input bg-accent/60")}>
-      <Link href={taskPath(key)} aria-label={`Open ${key}`} data-row={task.id} onFocus={onFocus} className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+    <div data-card={task.id} className={cn(cardClass(selected, cursor), "gap-1.5")}>
+      <Link href={taskHref("board", key)} scroll={false} aria-label={`Open ${key}`} aria-current={selected ? "true" : undefined}data-row={task.id} onFocus={onFocus} className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <div className="flex min-w-0 items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
         <span className="shrink-0 font-mono">{key}</span>
         {repoLabel && (
