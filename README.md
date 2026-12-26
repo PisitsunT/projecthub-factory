@@ -367,7 +367,7 @@ To add a repo, click **Add repository** on the Repositories page and pick one of
 
 The new repo also gets its child in the **Repository** label group. A repo you also want to run locally still needs `~/.config/projecthub-factory/bin/factory-runner add-repo` or `bun scripts/install-target.ts` on the runner Mac ([Add your repo](#add-your-repo)), unless that machine [adds repos itself](#let-the-runner-add-repos). [docs/operations.md](docs/operations.md#onboarding-a-repository) has the details.
 
-The Jobs page and the Inbox have a repository filter in the header. It is kept in `?repo=owner/name` and remembered for the next visit. Cards and rows show their repo once more than one repo has jobs.
+The Jobs page and the Inbox have a repository filter in the bar over the list. It is kept in `?repo=owner/name` and remembered for the next visit. On the Jobs page, cards and rows show their repo once more than one repo has jobs; the Inbox always shows it.
 
 ## Use it
 

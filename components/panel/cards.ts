@@ -141,7 +141,7 @@ export function jobEvidenceLine(job: Pick<JobRow, "evidence" | "attempt" | "stag
 
 const stagedAt = (run: RunRow) => run.stage_at?.getTime() ?? 0;
 
-const prNumberOf = (url: string | null) => Number(url?.match(/\/pull\/(\d+)/)?.[1]) || null;
+export const prNumberOf =(url: string | null) => Number(url?.match(/\/pull\/(\d+)/)?.[1]) || null;
 
 function cardStop(job: JobRow): BoardCard["stop"] {
   const view = stopView(job.stop, runsOn(job)?.kind === "modal");

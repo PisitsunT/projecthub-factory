@@ -1,154 +1,150 @@
 "use client";
 
-import { ExternalLinkIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronDownIcon, ChevronUpIcon, ExternalLinkIcon } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { usePathname, useSearchParams } from "next/navigation";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { JobRow } from "@/db/schema";
 import { parseAssessment } from "@/lib/assessment";
-import { INBOX_LABELS, inboxItems, inboxReason, type InboxItem, type InboxKind } from "@/lib/inbox";
-import { stopLine, stopView } from "@/lib/stop";
+import { branchTitle } from "@/lib/base-branch";
+import { INBOX_LABELS, inboxReason, type InboxItem, type InboxKind } from "@/lib/inbox";
 import { AUTONOMY_LABELS, type ReviewSummary } from "@/lib/merge-decision";
+import { repoName } from "@/lib/repo-name";
 import { sourceLink } from "@/lib/sources/shapes";
+import { stopLine, stopView } from "@/lib/stop";
 import { cn } from "@/lib/utils";
-import type { BoardCard } from "./cards";
-import { Screenshots } from "./screenshots";
-import { EvidenceSummaryList } from "./evidence";
-import { InboxActions } from "./inbox-actions";
+import { useMe } from "./access";
+import { jobEvidenceLine, prNumberOf, type BoardCard } from "./cards";
+import { currentEvidence, EvidenceChecks } from "./evidence";
 import { FullViewToggle, useEscapeToSidePanel, type FullView } from "./full-view";
+import { InboxActions } from "./inbox-actions";
+import { draftsOf, hasDraft, itemId, sendFromInbox, useInboxSends, type Sent } from "./inbox-sends";
 import { jobsHref } from "./job-view";
-import { Confidence } from "./merge-decision";
+import { NoMatch } from "./list-page";
 import { useRowKeys } from "./row-keys";
+import { Screenshots } from "./screenshots";
 import { ShortTime } from "./time";
+import { useUnsaved } from "./unsaved";
 
-const KIND_DOT: Record<InboxKind, string> = {
-  question: "bg-warning",
-  revert_failed: "bg-destructive",
-  handover: "bg-primary",
-  failed: "bg-destructive",
-  stop_unconfirmed: "bg-warning",
-};
+export type Item = InboxItem<JobRow>;
 
-const itemHref = (key: string) => `/inbox?job=${encodeURIComponent(key)}`;
+/** The list's groups, in the order lib/inbox.ts sorts its items in. */
+const GROUPS = [
+  { label: "Blocking work", tone: "text-warning", kinds: ["question", "revert_failed", "stop_unconfirmed"] },
+  { label: "To review", tone: "text-muted-foreground", kinds: ["handover"] },
+  { label: "Failed", tone: "text-muted-foreground", kinds: ["failed"] },
+] as const satisfies readonly { label: string; tone: string; kinds: readonly InboxKind[] }[];
 
-type Item = InboxItem<JobRow>;
+const KIND: Record<InboxKind, string> = { ...INBOX_LABELS, handover: "Review" };
 
-function Row({
-  item,
-  open,
-  cursor,
-  onFocus,
-  repoLabels,
-}: {
-  item: Item;
-  open: boolean;
-  cursor: boolean;
-  onFocus: () => void;
-  repoLabels: ReadonlyMap<string, string> | undefined;
-}) {
-  const { job, kind } = item;
+/** The page moves on to another item by itself, so a click meant for the last one's buttons does nothing on the next for this long. */
+const SETTLE_MS = 500;
+
+/** A link to an item, or to the list. Everything it needs is on the page, so it opens without asking the server. */
+function ItemLink({ href, ...props }: ComponentProps<typeof Link> & { href: string }) {
   return (
     <Link
-      href={itemHref(job.key)}
+      {...props}
+      href={href}
       scroll={false}
-      data-row={job.key}
-      onFocus={onFocus}
-      aria-current={open ? "true" : undefined}
-      className={cn(
-        "relative flex h-9 w-full items-center gap-3 px-4 text-left outline-none transition-colors duration-150 hover:bg-accent/60 focus-visible:bg-accent @3xl:px-5",
-        open ? "bg-accent" : cursor && "bg-accent/60",
-      )}
-    >
-      {cursor && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-foreground" />}
-      <span className={cn("size-2 shrink-0 rounded-full", KIND_DOT[kind])} />
-      <span className="hidden w-24 shrink-0 truncate font-mono text-xs text-muted-foreground @lg:block">{job.key}</span>
-      <span className="min-w-0 flex-1 truncate">{job.title}</span>
-      {repoLabels && <span className="hidden w-28 shrink-0 truncate text-xs text-muted-foreground @2xl:block">{repoLabels.get(job.repo)}</span>}
-      <span className="hidden w-32 shrink-0 truncate text-xs text-muted-foreground @sm:block @xl:w-56 @3xl:w-72">{inboxReason(item)}</span>
-      <span className="hidden w-36 shrink-0 truncate text-xs text-muted-foreground @2xl:block">{INBOX_LABELS[kind]}</span>
-      <span className="hidden w-12 shrink-0 text-right text-xs text-muted-foreground tabular-nums @md:block">
-        <ShortTime date={item.at} />
-      </span>
-    </Link>
+      prefetch={false}
+      onNavigate={(event) => {
+        event.preventDefault();
+        window.history.pushState(null, "", href);
+      }}
+    />
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+const who = (email: string, me: string) => (email === me ? "you" : email.split("@")[0]);
+
+function Row({ item, href, open, cursor, onFocus, sent }: { item: Item; href: string; open: boolean; cursor: boolean; onFocus: () => void; sent: Sent | undefined }) {
+  const { job, kind } = item;
+  const me = useMe();
   return (
-    <>
-      <Separator />
-      <section className="flex flex-col gap-2 px-4.5 py-3.5">
-        <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>
-        {children}
-      </section>
-    </>
+    <li className="border-b">
+      <ItemLink
+        href={href}
+        data-row={job.key}
+        onFocus={onFocus}
+        aria-current={open ? "true" : undefined}
+        className={cn(
+          "relative flex flex-col gap-0.5 px-4 py-2.5 outline-none transition-colors duration-150 hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          open ? "bg-accent" : cursor && "bg-accent/60",
+          sent?.busy && "opacity-60",
+        )}
+      >
+        {(open || cursor) && <span aria-hidden className={cn("absolute inset-y-0 left-0 w-0.5", cursor ? "bg-foreground" : "bg-muted-foreground")} />}
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate font-medium">{job.title}</span>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <ShortTime date={item.at} />
+          </span>
+        </span>
+        <span className={cn("line-clamp-2 text-sm wrap-anywhere", sent?.error ? "text-destructive-foreground" : "text-muted-foreground")}>
+          {sent?.busy ? (sent.busy.state === "done" ? "Done." : "Sent. Waiting for the runner…") : (sent?.error ?? inboxReason(item))}
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{[KIND[kind], job.key, repoName(job.repo), job.person && who(job.person, me)].filter(Boolean).join(" · ")}</span>
+      </ItemLink>
+    </li>
   );
 }
 
-function Why({ item }: { item: Item }) {
-  const { kind, job, decision } = item;
+/** Why the item is here: what to read first, and what goes with it in small. */
+function why({ kind, job, decision }: Item): { main: string; more?: ReactNode } {
   switch (kind) {
     case "question":
-      return <p className="whitespace-pre-wrap">{job.question ?? job.stage_summary}</p>;
+      return { main: job.question ?? job.stage_summary ?? "The agent is waiting on an answer." };
     case "failed": {
       const stop = stopView(job.stop, job.execution === "modal");
-      return (
-        <div className="flex flex-col gap-1">
-          <p className="whitespace-pre-wrap">{job.stage_summary ?? "The job failed without a summary."}</p>
-          {stop?.kind === "stopping" && <p className="text-xs text-muted-foreground">{stopLine(stop)}</p>}
-        </div>
-      );
+      return { main: job.stage_summary ?? "The job failed without a summary.", more: stop?.kind === "stopping" && stopLine(stop) };
     }
     case "stop_unconfirmed":
-      return (
-        <Alert variant="warning">
-          <AlertTitle>Stop not confirmed — check the thread in T3</AlertTitle>
-          <AlertDescription className="flex flex-col gap-1">
-            <span>{inboxReason(item)}</span>
-            <span>
-              Open the run, then Open in T3, and stop the thread there if it still works; then dismiss this. Retry stop asks T3 to interrupt it again. The label
-              can&apos;t retry the job until this is dismissed.
-            </span>
-          </AlertDescription>
-        </Alert>
-      );
+      return {
+        main: inboxReason({ kind, job, decision, at: job.updated_at }),
+        more: "Open the run, then Open in T3, and stop the thread there if it still works; then dismiss this. Retry stop asks T3 to interrupt it again. The label can't retry the job until this is dismissed.",
+      };
     case "revert_failed": {
       const watch = decision?.watch;
-      return (
-        <Alert variant="error">
-          <AlertTitle>Main went red after the factory merged this, and the revert failed</AlertTitle>
-          <AlertDescription className="flex flex-col gap-1">
-            {watch?.reason && <span>{watch.reason}</span>}
-            {watch && watch.failed.length > 0 && <span>Failed on {decision?.merged?.base ?? "main"}: {watch.failed.join(", ")}</span>}
-            {watch?.revertPr && (
-              <a href={watch.revertPr} target="_blank" rel="noreferrer" className="underline underline-offset-2">
-                Revert PR
+      const base = decision?.merged?.base ?? "main";
+      return {
+        main: `${branchTitle(base)} went red after the factory merged this, and the revert failed.`,
+        more: watch && (
+          <>
+            {watch.failed.length > 0 && <span>Failed on {base}: {watch.failed.join(", ")}.</span>}
+            {watch.reason && <span>Why the revert failed: {watch.reason}</span>}
+            {watch.revertPr && (
+              <a href={watch.revertPr} target="_blank" rel="noreferrer" className="w-fit underline underline-offset-2">
+                Revert pull request
               </a>
             )}
-          </AlertDescription>
-        </Alert>
-      );
+          </>
+        ),
+      };
     }
     case "handover": {
-      if (!decision) return <p className="text-muted-foreground">The runner hasn&apos;t looked at this pull request yet.</p>;
-      if (decision.autonomy === "off") return <p className="text-muted-foreground">Merging is off for {job.repo}, so every pull request waits for your review.</p>;
-      if (decision.outcome === "merge") return <p className="text-muted-foreground">Trial would merge it; under trial the factory never merges on its own.</p>;
-      return (
-        <div className="flex flex-col gap-1">
-          <ul className="list-disc pl-4">
-            {decision.reasons.map((r, i) => (
-              <li key={i}>{r}</li>
-            ))}
-          </ul>
-          <p className="text-xs text-faint">{AUTONOMY_LABELS[decision.autonomy]} · approving overrules the agent&apos;s and the policy&apos;s reasons</p>
-        </div>
-      );
+      if (!decision) return { main: "The runner hasn't looked at this pull request yet." };
+      if (decision.autonomy === "off") return { main: `Merging is off for ${repoName(job.repo)}, so every pull request waits for your review.` };
+      if (decision.outcome === "merge") return { main: "The factory would merge this. Under trial it never merges on its own." };
+      const [first, ...rest] = decision.reasons;
+      return {
+        main: first ?? "Ready for your review.",
+        more: (
+          <>
+            {rest.length > 0 && (
+              <ul className="list-disc pl-4">
+                {rest.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            )}
+            <span>{AUTONOMY_LABELS[decision.autonomy]} · approving overrules the agent&apos;s and the policy&apos;s reasons</span>
+          </>
+        ),
+      };
     }
     default: {
       const never: never = kind;
@@ -157,43 +153,11 @@ function Why({ item }: { item: Item }) {
   }
 }
 
-function Assessment({ job }: { job: JobRow }) {
-  const assessment = parseAssessment(job.merge_assessment);
-  if (!assessment) return null;
-  return (
-    <>
-      <Section title="Confidence">
-        <Confidence assessment={assessment} />
-      </Section>
-      {assessment.screenshots?.length ? (
-        <Section title="Screenshots">
-          <Screenshots job={job} assessment={assessment} />
-        </Section>
-      ) : null}
-      {assessment.notes && (
-        <Section title="Notes">
-          <p className="whitespace-pre-wrap">{assessment.notes}</p>
-        </Section>
-      )}
-      {assessment.assumptions.length > 0 && (
-        <Section title="Assumptions">
-          <ul className="list-disc pl-4">
-            {assessment.assumptions.map((a, i) => (
-              <li key={i}>{a}</li>
-            ))}
-          </ul>
-        </Section>
-      )}
-    </>
-  );
-}
-
 type Loaded = { kind: "loading" } | { kind: "ready"; review: ReviewSummary | null } | { kind: "failed"; message: string };
 
-/** The PR's files and Bugbot's findings, read on the server so the browser never calls GitHub. */
-function useReview(job: JobRow, wanted: boolean) {
+/** The PR's files and Bugbot's findings, read on the server so the browser never calls GitHub; again when `version` changes. */
+function useReview(job: JobRow, wanted: boolean, version: string) {
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
-  const head = job.stage_event_id;
   useEffect(() => {
     if (!wanted) return;
     const controller = new AbortController();
@@ -204,16 +168,40 @@ function useReview(job: JobRow, wanted: boolean) {
       })
       .catch((error: unknown) => controller.signal.aborted || setLoaded({ kind: "failed", message: String(error) }));
     return () => controller.abort();
-  }, [job.key, head, wanted]);
+  }, [job.key, wanted, version]);
   return loaded;
 }
 
-function bugbotLine(bugbot: ReviewSummary["bugbot"]) {
+type Tone = "success" | "destructive" | "warning" | "muted";
+
+const TONE: Record<Tone, string> = { success: "text-success", destructive: "text-destructive-foreground", warning: "text-warning", muted: "" };
+
+/** One fact in a line, with the rest folded under it. What isn't fine starts open. */
+function Fold({ label, tone = "muted", summary, children }: { label: string; tone?: Tone; summary: ReactNode; children?: ReactNode }) {
+  const line = (
+    <>
+      <span className="w-20 shrink-0 font-medium">{label}</span>
+      <span className={cn("min-w-0 flex-1 wrap-anywhere", TONE[tone])}>{summary}</span>
+    </>
+  );
+  if (!children) return <div className="flex gap-2 px-3 py-2 text-sm">{line}</div>;
+  return (
+    <details open={tone === "destructive" || tone === "warning"} className="group/fold text-sm">
+      <summary className="flex cursor-pointer list-none gap-2 px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+        {line}
+        <ChevronDownIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-open/fold:rotate-180 motion-reduce:transition-none" />
+      </summary>
+      <div className="px-3 pb-3 text-muted-foreground sm:pl-25">{children}</div>
+    </details>
+  );
+}
+
+function bugbotLine(bugbot: ReviewSummary["bugbot"]): { text: string; tone: Tone } {
   switch (bugbot.state) {
     case "pending":
-      return { text: "Bugbot hasn't finished its review.", tone: "text-muted-foreground" };
+      return { text: "Hasn't finished its review", tone: "muted" };
     case "failed":
-      return { text: "Bugbot didn't complete its review.", tone: "text-warning" };
+      return { text: "Didn't complete its review", tone: "warning" };
     case "reviewed": {
       const open = [
         bugbot.high && `${bugbot.high} high`,
@@ -221,8 +209,8 @@ function bugbotLine(bugbot: ReviewSummary["bugbot"]) {
         bugbot.low && `${bugbot.low} low`,
       ].filter(Boolean);
       const resolved = bugbot.resolved ? ` · ${bugbot.resolved} resolved` : "";
-      if (open.length === 0) return { text: `No open findings${resolved}`, tone: "text-success" };
-      return { text: `${open.join(", ")} unresolved${resolved}`, tone: bugbot.high || bugbot.medium ? "text-destructive" : "text-muted-foreground" };
+      if (open.length === 0) return { text: `No open findings${resolved}`, tone: "success" };
+      return { text: `${open.join(", ")} unresolved${resolved}`, tone: bugbot.high || bugbot.medium ? "destructive" : "warning" };
     }
     default: {
       const never: never = bugbot.state;
@@ -231,23 +219,20 @@ function bugbotLine(bugbot: ReviewSummary["bugbot"]) {
   }
 }
 
-function Review({ loaded, prUrl }: { loaded: Loaded; prUrl: string }) {
+function ReviewFolds({ loaded, prUrl }: { loaded: Loaded; prUrl: string }) {
   if (loaded.kind === "loading") {
     return (
-      <Section title="Changes">
-        <div className="flex flex-col gap-1.5">
-          <Skeleton className="h-4 w-2/3" />
-          <Skeleton className="h-4 w-1/2" />
-          <Skeleton className="h-4 w-3/5" />
-        </div>
-      </Section>
+      <>
+        <Fold label="Bugbot" summary={<Skeleton className="h-4 w-32" />} />
+        <Fold label="Files" summary={<Skeleton className="h-4 w-24" />} />
+      </>
     );
   }
   if (loaded.kind === "failed") {
     return (
-      <Section title="Changes">
-        <p className="text-muted-foreground">{loaded.message}</p>
-      </Section>
+      <Fold label="Files" tone="warning" summary="Could not be read">
+        {loaded.message}
+      </Fold>
     );
   }
   const review = loaded.review;
@@ -258,13 +243,17 @@ function Review({ loaded, prUrl }: { loaded: Loaded; prUrl: string }) {
   const files = `${prUrl}/files`;
   return (
     <>
-      <Section title="Bugbot">
-        <p className={bugbot.tone}>{bugbot.text}</p>
-      </Section>
-      <Section title={`Changed files · ${review.fileCount}`}>
-        <p className="text-xs text-muted-foreground">
-          <span className="text-success">+{added}</span> <span className="text-destructive">−{removed}</span> at{" "}
-          <span className="font-mono">{review.headSha.slice(0, 7)}</span>
+      <Fold label="Bugbot" tone={bugbot.tone} summary={bugbot.text} />
+      <Fold
+        label="Files"
+        summary={
+          <span className="tabular-nums">
+            {review.fileCount} changed, <span className="text-success">+{added}</span> <span className="text-destructive-foreground">−{removed}</span>
+          </span>
+        }
+      >
+        <p className="pb-1 text-xs">
+          At <span className="font-mono">{review.headSha.slice(0, 7)}</span>
         </p>
         <ul className="flex flex-col">
           {review.files.map((f) => (
@@ -273,141 +262,360 @@ function Review({ loaded, prUrl }: { loaded: Loaded; prUrl: string }) {
                 <span className="min-w-0 flex-1 truncate" title={f.path}>
                   {f.path}
                 </span>
-                <span className="shrink-0 tabular-nums text-success">+{f.additions}</span>
-                <span className="w-10 shrink-0 text-right tabular-nums text-destructive">−{f.deletions}</span>
+                <span className="shrink-0 text-success tabular-nums">+{f.additions}</span>
+                <span className="w-10 shrink-0 text-right text-destructive-foreground tabular-nums">−{f.deletions}</span>
               </a>
             </li>
           ))}
         </ul>
         {review.fileCount > review.files.length && (
-          <a href={files} target="_blank" rel="noreferrer" className="text-xs text-muted-foreground underline underline-offset-2">
+          <a href={files} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-2">
             and {review.fileCount - review.files.length} more on GitHub
           </a>
         )}
-      </Section>
+      </Fold>
     </>
   );
 }
 
-function Detail({ item, card, fullView }: { item: Item; card: BoardCard | undefined; fullView: FullView }) {
-  const { job, kind } = item;
+/** What to check before deciding, a line each. */
+function Facts({ item: { job, kind }, loaded }: { item: Item; loaded: Loaded | null }) {
+  const evidence = kind === "handover" ? jobEvidenceLine(job) : null;
+  const checks = evidence && currentEvidence(job);
+  const assessment = parseAssessment(job.merge_assessment);
+  const assumptions = assessment?.assumptions ?? [];
+  if (!evidence && !assessment && !(loaded && job.pr_url)) return null;
+  return (
+    <div className="divide-y rounded-lg border">
+      {evidence && (
+        <Fold label="Checks" tone={evidence.tone} summary={evidence.text}>
+          {checks && <EvidenceChecks summary={checks} />}
+        </Fold>
+      )}
+      {assessment && (
+        <Fold label="Agent" tone={assessment.confidence.confident ? "success" : "destructive"} summary={assessment.confidence.confident ? "Confident" : "Not confident"}>
+          <p className="whitespace-pre-wrap wrap-anywhere">
+            {assessment.confidence.confident ? "It built what the issue asked for and showed that it works." : (assessment.confidence.reason ?? "No reason given.")}
+          </p>
+        </Fold>
+      )}
+      {loaded && job.pr_url && <ReviewFolds loaded={loaded} prUrl={job.pr_url} />}
+      {(assessment?.notes || assumptions.length > 0) && (
+        <Fold label="Notes" summary={assumptions.length === 0 ? "From the agent" : assumptions.length === 1 ? "1 assumption" : `${assumptions.length} assumptions`}>
+          <div className="flex flex-col gap-2 wrap-anywhere">
+            {assessment?.notes && <p className="whitespace-pre-wrap">{assessment.notes}</p>}
+            {assumptions.length > 0 && (
+              <ul className="list-disc pl-4">
+                {assumptions.map((a, i) => (
+                  <li key={i}>{a}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Fold>
+      )}
+    </div>
+  );
+}
+
+const META_LINK = "inline-flex items-center gap-1 underline underline-offset-2 hover:text-foreground";
+
+type Places = { at: number; of: number; previous: string | null; next: string | null };
+
+function Detail({
+  item,
+  card,
+  fullView,
+  places,
+  backHref,
+  sent,
+  onSent,
+}: {
+  item: Item;
+  card: BoardCard | undefined;
+  fullView: FullView;
+  /** Where it is in the list; null when the filters leave it out. */
+  places: Places;
+  backHref: string;
+  sent: Sent | undefined;
+  onSent: () => void;
+}) {
+  const { job, kind, decision } = item;
+  const me = useMe();
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, []);
   useEscapeToSidePanel(fullView);
+  const id = itemId(item);
   const link = sourceLink(job);
   const wantsReview = kind !== "question" && job.pr_url !== null;
-  const loaded = useReview(job, wantsReview);
+  // A refused merge often means the head moved, so what it shows is read again.
+  const loaded = useReview(job, wantsReview, [job.stage_event_id, decision?.headSha, sent?.error].join());
   const review = loaded.kind === "ready" ? loaded.review : null;
+  const assessment = parseAssessment(job.merge_assessment);
+  const { main, more } = why(item);
+  const number = prNumberOf(job.pr_url);
+  const width = cn(fullView.full && "mx-auto w-full max-w-3xl");
   return (
-    <aside aria-label={`${job.key} details`} className={cn("flex min-h-0 min-w-0 flex-col bg-card", !fullView.full && "border-l")}>
-      <ScrollArea className="min-h-0 flex-1">
-        <div className={cn(fullView.full && "mx-auto w-full max-w-3xl")}>
-          <div className="flex flex-col gap-2 px-4.5 py-4">
-            <div className="flex items-center justify-between font-mono text-xs text-faint">
-              <span>{job.key}</span>
-              <span className="flex items-center gap-0.5">
-                <FullViewToggle {...fullView} />
-                <Button render={<Link href="/inbox" scroll={false} />} variant="ghost" size="icon-sm" aria-label="Close">
-                  <XIcon />
-                </Button>
-              </span>
-            </div>
-            <h2 className="text-base font-semibold">{job.title}</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="gap-1.5 rounded-md font-normal">
-                <span className={cn("size-1.5 rounded-full", KIND_DOT[kind])} />
-                {INBOX_LABELS[kind]}
-              </Badge>
-              <span className="text-muted-foreground">{job.repo}</span>
-              <span className="ml-auto flex flex-wrap gap-2">
-                {card?.latest && (
-                  <Button render={<Link href={jobsHref("list", card.latest.session_id)} scroll={false} />} variant="ghost" size="sm">
-                    Run
-                  </Button>
-                )}
-                <Button render={<a href={link.href} target="_blank" rel="noreferrer" />} variant="outline" size="sm">
-                  {link.label}
-                  <ExternalLinkIcon data-icon="inline-end" />
-                </Button>
-                {job.pr_url && (
-                  <Button render={<a href={job.pr_url} target="_blank" rel="noreferrer" />} variant="outline" size="sm">
-                    Pull request
-                    <ExternalLinkIcon data-icon="inline-end" />
-                  </Button>
-                )}
-              </span>
-            </div>
+    <aside aria-label={`${job.key} details`} className={cn("flex min-h-0 min-w-0 flex-col bg-card", !fullView.full && "lg:border-l")}>
+      <PaneTop
+        label={
+          <>
+            {KIND[kind]}
+            {places.at >= 0 && ` · ${places.at + 1} of ${places.of}`}
+          </>
+        }
+        backHref={backHref}
+        className={width}
+      >
+        <Step label="Previous" href={places.previous}>
+          <ChevronUpIcon />
+        </Step>
+        <Step label="Next" href={places.next}>
+          <ChevronDownIcon />
+        </Step>
+        <span className="max-lg:hidden">
+          <FullViewToggle {...fullView} />
+        </span>
+      </PaneTop>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className={cn("flex flex-col gap-4 px-4.5 pt-1 pb-5", width)}>
+          <div className="flex flex-col gap-1">
+            <h2 className="text-base font-semibold wrap-anywhere">{job.title}</h2>
+            <p className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
+              <span className="font-mono text-xs leading-5">{job.key}</span>
+              <span>{repoName(job.repo)}</span>
+              {job.person && <span title={`Assigned to ${job.person}`}>{who(job.person, me)}</span>}
+              {card?.latest && (
+                <Link href={jobsHref("list", card.latest.session_id)} scroll={false} className={META_LINK}>
+                  Run
+                </Link>
+              )}
+              <a href={link.href} target="_blank" rel="noreferrer" className={META_LINK}>
+                {link.label}
+                <ExternalLinkIcon aria-hidden className="size-3.5" />
+              </a>
+              {job.pr_url && (
+                <a href={job.pr_url} target="_blank" rel="noreferrer" className={META_LINK}>
+                  Pull request{number && ` #${number}`}
+                  <ExternalLinkIcon aria-hidden className="size-3.5" />
+                </a>
+              )}
+            </p>
           </div>
-          <Section title="Why it's here">
-            <Why item={item} />
-          </Section>
-          {kind === "handover" && job.stage === "pr" && (
-            <Section title="Evidence">
-              <EvidenceSummaryList job={job} />
-            </Section>
-          )}
-          <Assessment job={job} />
-          {wantsReview && job.pr_url && <Review loaded={loaded} prUrl={job.pr_url} />}
+          <section aria-label="Why it's here" className="flex flex-col gap-1.5">
+            <p className="text-base leading-relaxed whitespace-pre-wrap wrap-anywhere">{main}</p>
+            {more && <div className="flex flex-col gap-1 text-sm text-muted-foreground wrap-anywhere">{more}</div>}
+          </section>
+          <Facts item={item} loaded={wantsReview ? loaded : null} />
+          {assessment?.screenshots?.length ? (
+            <section aria-label="Screenshots">
+              <Screenshots job={job} assessment={assessment} />
+            </section>
+          ) : null}
         </div>
-      </ScrollArea>
-      <div className="shrink-0 border-t">
-        <div className={cn("px-4.5 py-3.5", fullView.full && "mx-auto w-full max-w-3xl")}>
-          <InboxActions job={job} kind={kind} decision={item.decision} headSha={review?.headSha ?? null} files={review?.files.map((f) => f.path) ?? []} reviewReady={!wantsReview || loaded.kind !== "loading"} />
+      </div>
+      <div data-bottom-bar="tall" inert={!settled} className="shrink-0 border-t">
+        <div className={cn("px-4.5 py-3", width)}>
+          <InboxActions
+            job={job}
+            kind={kind}
+            decision={decision}
+            headSha={review?.headSha ?? null}
+            files={review?.files.map((f) => f.path) ?? []}
+            reviewReady={!wantsReview || loaded.kind !== "loading"}
+            drafts={draftsOf(id)}
+            sender={{ busy: sent?.busy ?? null, error: sent?.error ?? null, run: (...args) => sendFromInbox({ id, label: `${job.key} · ${job.title}` }, onSent, ...args) }}
+          />
         </div>
       </div>
     </aside>
   );
 }
 
-/** Everything waiting on the owner as one dense list; Enter opens an item's detail and actions on the right. */
+/** The pane's first line: the way back to the list where the pane covers it, and what is open. */
+function PaneTop({ label, backHref, className, children }: { label: ReactNode; backHref: string; className?: string; children?: ReactNode }) {
+  return (
+    <div className={cn("flex shrink-0 items-center gap-0.5 px-2.5 pt-2.5 pb-1", className)}>
+      <Button render={<ItemLink href={backHref} />} variant="ghost" size="icon-sm" aria-label="Back to the list" className="lg:hidden">
+        <ArrowLeftIcon />
+      </Button>
+      <span className="min-w-0 flex-1 truncate px-2 text-xs text-muted-foreground tabular-nums">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function Step({ label, href, children }: { label: string; href: string | null; children: ReactNode }) {
+  return href ? (
+    <Button render={<ItemLink href={href} />} variant="ghost" size="icon-sm" aria-label={label}>
+      {children}
+    </Button>
+  ) : (
+    <Button disabled variant="ghost" size="icon-sm" aria-label={label}>
+      {children}
+    </Button>
+  );
+}
+
+const Nothing = ({ title, children }: { title: string; children: ReactNode }) => (
+  <Empty>
+    <EmptyHeader>
+      <EmptyTitle>{title}</EmptyTitle>
+      <EmptyDescription>{children}</EmptyDescription>
+    </EmptyHeader>
+  </Empty>
+);
+
+const NOTHING_WAITS = "Nothing needs you right now";
+const LANDS_HERE = "Questions, pull requests to review and failures land here.";
+
+/** Everything waiting on a person: the list on the left, what to know and do about one item on the right. */
 export function Inbox({
-  jobs,
+  items,
+  shown,
   cards,
-  selected,
-  repoLabels,
   fullView,
+  wide,
+  onShowAll,
 }: {
-  jobs: readonly JobRow[];
+  /** All that wait on the viewer. A link opens any of them, whatever the list is narrowed to. */
+  items: readonly Item[];
+  /** Those the search and the filters leave. */
+  shown: readonly Item[];
   cards: readonly BoardCard[];
-  selected: string | undefined;
   /** Whether the open item fills the page instead of sitting beside the list. */
   fullView: FullView;
-  /** Each repo's short name, while more than one repo has jobs; undefined shows no repo. */
-  repoLabels?: ReadonlyMap<string, string>;
+  /** Whether the list and an item fit side by side. */
+  wide: boolean;
+  onShowAll: () => void;
 }) {
-  const items = useMemo(() => inboxItems(jobs), [jobs]);
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const asked = searchParams.get("job");
+  const sends = useInboxSends();
   const listRef = useRef<HTMLDivElement>(null);
-  const [cursor, setCursor] = useState<string | null>(selected ?? null);
-  const open = items.find((i) => i.job.key === selected);
-  const full = fullView.full && open !== undefined;
-  // In full view the list is hidden and Esc goes back to the side panel, which the detail handles.
-  useRowKeys(listRef, { cursor, setCursor, hrefOf: itemHref, closeHref: selected ? "/inbox" : null, enabled: !full });
+  const [cursor, setCursor] = useState<string | null>(asked);
 
-  if (items.length === 0) {
+  const isBusy = (item: Item) => Boolean(sends.get(itemId(item))?.busy);
+  // Side by side, the first item opens by itself and stays open: a new one on top mustn't take its place under the reader.
+  const [pinned, setPinned] = useState<string | null>(null);
+  const first = asked || !wide ? undefined : (shown.find((i) => i.job.key === pinned) ?? shown.find((i) => !isBusy(i)));
+  if (first && first.job.key !== pinned) setPinned(first.job.key);
+  const open = asked ? items.find((i) => i.job.key === asked) : first;
+  const full = fullView.full && open !== undefined;
+
+  const hrefFor = (key: string | null) => {
+    const params = new URLSearchParams(searchParams);
+    if (key) params.set("job", key);
+    else {
+      params.delete("job");
+      params.delete("full");
+    }
+    const query = params.toString();
+    return query ? `${pathname}?${query}` : pathname;
+  };
+
+  // In full view the list is hidden and Esc goes back to the side panel, which the detail handles.
+  useRowKeys(listRef, { cursor, setCursor, hrefOf: hrefFor, closeHref: asked && !wide ? hrefFor(null) : null, enabled: !full });
+  useUnsaved("your reply",() => items.some((i) => i !== open && !isBusy(i) && hasDraft(itemId(i))));
+
+  /** On to the next item that still waits, once `from` was sent, unless something else was opened meanwhile. */
+  const goOn = (from: Item) => {
+    const at = shown.findIndex((i) => i.job.key === from.job.key);
+    const next = [...shown.slice(at + 1), ...shown.slice(0, Math.max(at, 0))].find((i) => i.job.key !== from.job.key && !isBusy(i));
+    setPinned(null);
+    setCursor(next?.job.key ?? null);
+    window.history.replaceState(null, "", hrefFor(next?.job.key ?? null));
+  };
+  // The page may have changed while the panel recorded the action.
+  const latest = useRef<{ open: string | undefined; goOn: typeof goOn } | null>(null);
+  useEffect(() => {
+    latest.current = { open: open && itemId(open), goOn };
+    return () => {
+      latest.current = null;
+    };
+  });
+
+  if (items.length === 0 && !asked) {
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
-        <Empty className="border">
-          <EmptyHeader>
-            <EmptyTitle>Nothing needs you right now.</EmptyTitle>
-            <EmptyDescription>Questions, pull requests ready for your review and failures land here.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+      <div className="flex min-h-0 flex-1 overflow-y-auto p-5">
+        <Nothing title={NOTHING_WAITS}>{LANDS_HERE}</Nothing>
       </div>
     );
   }
 
+  const at = open ? shown.findIndex((i) => i.job.key === open.job.key) : -1;
+  const hrefAt = (index: number) => (shown[index] ? hrefFor(shown[index].job.key) : null);
+  const places = { at, of: shown.length, previous: at > 0 ? hrefAt(at - 1) : null, next: hrefAt(at + 1) };
+
+  const pane = open ? (
+    <Detail
+      key={itemId(open)}
+      item={open}
+      card={cards.find((c) => c.id === open.job.key)}
+      fullView={{ ...fullView, full }}
+      places={places}
+      backHref={hrefFor(null)}
+      sent={sends.get(itemId(open))}
+      onSent={() => latest.current?.open === itemId(open) && latest.current.goOn(open)}
+    />
+  ) : (
+    <aside aria-label="Details" className="flex min-h-0 min-w-0 flex-col bg-card lg:border-l">
+      {asked && <PaneTop label={null} backHref={hrefFor(null)} className="lg:hidden" />}
+      {asked ? (
+        // A link to it may be older than what became of it, so it says so rather than opening another one in its place.
+        <Nothing title={`${asked} isn't waiting on you`}>
+          {places.next ? (
+            <ItemLink href={places.next} className="underline underline-offset-2">
+              Open the first one that is
+            </ItemLink>
+          ) : (
+            "It was handled, or it is with someone else now."
+          )}
+        </Nothing>
+      ) : (
+        shown.length > 0 && <Nothing title={NOTHING_WAITS}>{LANDS_HERE}</Nothing>
+      )}
+    </aside>
+  );
+
   return (
-    <div className={cn("grid min-h-0 flex-1", open && !full ? "grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_520px]" : "grid-cols-1")}>
+    <div className={cn("grid min-h-0 flex-1 grid-cols-1", !full && "lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]")}>
       {!full && (
-        <div ref={listRef} className="@container min-h-0 min-w-0 overflow-y-auto">
-          <ul aria-label="Needs you">
-            {items.map((item) => (
-              <li key={item.job.key} className="border-b">
-                <Row item={item} open={item === open} cursor={cursor === item.job.key} onFocus={() => setCursor(item.job.key)} repoLabels={repoLabels} />
-              </li>
-            ))}
-          </ul>
+        // Below lg the page is the list or the open item. The classes cover the first paint, before the width is known.
+        <div ref={listRef} className={cn("min-h-0 min-w-0 overflow-y-auto", asked && "max-lg:hidden")}>
+          {shown.length === 0 && items.length > 0 && <NoMatch onReset={onShowAll}>No item matches.</NoMatch>}
+          {GROUPS.map(({ label, tone, kinds }) => {
+            const group = shown.filter((i) => (kinds as readonly InboxKind[]).includes(i.kind));
+            if (group.length === 0) return null;
+            return (
+              <section key={label} aria-label={label}>
+                <h2 className={cn("flex gap-2 border-b bg-muted/72 px-4 py-1.5 text-xs font-medium", tone)}>
+                  {label}
+                  <span className="tabular-nums">{group.length}</span>
+                </h2>
+                <ul>
+                  {group.map((item) => (
+                    <Row
+                      key={itemId(item)}
+                      item={item}
+                      href={hrefFor(item.job.key)}
+                      open={item === open}
+                      cursor={cursor === item.job.key}
+                      onFocus={() => setCursor(item.job.key)}
+                      sent={sends.get(itemId(item))}
+                    />
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
         </div>
       )}
-      {open && <Detail key={open.job.key} item={open} card={cards.find((c) => c.id === open.job.key)} fullView={fullView} />}
+      {(asked || wide) && <div className={cn("contents", !asked && "max-lg:hidden")}>{pane}</div>}
     </div>
   );
 }

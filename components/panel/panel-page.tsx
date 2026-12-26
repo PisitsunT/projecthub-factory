@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { Suspense } from "react";
-import { JOB_VIEW_COOKIE, MINE_COOKIE, parseJobView, parseMine } from "@/components/panel/job-view";
+import { INBOX_MINE_COOKIE, JOB_VIEW_COOKIE, MINE_COOKIE, parseJobView, parseMine } from "@/components/panel/job-view";
 import { LivePanel, type DetailProps, type PanelView } from "@/components/panel/live-panel";
 import { PanelPageSkeleton } from "@/components/panel/skeletons";
 import type { TaskFeeds } from "@/components/panel/task-detail";
@@ -13,7 +13,6 @@ import {
   jobStagesQuery,
   load,
   machinesQuery,
-  parseJobKey,
   runJob,
   runsQuery,
   sessionAgentsQuery,
@@ -53,7 +52,7 @@ async function loadTask(id: string): Promise<TaskFeeds> {
 }
 
 async function Panel({ view, searchParams }: { view: PanelView; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { run, job, task, view: rawView, repo, archived } = await searchParams;
+  const { run, task, view: rawView, repo, archived } = await searchParams;
   const sessionId = parseSessionId(typeof run === "string" ? run : undefined);
   const user = await assertUser();
   const scope = await assertScope();
@@ -79,7 +78,7 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
     <LivePanel
       view={view}
       jobView={jobView}
-      mine={parseMine(jar.get(MINE_COOKIE)?.value)}
+      mine={parseMine(jar.get(view === "inbox" ? INBOX_MINE_COOKIE : MINE_COOKIE)?.value)}
       repo={repoFilter(repo, jar.get(REPO_FILTER_COOKIE)?.value)}
       archived={view === "jobs" && archived === "1"}
       registry={registry}
@@ -92,7 +91,6 @@ async function Panel({ view, searchParams }: { view: PanelView; searchParams: Pr
       machines={machines}
       detail={detail}
       openTask={openTask}
-      inboxKey={typeof job === "string" ? parseJobKey(job) : undefined}
     />
   );
 }
