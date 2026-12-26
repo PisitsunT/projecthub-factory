@@ -265,6 +265,8 @@ Two things decide what someone may do: whether they are an **admin** of the fact
 - **Admins** run the factory and may do everything in every project. Those in `FACTORY_ADMIN_EMAILS` are fixed, so nothing done in the panel can lock them out; admins add and remove any number of others on **Team** (`/team`, the `members` table). `FACTORY_OWNER_EMAILS`, the variable's older name, still counts while the new one isn't set.
 - **Projects** are sets of repositories with the people who work in them (`/projects`, the tables `projects` and `project_members`). A repository is in one project at most. Each person has one role per project, and can have another in another: owner of one, member of the next. An admin can have project roles too; they only say who answers for the project.
 
+The page lists the projects with their owners, repositories, people and open jobs, and finds one by its name, a repository or a person; an admin also sees which have no owner or no repository. Picking one opens it beside the list. Adding or removing a repository or a person there is saved at once, and one repository at a time, so two admins don't undo each other; a move that takes a repository from a project asks first, since it changes who sees its work. The **No project** row on top holds the repositories only admins see.
+
 An admin makes a project, picks its repositories and says who owns it. Its owners, any number of them, then add its members and viewers. `lib/auth/roles.ts` says who may do what; the server checks every action, and the pages hide what it would refuse.
 
 | In a project | Owner, or any admin | Member | Viewer |

@@ -16,7 +16,7 @@ const { agents, jobs, machines, members, projectMembers, projects, repoSettings,
 const { linearJob } = await import("./fixtures");
 const { addAdmin, removeAdmin, withAccess } = await import("../lib/members");
 const { checkMachine, checkPick, claimMachine, lacksMachine, machineFor, mayRun, releaseMachine, shareMachine, shareWithProject } = await import("../lib/machine-owner");
-const { deleteProject, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
+const { deleteProject, moveRepository, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
 const { readRegistry, writeDefaultRepo, writeRepository } = await import("../lib/repositories");
 const { inScope, scoped, scopeOf } = await import("../lib/scope");
 const { jobId } = await import("../lib/sources");
@@ -127,6 +127,24 @@ try {
   await db.update(jobs).set({ repo: R.a }).where(eq(jobs.id, board));
   await ok(saveProject(as(admin), { id: A, name: "Regress A", repos: [R.a, R.off] }));
   assert.deepEqual(await all(), [A, A, A, A]);
+
+  // --- one repository moves by itself, with its work, and a rename moves none
+  const inProjects = async () => Object.fromEntries((await readRegistry(db)).filter((r) => r.repo.startsWith(NS)).map((r) => [r.repo, r.project_id]));
+  const placed = { [R.a]: A, [R.off]: A, [R.b]: B, [R.twin]: B, [R.loose]: null };
+  assert.deepEqual(await inProjects(), placed);
+  await ok(moveRepository(as(admin), { repo: R.a, from: A, to: B }));
+  assert.deepEqual([await inProjects(), await all()], [{ ...placed, [R.a]: B }, [B, B, B, B]], "only the one named, with everything that ran there");
+  assert.deepEqual(await moveRepository(as(admin), { repo: R.a, from: A, to: null }), { ok: false, message: `${R.a} was moved in the meantime. Check where it is now.` }, "a page from before the move can't undo it");
+  await ok(saveProject(as(admin), { id: A, name: "Regress A" }));
+  assert.deepEqual(await inProjects(), { ...placed, [R.a]: B }, "a rename leaves the repositories");
+  await ok(moveRepository(as(admin), { repo: R.a, from: B, to: null }));
+  assert.deepEqual(await all(), [null, null, null, null], "out of its project");
+  for (const [input, message] of [
+    [{ repo: R.a, from: null, to: "gone" }, "This project is gone. Reload the page."],
+    [{ repo: `${NS}/missing`, from: null, to: A }, `${NS}/missing is not a registered repository.`],
+  ] as const) assert.deepEqual(await moveRepository(as(admin), input), { ok: false, message });
+  await ok(moveRepository(as(admin), { repo: R.a, from: null, to: A }));
+  assert.deepEqual([await inProjects(), await all()], [placed, [A, A, A, A]]);
 
   // --- the same row is in and out of reach in the query and by itself
   await put(A, OWNER, "owner");

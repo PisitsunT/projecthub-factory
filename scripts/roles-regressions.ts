@@ -25,7 +25,7 @@ const { addAdmin, peopleFor, readAdmins, removeAdmin, withAccess } = await impor
 const { createJob, uploadJobImage } = await import("../lib/new-job");
 const { saveNotifications } = await import("../lib/notifications");
 const { inProject } = await import("../lib/people");
-const { deleteProject, personInputSchema, projectNames, readProjects, registryFor, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
+const { deleteProject, moveRepository, personInputSchema, projectNames, readProjects, registryFor, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
 const { addRepository, listAddable, rebuildRepoImage, retryOnboarding, saveRepoSecrets } = await import("../lib/repo-onboarding");
 const { makeDefaultRepo, readRegistry, saveRepository } = await import("../lib/repositories");
 const { saveSettings } = await import("../lib/settings");
@@ -254,6 +254,8 @@ try {
     ["manage", "take someone off it", (u, p) => removeProjectPerson(team(u), { project: place[p], email: at("nobody") })],
     ["admin", "add an owner to it", (u, p) => put(u, place[p], ADMIN, "owner")],
     ["admin", "rename it", (u, p) => (p === "none" ? saveProject(team(u), { id: NOWHERE, name: "Roles none", repos: [] }) : saveProject(team(u), { id: place[p], name: p === "a" ? "Roles A" : "Roles B", repos: [REPOS[p]] }))],
+    // To where it is already, so whoever may do it changes nothing.
+    ["admin", "move its repository", (u, p) => moveRepository(team(u), { repo: REPOS[p], from: p === "none" ? null : place[p], to: p === "none" ? null : place[p] })],
     ["admin", "delete it", (u) => deleteProject(team(u), NOWHERE)],
   ];
 
