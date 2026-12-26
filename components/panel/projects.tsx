@@ -1,6 +1,6 @@
 "use client";
 
-import { PlusIcon, UserPlusIcon, XIcon } from "lucide-react";
+import { PlusIcon, UserPlusIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
@@ -12,14 +12,14 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { mayManage, PROJECT_ROLES, ROLE_HINTS, ROLE_LABELS, type ProjectRole } from "@/lib/auth/roles";
+import { mayManage, PROJECT_ROLES, ROLE_HINTS, ROLE_LABELS } from "@/lib/auth/roles";
 import type { Project, ProjectPerson } from "@/lib/projects";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
+import { ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural } from "./list-page";
 import { PanelHeader } from "./panel-header";
-import { ConfirmButton, FixedLine, NO_INVITE, useTeamAction } from "./people";
+import { ConfirmButton, FixedLine, MergeSwitch, NO_INVITE, RoleSelect, useTeamAction } from "./people";
 import { useRowKeys } from "./row-keys";
 
 /** A registered repository, the project it is in and its jobs that are not over. */
@@ -33,37 +33,6 @@ const LOOSE_HREF = `${LIST}?loose=1`;
 const LOOSE = "no-project";
 const itemHref = (id: string) => (id === LOOSE ? LOOSE_HREF : `${LIST}?${new URLSearchParams({ project: id })}`);
 const ownersOf = (project: Project) => project.people.filter((p) => p.role === "owner").map((p) => p.email);
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-function RoleSelect({ label, project, role, disabled, onChange }: { label: string; project: string; role: ProjectRole; disabled: boolean; onChange: (role: ProjectRole) => void }) {
-  const access = useAccess();
-  const items = PROJECT_ROLES.filter((item) => mayManage(access, project, item)).map((item) => ({ value: item, label: ROLE_LABELS[item] }));
-  return (
-    <Select items={items} value={role} disabled={disabled} onValueChange={(next) => next && onChange(next)}>
-      <SelectTrigger aria-label={label} className="w-32 min-w-0">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectPopup>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
-  );
-}
-
-/** For a member; an owner always may and a viewer never does. */
-function MergeSwitch({ canMerge, disabled, onChange }: { canMerge: boolean; disabled: boolean; onChange: (canMerge: boolean) => void }) {
-  return (
-    <Field className="w-auto flex-row items-center gap-2">
-      <Switch checked={canMerge} disabled={disabled} onCheckedChange={onChange} />
-      <FieldLabel className="font-normal">Can merge</FieldLabel>
-    </Field>
-  );
-}
 
 function PersonLine({ project, person }: { project: Project; person: ProjectPerson }) {
   const { pending, run } = useTeamAction();
@@ -429,30 +398,11 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-function Pane({ title, line, children }: { title: string; line: ReactNode; children: ReactNode }) {
-  return (
-    <aside aria-label={`${title} details`} className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-card lg:border-l">
-      <div className="flex items-start gap-2 px-4.5 pt-4 pb-2">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold break-words">{title}</h2>
-          <p className="text-sm break-words text-muted-foreground">{line}</p>
-        </div>
-        <Button render={<Link href={LIST} scroll={false} />} variant="ghost" size="icon-sm" aria-label="Close">
-          <XIcon />
-        </Button>
-      </div>
-      {children}
-    </aside>
-  );
-}
-
-const PANEL = "flex flex-col gap-4 px-4.5 py-4";
-
 function ProjectPane({ project, repos, projects, tab, onTab }: { project: Project; repos: readonly ProjectRepo[]; projects: readonly Project[]; tab: Tab; onTab: (tab: Tab) => void }) {
   const admin = useCan("admin");
   const owners = ownersOf(project);
   return (
-    <Pane title={project.name} line={owners.length > 0 ? `Owned by ${owners.join(", ")}` : <span className="text-warning">No owner yet</span>}>
+    <Pane title={project.name} closeHref={LIST} line={owners.length > 0 ? `Owned by ${owners.join(", ")}` : <span className="text-warning">No owner yet</span>}>
       <Tabs value={tab === "settings" && !admin ? "repositories" : tab} onValueChange={(next) => onTab(next as Tab)}>
         <TabsList aria-label={project.name} className="px-2.5">
           <TabsTab value="repositories">
@@ -463,14 +413,14 @@ function ProjectPane({ project, repos, projects, tab, onTab }: { project: Projec
           </TabsTab>
           {admin && <TabsTab value="settings">Settings</TabsTab>}
         </TabsList>
-        <TabsPanel value="repositories" className={PANEL}>
+        <TabsPanel value="repositories" className={PANE_BODY}>
           <Repos project={project} repos={repos} projects={projects} />
         </TabsPanel>
-        <TabsPanel value="people" className={PANEL}>
+        <TabsPanel value="people" className={PANE_BODY}>
           <People project={project} />
         </TabsPanel>
         {admin && (
-          <TabsPanel value="settings" className={PANEL}>
+          <TabsPanel value="settings" className={PANE_BODY}>
             {/* Keyed by what is saved, so a save or someone else's change shows. */}
             <ProjectSettings key={project.name} project={project} />
           </TabsPanel>
@@ -485,8 +435,8 @@ function LoosePane({ repos, projects }: { repos: readonly ProjectRepo[]; project
   const { pending, run } = useTeamAction();
   const items = projects.map((p) => ({ value: p.id, label: p.name }));
   return (
-    <Pane title="No project" line="Only admins see the tasks of these repositories.">
-      <div className={PANEL}>
+    <Pane title="No project" closeHref={LIST} line="Only admins see the tasks of these repositories.">
+      <div className={PANE_BODY}>
         {repos.length > 0 ? (
           <ul aria-label="Repositories" className="divide-y rounded-lg border">
             {repos.map((r) => (
@@ -517,28 +467,15 @@ function LoosePane({ repos, projects }: { repos: readonly ProjectRepo[]; project
   );
 }
 
-function Row({ id, name, owners, repos, people, jobs, open, cursor, onFocus }: { id: string; name: ReactNode; owners: ReactNode; repos: number; people?: number; jobs: number; open: boolean; cursor: boolean; onFocus: () => void }) {
+function Row({ id, name, owners, repos, people, jobs, ...row }: { id: string; name: ReactNode; owners: ReactNode; repos: number; people?: number; jobs: number; open: boolean; cursor: boolean; onFocus: () => void }) {
   return (
-    <li className="border-b">
-      <Link
-        href={itemHref(id)}
-        scroll={false}
-        data-row={id}
-        onFocus={onFocus}
-        aria-current={open ? "true" : undefined}
-        className={cn(
-          "relative flex h-9 items-center gap-3 px-4 outline-none transition-colors duration-150 hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @3xl:px-5",
-          open ? "bg-accent" : cursor && "bg-accent/60",
-        )}
-      >
-        {cursor && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-foreground" />}
-        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
-        <span className="hidden w-56 shrink-0 truncate text-xs text-muted-foreground @2xl:block">{owners}</span>
-        <span className={cn("w-14 shrink-0 text-right text-xs tabular-nums", repos === 0 ? "text-warning" : "text-muted-foreground")}>{plural(repos, "repo", "repos")}</span>
-        <span className="hidden w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums @md:block">{people !== undefined && plural(people, "person", "people")}</span>
-        <span className="hidden w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums @md:block">{jobs} open</span>
-      </Link>
-    </li>
+    <ListRow id={id} href={itemHref(id)} {...row}>
+      <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+      <span className="hidden w-56 shrink-0 truncate text-xs text-muted-foreground @2xl:block">{owners}</span>
+      <span className={cn("w-14 shrink-0 text-right text-xs tabular-nums", repos === 0 ? "text-warning" : "text-muted-foreground")}>{plural(repos, "repo", "repos")}</span>
+      <span className="hidden w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums @md:block">{people !== undefined && plural(people, "person", "people")}</span>
+      <span className="hidden w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums @md:block">{jobs} open</span>
+    </ListRow>
   );
 }
 
@@ -585,24 +522,22 @@ export function Projects({
   return (
     <>
       <PanelHeader title="Projects" actions={admin && <NewProject repos={repos} projects={projects} />} />
-      <div className={cn("grid min-h-0 flex-1", open ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_520px]" : "grid-cols-1")}>
-        {/* On a narrow screen the open project takes the whole page. */}
-        <div className={cn("flex min-h-0 min-w-0 flex-col", open && "max-lg:hidden")}>
-          {projects.length > 0 && (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
-              <Input type="search" size="sm" className="min-w-0 flex-1 basis-56" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search projects, repositories or people" aria-label="Search projects" />
-              {admin && (
-                <div role="group" aria-label="Show" className="flex gap-1">
-                  {(Object.keys(SHOWN) as Shown[]).map((key) => (
-                    <Button key={key} size="sm" variant={key === shown ? "secondary" : "ghost"} aria-pressed={key === shown} onClick={() => setShown(key)}>
-                      {SHOWN[key].label}
-                      <span className="text-xs text-muted-foreground tabular-nums">{projects.filter(SHOWN[key].test).length}</span>
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+      <ListPage
+        open={open}
+        bar={
+          projects.length > 0 && (
+            <ListBar
+              search={search}
+              onSearch={setSearch}
+              label="Search projects"
+              placeholder="Search projects, repositories or people"
+              filters={admin ? (Object.keys(SHOWN) as Shown[]).map((key) => ({ key, label: SHOWN[key].label, count: projects.filter(SHOWN[key].test).length })) : []}
+              shown={shown}
+              onShown={setShown}
+            />
+          )
+        }
+        list={
           <div ref={listRef} className="@container min-h-0 flex-1 overflow-y-auto">
             <ul aria-label="Projects">
               {looseRow && (
@@ -638,26 +573,26 @@ export function Projects({
             ) : (
               rows.length === 0 &&
               !looseRow && (
-                <p className="flex flex-wrap items-center gap-2 p-5 text-sm text-muted-foreground">
+                <NoMatch
+                  onReset={() => {
+                    setSearch("");
+                    setShown("all");
+                  }}
+                >
                   No project matches.
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setSearch("");
-                      setShown("all");
-                    }}
-                  >
-                    Show all
-                  </Button>
-                </p>
+                </NoMatch>
               )
             )}
           </div>
-        </div>
-        {project && <ProjectPane key={project.id} project={project} repos={repos} projects={projects} tab={tab} onTab={setTab} />}
-        {showLoose && <LoosePane repos={loose} projects={projects} />}
-      </div>
+        }
+        pane={
+          project ? (
+            <ProjectPane key={project.id} project={project} repos={repos} projects={projects} tab={tab} onTab={setTab} />
+          ) : (
+            showLoose && <LoosePane repos={loose} projects={projects} />
+          )
+        }
+      />
     </>
   );
 }

@@ -26,6 +26,7 @@ const { createJob, uploadJobImage } = await import("../lib/new-job");
 const { saveNotifications } = await import("../lib/notifications");
 const { inProject } = await import("../lib/people");
 const { deleteProject, moveRepository, personInputSchema, projectNames, readProjects, registryFor, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
+const { readTeam, removePerson } = await import("../lib/team");
 const { addRepository, listAddable, rebuildRepoImage, retryOnboarding, saveRepoSecrets } = await import("../lib/repo-onboarding");
 const { makeDefaultRepo, readRegistry, saveRepository } = await import("../lib/repositories");
 const { saveSettings } = await import("../lib/settings");
@@ -223,6 +224,7 @@ try {
     ["admin", "create a project", (u) => saveProject(team(u), { id: null, name: "", repos: [] })],
     ["admin", "add an admin", (u) => addAdmin(team(u), "nope")],
     ["admin", "remove an admin", (u) => removeAdmin(team(u), at("nobody"))],
+    ["admin", "remove someone from the team", (u) => removePerson(team(u), at("nobody"))],
   ];
   // A task is put back as it was before each, since those who may do it change it.
   const onTask = (status: "backlog" | "ready", run: (user: User, p: Place) => Promise<unknown>) => async (user: User, p: Place) => {
@@ -345,6 +347,29 @@ try {
   await ok(edit(MEMBER));
   assert.deepEqual(await edit(MEMBER, REPOS.b), cant(MEMBER), "but goes to no other project with them");
   assert.deepEqual(await edit(VIEWER), cant(VIEWER), "nor to someone who can't work");
+  // --- the Team page: everyone once, for admins only
+  assert.deepEqual(await readTeam(db, owner), [], "an owner of a project doesn't see the team");
+  const listed = async () => (await readTeam(db, admin)).filter((p) => p.email === ADMIN || p.email.startsWith("roles-"));
+  const listing = await listed();
+  assert.deepEqual([...new Set(listing.map((p) => p.email))].length, listing.length, "one row each, whatever they are");
+  assert.deepEqual(listing.slice(0, 2).map((p) => [p.email, p.admin]), [[ADMIN, "fixed"], [ADDED, "added"]], "the admins first");
+  assert.deepEqual(listing.find((p) => p.email === ADDED)!.projects, [{ id: A, name: "Roles A", role: "viewer", canMerge: false }], "an admin with the role they also have");
+  assert.deepEqual(listing.find((p) => p.email === OWNER)!.projects.map((p) => [p.name, p.role]), [["Roles A", "owner"], ["Roles B", "member"]]);
+  // Someone who is an admin and in both projects loses it all at once.
+  const leaver = at("leaver");
+  await ok(put(admin, A, leaver, "owner"));
+  await ok(put(admin, B, leaver, "member"));
+  await ok(addAdmin(team(admin), leaver));
+  await db.insert(jobs).values(linearJob("roles-regress-leaver", `${key}-LEAVER`, { repo: REPOS.a, person: leaver, stage: "implementing", stage_at: new Date() }));
+  const before = (await listed()).find((p) => p.email === leaver)!;
+  assert.deepEqual([before.admin, before.projects.length, before.open], ["added", 2, 1]);
+  assert.equal(await ok(removePerson(team(admin), " Roles-Leaver@Example.com ")), `${leaver} is off the team.`);
+  assert.equal(can(await who(leaver), "view"), false, "nothing is left to open");
+  assert.equal((await listed()).some((p) => p.email === leaver), false);
+  assert.equal((await db.select().from(jobs).where(eq(jobs.id, jobId("linear", "roles-regress-leaver"))))[0]!.person, leaver, "their job stays theirs, to hand on");
+  assert.deepEqual(await removePerson(team(admin), leaver), { ok: false, message: `${leaver} is not on the team.` });
+  assert.match((await removePerson(team(added), ADMIN)).message, /set where the panel is deployed/);
+
   await ok(removeAdmin(team(admin), ADDED));
   assert.deepEqual([can(await who(ADDED), "view"), can(await who(ADDED), "work")], [true, false], "no admin any more, they are what they are on their project");
 

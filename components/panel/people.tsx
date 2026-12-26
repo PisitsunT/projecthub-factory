@@ -15,8 +15,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { toastManager } from "@/components/ui/toast";
+import { mayManage, PROJECT_ROLES, ROLE_LABELS, type ProjectRole } from "@/lib/auth/roles";
 import type { MemberOutcome } from "@/lib/members";
+import { useAccess } from "./access";
 
 // What the Team and Projects pages share: a change that says how it went, and rows of people.
 
@@ -81,6 +86,36 @@ export function ConfirmButton({
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>
+  );
+}
+
+/** The roles the viewer may give in the project. */
+export function RoleSelect({ label, project, role, disabled, onChange }: { label: string; project: string; role: ProjectRole; disabled: boolean; onChange: (role: ProjectRole) => void }) {
+  const access = useAccess();
+  const items = PROJECT_ROLES.filter((item) => mayManage(access, project, item)).map((item) => ({ value: item, label: ROLE_LABELS[item] }));
+  return (
+    <Select items={items} value={role} disabled={disabled} onValueChange={(next) => next && onChange(next)}>
+      <SelectTrigger aria-label={label} className="w-32 min-w-0">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectPopup>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
+/** For a member; an owner always may and a viewer never does. */
+export function MergeSwitch({ canMerge, disabled, onChange }: { canMerge: boolean; disabled: boolean; onChange: (canMerge: boolean) => void }) {
+  return (
+    <Field className="w-auto flex-row items-center gap-2">
+      <Switch checked={canMerge} disabled={disabled} onCheckedChange={onChange} />
+      <FieldLabel className="font-normal">Can merge</FieldLabel>
+    </Field>
   );
 }
 
