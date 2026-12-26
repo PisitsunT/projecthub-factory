@@ -32,6 +32,11 @@ export const RESERVED_PREFIXES: readonly string[] = ["TASK", "GH", "FAC"];
 
 export const taskPath = (key: string) => `/tasks/${key}`;
 
+/** A GitHub issue's title and body as a task holds them; `at` is when GitHub had this text, where known. */
+export type IssueText = { title: string; description: string; at: string | null };
+/** Text waiting to be accepted. Its `id` names the version a person saw, so a later one is not accepted unread. */
+export type IssueEdit = IssueText & { id: string };
+
 /** A GitHub issue's URL as GitHub itself writes it, `owner/name#12`; undefined for any other URL. */
 export function issueRef(url: string) {
   const [, repo, number] = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/.exec(url) ?? [];

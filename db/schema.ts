@@ -28,7 +28,7 @@ import type { NotifyKind, SlackMessageState } from "../lib/slack";
 import type { JobId, JobSource } from "../lib/sources/shapes";
 import type { StopRecord } from "../lib/stop";
 import type { TaskKind } from "../lib/task-kinds";
-import { RESERVED_PREFIXES, TASK_PREFIX, TASK_STATUSES, type TaskStatus } from "../lib/tasks";
+import { RESERVED_PREFIXES, TASK_PREFIX, TASK_STATUSES, type IssueEdit, type IssueText, type TaskStatus } from "../lib/tasks";
 import type { SourceOverrides, TicketRecord } from "../lib/ticket-overrides";
 
 // Keys equal column names: the Neon Realtime Drizzle adapter requires it.
@@ -254,6 +254,10 @@ export const tasks = pgTable(
     issue_url: text("issue_url"),
     /** Which filing of that issue this is: one more each time it comes back after its task was done. Code from before rounds writes 1, so it still conflicts with the first task. */
     issue_round: integer("issue_round").notNull().default(1),
+    /** The issue's text as a person last let it in, by labelling or accepting; null on a task from before it was kept. */
+    issue_text: jsonb("issue_text").$type<IssueText>(),
+    /** Newer text of the issue that nobody accepted yet. */
+    issue_edit: jsonb("issue_edit").$type<IssueEdit>(),
     created_by: text("created_by").notNull(),
     /** The project of its job, or of the repository it would go to while it has none; kept by triggers from migration 0047. */
     project: text("project"),
