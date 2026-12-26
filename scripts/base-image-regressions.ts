@@ -9,7 +9,7 @@ import { fake, FakeSandbox, type Reply } from "./fake-modal";
 const { factorySchema } = await import("../lib/config");
 const { sandboxReadinessSchema } = await import("../lib/machine");
 const { pinnedVersions, PSTACK_PLUGIN, readSandboxImage } = await import("../lib/sandbox");
-const { buildLockPath, buildSandboxImage, BuildLockedError } = await import("../lib/sandbox-image-build");
+const { baseLayers, buildLockPath,buildSandboxImage, BuildLockedError } = await import("../lib/sandbox-image-build");
 const { baseImageBuild, baseImageIdle, baseImageRuntime, rebuildBaseImage, resetBaseImage, RETRY_AFTER_MS, stopBaseImage } = await import("../runner/base-image");
 
 const limits = factorySchema.parse({}).sandbox;
@@ -27,7 +27,7 @@ const oldImage: SandboxImage = {
 const storeOld = (path: string) => writeFileSync(path, `${JSON.stringify(oldImage, null, 2)}\n`);
 
 /** A build sandbox that reports these versions and runs the hook bundles unless told not to. */
-function buildBox(overrides: { claudeCode?: string; verifyExit?: number } = {}) {
+function buildBox(overrides: { claudeCode?: string; bun?: string; verifyExit?: number } = {}) {
   const box = new FakeSandbox(`sb-build-${++fake.created}`);
   fake.answer = (_sandbox, argv): Reply => {
     const script = argv[2] ?? "";
@@ -39,12 +39,17 @@ function buildBox(overrides: { claudeCode?: string; verifyExit?: number } = {}) 
     if (script.startsWith("git -C /opt/pstack rev-parse")) return { stdout: limits.pstack.commit };
     if (script === "codex plugin list --json") return { stdout: JSON.stringify({ installed: [{ pluginId: PSTACK_PLUGIN, version: limits.pstack.version, enabled: true }] }) };
     if (script.startsWith("ls /root/pstack/skills")) return { stdout: "40" };
-    if (script === "bun --version") return { stdout: "1.3.1" };
+    if (script === "bun --version") return { stdout: overrides.bun ?? limits.bunVersion };
     if (script.includes("factory-verify")) return { code: overrides.verifyExit ?? 0 };
     return {};
   };
   return box;
 }
+
+// The hook bundles are built with this repository's Bun, so the sandbox runs them on the same one.
+const { packageManager } = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8")) as { packageManager: string };
+assert.equal(`bun@${limits.bunVersion}`, packageManager, "the image's default Bun is the one package.json pins");
+assert.ok(baseLayers(limits).some((layer) => layer.endsWith(`bash -s bun-v${limits.bunVersion}`)), "and the image installs that version");
 
 // The build: the new id is written only after the pins read back and the hook bundles run.
 {
@@ -62,6 +67,7 @@ function buildBox(overrides: { claudeCode?: string; verifyExit?: number } = {}) 
 }
 for (const [what, overrides, error] of [
   ["a sandbox that reports another Claude Code", { claudeCode: "2.1.309" }, /does not match the pins: Rebuild the sandbox image: Claude Code 2.1.309 →/],
+  ["a sandbox that reports another Bun", { bun: "1.3.1" }, /does not match the pins: Rebuild the sandbox image: Bun 1.3.1 →/],
   ["hook bundles that do not run", { verifyExit: 1 }, /factory-verify/],
 ] as const) {
   const path = join(dir, "fail.json");
