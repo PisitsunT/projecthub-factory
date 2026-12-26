@@ -19,7 +19,7 @@ import type { SettingsOutcome } from "@/lib/settings";
 import { useCan } from "./access";
 import { PANE_BODY, Section } from "./list-page";
 import { saying, useTeamAction } from "./people";
-import { Failure, harnessItems, orNull, Pick, runsOnItems, TEAM } from "./personal-settings";
+import { Failure, harnessItems, less, orNull, Pick, runsOnItems, TEAM } from "./pick";
 
 // The two forms of a repository's pane. Each shows what is saved with the viewer's edits over it;
 // the page keeps the edits, so they are still there after a look at another tab or repository.
@@ -49,8 +49,6 @@ const savedRules = (row: RepoSettingsRow): Rules => ({
 
 const keysOf = <T extends object>(edits: Partial<T>) => Object.keys(edits) as (keyof T)[];
 const changed = <T extends object>(saved: T, edits: Partial<T>) => keysOf(edits).some((key) => edits[key] !== saved[key]);
-/** The edits less what was sent, so one made while it was being saved stays. */
-const less = <T extends object>(edits: Partial<T>, sent: T): Partial<T> => Object.fromEntries(Object.entries(edits).filter(([key, value]) => value !== sent[key as keyof T])) as Partial<T>;
 
 export const mineChanged = (mine: PersonRepoRow | undefined, edits: Edits) => changed(savedMine(mine), edits.mine);
 export const rulesChanged = (row: RepoSettingsRow, edits: Edits) => changed(savedRules(row), edits.rules);
@@ -84,7 +82,7 @@ function EditedForm<T extends object>({ saved, edits, onEdits, note, send, child
     >
       <div className={`${PANE_BODY} flex-1 gap-6`}>{children}</div>
       {changed(saved, edits) && (
-        <div className="sticky bottom-0 z-10 flex flex-col gap-2 border-t bg-card px-4.5 py-3">
+        <div data-bottom-bar className="sticky bottom-0 z-10 flex flex-col gap-2 border-t bg-card px-4.5 py-3">
           <Failure message={failure} />
           <div className="flex items-center gap-2">
             <p className="min-w-0 flex-1 text-sm text-muted-foreground">{note}</p>

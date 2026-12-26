@@ -264,7 +264,7 @@ export function JobList({
         })}
       </div>
       {chosen.length > 0 && (
-        <div className="sticky bottom-0 z-10 flex h-12 shrink-0 items-center gap-2 border-t bg-background px-4 @3xl:px-5">
+        <div data-bottom-bar className="sticky bottom-0 z-10 flex h-12 shrink-0 items-center gap-2 border-t bg-background px-4 @3xl:px-5">
           <Button size="sm" onClick={act} loading={pending}>
             {archived ? <ArchiveRestoreIcon data-icon="inline-start" /> : <ArchiveIcon data-icon="inline-start" />}
             {archived ? "Unarchive" : "Archive"} {chosen.length} {chosen.length === 1 ? "job" : "jobs"}

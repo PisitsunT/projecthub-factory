@@ -402,7 +402,7 @@ Within seconds the task or issue moves to In Progress, a comment says the factor
 
 ## Settings
 
-The panel's **Settings** page holds what you change day to day: the default harness and model for new jobs, where jobs run (**Run jobs on**: this Mac or Modal, with what's still missing for Modal), and Slack notifications. Per repo, **Repositories** sets merging (**Off**, **Trial** or **Merge when confident**) and **Require Bugbot review**. A ticket's **Harness**, **Runs on** and **Repository** labels beat the repo's defaults, which beat Settings.
+The panel's **Settings** page holds what you change day to day: under **Your jobs**, the model your own tasks start on and where they run; for admins, the same for everyone under **New jobs**, what is still missing for Modal under **Cloud sandboxes**, and **Slack notifications**. Per repo, **Repositories** sets merging (**Off**, **Trial** or **Merge when confident**) and **Require Bugbot review**. A ticket's **Harness**, **Runs on** and **Repository** labels beat the repo's defaults, which beat Settings.
 
 The optional `factory` object in `~/.config/projecthub-factory/config.json` overrides these defaults (from `lib/config.ts`):
 
@@ -430,7 +430,7 @@ With the downloaded program, build the image with `~/.config/projecthub-factory/
 
 For Claude Code jobs, run `claude setup-token`, add the token as `CLAUDE_CODE_OAUTH_TOKEN=...` to `~/.config/projecthub-factory/.env.local` (a runner started from a checkout also reads the checkout's `.env.local`) and restart the runner. Without it, those jobs run on Codex. A Claude Code job needs no Codex login, so with the token any number of them run side by side, up to `factory.sandbox.maxParallel` (4) and `factory.maxInFlight` (4). Each Codex job holds one Codex login while its sandbox runs: each extra login (`~/.codex-factory-2` and so on) lets one more Codex sandbox run; list them in `factory.sandbox.codexSlots`.
 
-Then set **Run jobs on** to Modal in the panel's Settings, which shows anything still missing. A job waiting for review or an answer hibernates to a snapshot after five minutes and wakes when it is needed, so it does not pay for a running sandbox while it waits. Claude Code and Codex jobs show stages and cost; other harnesses show neither. The runner rebuilds the image itself when a pin or a playbook changes; rebuild it by hand (`~/.config/projecthub-factory/bin/factory-runner sandbox-image`, or `bun scripts/sandbox-image.ts` from a checkout) when the hooks or the MCP server change. [docs/operations.md](docs/operations.md#running-jobs-in-modal-sandboxes) has the details, including opening a sandboxed job in T3.
+The panel's **Settings** → **Cloud sandboxes** shows anything still missing. Once it is ready, set **Run on** to **Cloud sandbox** under **New jobs**. A job waiting for review or an answer hibernates to a snapshot after five minutes and wakes when it is needed, so it does not pay for a running sandbox while it waits. Claude Code and Codex jobs show stages and cost; other harnesses show neither. The runner rebuilds the image itself when a pin or a playbook changes; rebuild it by hand (`~/.config/projecthub-factory/bin/factory-runner sandbox-image`, or `bun scripts/sandbox-image.ts` from a checkout) when the hooks or the MCP server change. [docs/operations.md](docs/operations.md#running-jobs-in-modal-sandboxes) has the details, including opening a sandboxed job in T3.
 
 ## Connecting Slack
 
@@ -439,7 +439,7 @@ Optional. With Slack connected, the runner messages you when a job needs you or 
 1. Create the app at [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest**, with the manifest in [docs/operations.md](docs/operations.md#slack-notifications), then install it to your workspace. Change the panel URL in it if yours isn't `projecthub-factory.vercel.app`.
 2. Add three values to `~/.config/projecthub-factory/.env.local` on the runner machine, or to `.env.local` in the live checkout: `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token), `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) and `SLACK_OWNER_USER_ID` (your Slack profile → ⋯ → **Copy member ID**).
 3. Add the same three to the panel's Vercel environment for Production, redeploy, and restart the runner (`~/.config/projecthub-factory/bin/factory-runner restart`, or `bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts` from a checkout).
-4. In the panel's **Settings** → **Notifications**, pick your DMs or a channel, the events you want and optional quiet hours, then **Send test message**.
+4. In the panel's **Settings** → **Slack notifications**, pick your DMs or a channel, the events you want and optional quiet hours, save, then **Send test message**.
 
 [docs/operations.md](docs/operations.md#slack-notifications) has the details.
 

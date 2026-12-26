@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { SettingsForm } from "@/components/panel/settings-form";
+import { Settings } from "@/components/panel/settings";
 import { FormSkeleton, PageSkeleton } from "@/components/panel/skeletons";
 import { db } from "@/db/client";
 import { can } from "@/lib/auth/owner";
@@ -11,25 +11,25 @@ import { readNotifications } from "@/lib/notifications";
 import { readPrefs } from "@/lib/person-settings";
 import { readSettings } from "@/lib/settings";
 
-async function Panel() {
-  // Without a search param to make the page dynamic, Next would try to prerender it and log the cookie read as an error.
+async function Panel({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await connection();
   const user = await assertUser();
   if (!can(user, "work")) notFound();
   const scope = await assertMachineScope();
-  const [machines, saved, prefs, notifications] = await Promise.all([
+  const [machines, saved, prefs, notifications, { section }] = await Promise.all([
     load(machinesQuery(scope)),
     readSettings(db),
     readPrefs(db, user.email),
     can(user, "admin") ? readNotifications(db) : null,
+    searchParams,
   ]);
-  return <SettingsForm machines={machines} saved={saved} mine={prefs.settings} notifications={notifications} />;
+  return <Settings machines={machines} saved={saved} mine={prefs.settings} notifications={notifications} section={typeof section === "string" ? section : undefined} />;
 }
 
-export default function SettingsPage() {
+export default function SettingsPage(props: PageProps<"/settings">) {
   return (
-    <Suspense fallback={<PageSkeleton title="Settings"><FormSkeleton /></PageSkeleton>}>
-      <Panel />
+    <Suspense fallback={<PageSkeleton title="Settings"><FormSkeleton sections={1} /></PageSkeleton>}>
+      <Panel searchParams={props.searchParams} />
     </Suspense>
   );
 }
