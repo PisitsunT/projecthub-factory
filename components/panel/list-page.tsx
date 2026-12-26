@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-// What the Projects and Team pages share: a searched list, and what is picked in it open beside it.
+// What the Projects, Team and Machines pages share: a searched list, and what is picked in it open beside it.
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 

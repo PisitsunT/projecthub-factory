@@ -29,6 +29,7 @@ export function MachineKey({ machine, keyed }: { machine: MachineRow; keyed: boo
         <>
           <ConfirmButton
             label="New key"
+            variant="outline"
             title={`Replace the key of ${machine.name}?`}
             description="Its present key stops working at once, and its runner stands still until you give it the new one. Other machines are not affected."
             action="Replace key"

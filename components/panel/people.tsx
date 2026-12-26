@@ -23,7 +23,7 @@ import { mayManage, PROJECT_ROLES, ROLE_LABELS, type ProjectRole } from "@/lib/a
 import type { MemberOutcome } from "@/lib/members";
 import { useAccess } from "./access";
 
-// What the Team and Projects pages share: a change that says how it went, and rows of people.
+// What the Team, Projects and Machines pages share: a change that says how it went, and rows of people.
 
 /** Runs one change at a time and says how it went. */
 export function useTeamAction() {
@@ -48,6 +48,7 @@ export function ConfirmButton({
   disabled,
   onConfirm,
   label,
+  variant = "destructive-outline",
 }: {
   title: string;
   description: string;
@@ -57,13 +58,15 @@ export function ConfirmButton({
   onConfirm: () => void;
   /** Shows a button with this text; left out, an icon named by `title`. */
   label?: string;
+  /** "outline" for a change that is easily undone. */
+  variant?: "destructive-outline" | "outline";
 }) {
   const [open, setOpen] = useState(false);
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger
         disabled={disabled}
-        render={label ? <Button size="sm" variant="destructive-outline" /> : <Button size="icon-sm" variant="ghost" aria-label={title.replace(/\?$/, "")} />}
+        render={label ? <Button size="sm" variant={variant} /> : <Button size="icon-sm" variant="ghost" aria-label={title.replace(/\?$/, "")} />}
       >
         {label ?? <Trash2Icon />}
       </AlertDialogTrigger>

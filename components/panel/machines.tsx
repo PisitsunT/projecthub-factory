@@ -1,36 +1,31 @@
 "use client";
 
-import { ChevronDownIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
-import { useState, useTransition, type ReactNode } from "react";
+import { ChevronDownIcon, ChevronRightIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { claimMachine, releaseMachine, shareMachine, shareWithProject } from "@/app/actions/personal";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
-import { toastManager } from "@/components/ui/toast";
 import type { MachineRow } from "@/db/schema";
-import {
-  isOnline,
-  parseHeartbeat,
-  parseInventory,
-  UNKNOWN,
-  type Heartbeat,
-  type Inventory,
-  type Known,
-} from "@/lib/machine";
-import type { MachineOutcome } from "@/lib/machine-owner";
+import { isOnline, parseHeartbeat, parseInventory, UNKNOWN, type Heartbeat, type Inventory, type Known } from "@/lib/machine";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
 import { AddMachine, type Setup } from "./add-machine";
+import { CopyButton } from "./commands";
+import { ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural } from "./list-page";
 import { MachineKey } from "./machine-key";
-import { useFeed, type Feed } from "./sealed";
+import { machineProblems, neverStarted, type Problem } from "./machine-problems";
 import { PanelFooter, PanelHeader } from "./panel-header";
-import { Time, useNow } from "./time";
+import { ConfirmButton, useTeamAction } from "./people";
+import { useRowKeys } from "./row-keys";
+import { useFeed, type Feed } from "./sealed";
+import { useNow } from "./time";
 
 const CLOCK_TICK_MS = 30_000;
 const GIB = 1024 ** 3;
-/** Projects shown before the list folds; a Mac's T3 can hold dozens that have nothing to do with the factory. */
-const PROJECTS_SHOWN = 5;
+
+const LIST = "/machines";
+const itemHref = (id: string) => `${LIST}?${new URLSearchParams({ machine: id })}`;
 
 const gb = (bytes: number) => `${(bytes / GIB).toFixed(bytes >= 100 * GIB ? 0 : 1)} GB`;
 
@@ -45,83 +40,69 @@ function ago(ms: number) {
 
 const known = <T,>(value: Known<T> | null | undefined): T | null => (value === null || value === undefined || value === UNKNOWN ? null : (value as T));
 
-/** One resource as a bar: how full it is, with the numbers beside the label. */
-function Meter({ label, value, detail, used }: { label: string; value: ReactNode; detail?: ReactNode; used: number | null }) {
-  const pct = used === null ? null : Math.min(100, Math.max(0, Math.round(used * 100)));
-  const tone = pct === null ? "" : pct >= 90 ? "bg-destructive" : pct >= 75 ? "bg-warning" : "bg-foreground/70";
-  return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card px-3.5 py-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span className="text-xs tabular-nums text-muted-foreground">{pct === null ? "" : `${pct}%`}</span>
-      </div>
-      <div className="truncate font-medium tabular-nums">{value}</div>
-      <div className="h-1 overflow-hidden rounded-full bg-muted" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
-        {pct !== null && <div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} />}
-      </div>
-      {detail && <div className="truncate text-xs text-muted-foreground">{detail}</div>}
-    </div>
-  );
-}
+/** A project the viewer runs, so they can share a machine with it. */
+export type ShareTarget = { id: string; name: string };
 
-const unknownValue = <span className="text-muted-foreground">unknown</span>;
-
-function Resources({ heartbeat }: { heartbeat: Heartbeat | null }) {
-  const cpu = known(heartbeat?.cpu);
-  const memory = known(heartbeat?.memory);
-  const disk = known(heartbeat?.disk);
-  const capacity = known(heartbeat?.capacity);
-  return (
-    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-      <Meter
-        label="Jobs"
-        value={capacity ? `${capacity.inFlight} of ${capacity.max}` : unknownValue}
-        detail={capacity && (capacity.inFlight >= capacity.max ? "Full; new jobs wait" : `${capacity.max - capacity.inFlight} free`)}
-        used={capacity && capacity.inFlight / capacity.max}
-      />
-      <Meter
-        label="CPU"
-        value={cpu ? `load ${cpu.load1.toFixed(2)}` : unknownValue}
-        detail={cpu && `${cpu.cores} cores`}
-        used={cpu && cpu.load1 / cpu.cores}
-      />
-      <Meter
-        label="Memory"
-        value={memory ? gb(memory.usedBytes) : unknownValue}
-        detail={memory && `of ${gb(memory.totalBytes)}`}
-        used={memory && memory.usedBytes / memory.totalBytes}
-      />
-      <Meter
-        label="Disk"
-        value={disk ? `${gb(disk.freeBytes)} free` : unknownValue}
-        detail={disk && `of ${gb(disk.totalBytes)}`}
-        used={disk && 1 - disk.freeBytes / disk.totalBytes}
-      />
-    </div>
-  );
-}
-
-const PROJECT_SOURCE: Record<string, string> = {
-  sqlite: "from T3's state",
-  probe: "probed with the t3 CLI",
-  [UNKNOWN]: "unknown",
+/** A machine as the list and its pane show it. */
+type Item = {
+  machine: MachineRow;
+  keyed: boolean;
+  /** Null until the browser's clock is read. */
+  online: boolean | null;
+  seen: string;
+  problems: Problem[];
+  whose: "mine" | "everyone" | "project" | "new";
+  /** Whose it is, in a word or by the project's name. */
+  who: string;
 };
 
-function ListSection({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+function Section({ title, children }: { title: ReactNode; children: ReactNode }) {
+  const id = useId();
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h3 className="flex items-baseline gap-2 text-xs font-medium text-muted-foreground">
+    <section aria-labelledby={id} className="flex flex-col gap-3">
+      <h3 id={id} className="text-sm font-semibold">
         {title}
-        {note && <span className="font-normal text-faint">{note}</span>}
       </h3>
-      <ul className="flex flex-col divide-y rounded-lg border">{children}</ul>
+      {children}
     </section>
   );
 }
 
-function PathRow({ icon, title, path, aside }: { icon: ReactNode; title: ReactNode; path: string; aside?: ReactNode }) {
+/** One resource as a bar: how full it is, with the numbers beside the label. */
+function Meter({ label, value, used }: { label: string; value: string | null; used: number | null }) {
+  const pct = used === null ? null : Math.min(100, Math.max(0, Math.round(used * 100)));
+  const tone = pct === null ? "" : pct >= 90 ? "bg-destructive" : pct >= 75 ? "bg-warning" : "bg-foreground/70";
   return (
-    <li className="flex min-w-0 items-center gap-2.5 px-3 py-2">
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span className="text-muted-foreground">{label}</span>
+        <span className={cn("truncate tabular-nums", value === null && "text-muted-foreground")}>{value ?? "unknown"}</span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-muted" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined} aria-valuetext={value ?? "unknown"}>
+        {pct !== null && <div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} />}
+      </div>
+    </div>
+  );
+}
+
+function Load({ heartbeat }: { heartbeat: Heartbeat | null }) {
+  const cpu = known(heartbeat?.cpu);
+  const memory = known(heartbeat?.memory);
+  const disk = known(heartbeat?.disk);
+  const jobs = known(heartbeat?.capacity);
+  return (
+    <div className="grid grid-cols-2 gap-x-5 gap-y-4">
+      <Meter label="Jobs" value={jobs && `${jobs.inFlight} of ${jobs.max}`} used={jobs && jobs.inFlight / jobs.max} />
+      <Meter label="CPU" value={cpu && `${cpu.load1.toFixed(1)} of ${plural(cpu.cores, "core", "cores")}`} used={cpu && cpu.load1 / cpu.cores} />
+      <Meter label="Memory" value={memory && `${gb(memory.usedBytes).replace(" GB", "")} of ${gb(memory.totalBytes)}`} used={memory && memory.usedBytes / memory.totalBytes} />
+      <Meter label="Disk" value={disk && `${gb(disk.freeBytes)} free`} used={disk && 1 - disk.freeBytes / disk.totalBytes} />
+    </div>
+  );
+}
+
+function PathRow({ icon, title, path, aside }: { icon: ReactNode; title: string; path: string; aside?: ReactNode }) {
+  return (
+    <li className="flex min-w-0 items-center gap-2.5 px-3 py-2 text-sm">
       <span className="shrink-0 text-muted-foreground [&_svg]:size-4">{icon}</span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{title}</span>
@@ -129,275 +110,369 @@ function PathRow({ icon, title, path, aside }: { icon: ReactNode; title: ReactNo
           {path}
         </span>
       </span>
-      {aside && <span className="shrink-0 text-xs text-muted-foreground">{aside}</span>}
+      {aside}
     </li>
   );
 }
 
-/** The factory's checkouts on this machine, then the rest of its T3 projects, folded past a few. */
-function Workspaces({ inventory }: { inventory: Inventory | null }) {
-  const [expanded, setExpanded] = useState(false);
-  if (!inventory) return <p className="text-muted-foreground">The runner has not reported its repos and T3 projects yet.</p>;
-  // When T3's projects could not be read, nothing is known to be missing from it.
-  const scanned = inventory.projects.source !== UNKNOWN;
-  const projects = inventory.projects.source === UNKNOWN ? [] : inventory.projects.items;
-  const projectPaths = new Set(projects.map((p) => p.path));
+/** The factory's checkouts on this machine, then the rest of its T3 projects, folded: they have nothing to do with the factory. */
+function Repositories({ inventory }: { inventory: Inventory | null }) {
+  if (!inventory) return <p className="text-sm text-muted-foreground">Its runner has not reported its repositories yet.</p>;
+  const projects = inventory.projects.source === UNKNOWN ? null : inventory.projects.items;
+  const inT3 = new Set(projects?.map((p) => p.path));
   const repoPaths = new Set(inventory.repos.map((r) => r.path));
-  const others = projects.filter((p) => !repoPaths.has(p.path));
-  const shown = expanded ? others : others.slice(0, PROJECTS_SHOWN);
+  const others = projects?.filter((p) => !repoPaths.has(p.path)) ?? [];
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <ListSection title="Factory repos" note={inventory.repos.length}>
-        {inventory.repos.length === 0 && <li className="px-3 py-2 text-muted-foreground">No checkouts for the factory on this machine.</li>}
-        {inventory.repos.map((r) => (
-          <PathRow
-            key={r.path}
-            icon={<FolderGit2Icon />}
-            title={<span className="font-mono text-[13px]">{known(r.origin) ?? "origin unknown"}</span>}
-            path={r.path}
-            aside={!scanned ? undefined : projectPaths.has(r.path) ? "T3 project" : <span className="text-warning">not in T3</span>}
-          />
-        ))}
-      </ListSection>
-      <ListSection title="Other T3 projects" note={inventory.projects.source === UNKNOWN ? "unknown" : `${others.length} · ${PROJECT_SOURCE[inventory.projects.source]}`}>
-        {others.length === 0 && <li className="px-3 py-2 text-muted-foreground">{scanned ? "None" : "The runner could not read T3's projects."}</li>}
-        {shown.map((p) => (
-          <PathRow key={p.path} icon={<FolderIcon />} title={p.title} path={p.path} />
-        ))}
-        {others.length > PROJECTS_SHOWN && (
-          <li>
-            <button
-              type="button"
-              onClick={() => setExpanded((e) => !e)}
-              aria-expanded={expanded}
-              className="flex w-full items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              <ChevronDownIcon className={cn("size-3.5 transition-transform", expanded && "rotate-180")} />
-              {expanded ? "Show fewer" : `Show ${others.length - PROJECTS_SHOWN} more`}
-            </button>
-          </li>
-        )}
-      </ListSection>
+    <div className="divide-y rounded-lg border">
+      {inventory.repos.length > 0 ? (
+        <ul aria-label="Repositories" className="divide-y">
+          {inventory.repos.map((r) => (
+            <PathRow
+              key={r.path}
+              icon={<FolderGit2Icon />}
+              title={known(r.origin) ?? "origin unknown"}
+              path={r.path}
+              // When T3's projects could not be read, nothing is known to be missing from it.
+              aside={projects && !inT3.has(r.path) && <span className="shrink-0 text-xs text-warning">Not in T3</span>}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="px-3 py-2 text-sm text-muted-foreground">It has none to work in.</p>
+      )}
+      {projects === null && <p className="px-3 py-2 text-sm text-muted-foreground">Its runner could not read T3&apos;s projects.</p>}
+      {others.length > 0 && (
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+            <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" />
+            {plural(others.length, "other T3 project", "other T3 projects")}
+          </summary>
+          <ul aria-label="Other T3 projects" className="divide-y border-t">
+            {others.map((p) => (
+              <PathRow key={p.path} icon={<FolderIcon />} title={p.title} path={p.path} />
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
 
-/** The facts that say whether the machine can take work, in one line under its name. */
-function Facts({ machine, keyed, inventory }: { machine: MachineRow; keyed: boolean; inventory: Inventory | null }) {
-  const t3 = known(inventory?.t3);
-  const sha = known(inventory?.runnerSha);
-  const connect = inventory ? known(inventory.connect) : null;
-  return (
-    <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      <div className="flex gap-1.5">
-        <dt>T3</dt>
-        <dd className={cn(t3 && !t3.up && "text-destructive")}>
-          {t3 ? (t3.up ? "up" : "down") : "unknown"}
-          {t3?.version && <span className="ms-1.5 font-mono text-faint">{t3.version}</span>}
-        </dd>
-      </div>
-      <div className="flex gap-1.5">
-        <dt>Connect</dt>
-        <dd>{connect ?? "unknown"}</dd>
-      </div>
-      <div className="flex gap-1.5">
-        <dt>Runner</dt>
-        <dd className="font-mono">{sha ? sha.slice(0, 7) : "unknown"}</dd>
-      </div>
-      <div className="flex gap-1.5">
-        <dt>Key</dt>
-        <dd className={cn(!keyed && "text-warning")}>{keyed ? "issued" : "none"}</dd>
-      </div>
-      <div className="flex min-w-0 gap-1.5">
-        <dt>ID</dt>
-        <dd className="truncate font-mono text-faint">{machine.id}</dd>
-      </div>
-    </dl>
-  );
+function runsText({ machine, whose, who }: Item, me: string): { title: string; line: string } {
+  switch (whose) {
+    case "mine":
+      return { title: "Your jobs", line: "Only you see it." };
+    case "everyone":
+      return { title: "Everyone's jobs", line: "Those of anyone without a machine of their own." };
+    case "project":
+      return { title: `Jobs in ${who}`, line: `Those of anyone there without a machine of their own.${machine.lent_by === me ? " You shared it." : ""}` };
+    case "new":
+      return { title: "Not set up yet", line: "Say whose it is, so it runs their jobs. Until then only admins see it." };
+    default: {
+      const never: never = whose;
+      throw new Error(`unknown machine owner ${String(never)}`);
+    }
+  }
 }
 
-/** A project the viewer runs, so they can share a machine with it. */
-export type ShareTarget = { id: string; name: string };
-
-function ownerText(machine: MachineRow, mine: boolean, project: string | undefined) {
-  if (mine) return "Yours: runs your jobs";
-  if (machine.project) return `Shared with ${project ?? "a project"}: runs its jobs of anyone without a machine`;
-  return machine.shared ? "Shared: runs the jobs of anyone without a machine" : "New: not set up yet";
-}
-
-/** Whose the machine is, with what the viewer can do about it. The live feed brings the change back. */
-function MachineOwner({ machine, keyed, me, projects }: { machine: MachineRow; keyed: boolean; me: string; projects: readonly ShareTarget[] }) {
+/** Whose jobs the machine runs, and what the viewer may change about that. The server checks again. */
+function Runs({ item, me, projects }: { item: Item; me: string; projects: readonly ShareTarget[] }) {
+  const { machine, whose } = item;
+  const { id, name } = machine;
   const mayWork = useCan("work");
   const admin = useCan("admin");
-  const access = useAccess();
-  const [pending, startTransition] = useTransition();
-  const mine = machine.person === me;
-  const isNew = machine.person === null && !machine.shared && machine.project === null;
-  const mayShareIn = projects.length > 0 && (mine || (admin && isNew));
-  const mayKey = machine.project !== null ? projects.some((p) => p.id === machine.project) : mine ? mayWork : admin;
-  const name = [...projects, ...(access?.projects ?? [])].find((p) => p.id === machine.project)?.name;
-  const run = (send: (id: string) => Promise<MachineOutcome>) =>
-    startTransition(async () => {
-      const outcome = await send(machine.id).catch((e: unknown): MachineOutcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
-      toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
-    });
+  const { pending, run } = useTeamAction();
+  const { title, line } = runsText(item, me);
+  const waiting = "Waiting jobs that picked it no longer wait for it.";
+  const actions = [
+    mayWork && whose === "new" && (
+      <Button key="claim" variant="outline" size="sm" disabled={pending} onClick={() => run(() => claimMachine(id))}>
+        This is mine
+      </Button>
+    ),
+    admin && whose === "new" && (
+      <Button key="share" variant="outline" size="sm" disabled={pending} onClick={() => run(() => shareMachine(id, true))}>
+        Share with everyone
+      </Button>
+    ),
+    projects.length > 0 && (whose === "mine" || (admin && whose === "new")) && (
+      <Menu key="project">
+        <MenuTrigger render={<Button variant="outline" size="sm" disabled={pending} />}>
+          Share with a project
+          <ChevronDownIcon data-icon="inline-end" />
+        </MenuTrigger>
+        <MenuPopup align="start">
+          {projects.map((project) => (
+            <MenuItem key={project.id} onClick={() => run(() => shareWithProject(id, project.id))}>
+              {project.name}
+            </MenuItem>
+          ))}
+        </MenuPopup>
+      </Menu>
+    ),
+    admin && whose === "everyone" && (
+      <ConfirmButton
+        key="unshare"
+        label="Stop sharing"
+        variant="outline"
+        title={`Stop sharing ${name} with everyone?`}
+        description={`It will be new again, for an admin to set up. ${waiting}`}
+        action="Stop sharing"
+        disabled={pending}
+        onConfirm={() => run(() => shareMachine(id, false))}
+      />
+    ),
+    projects.some((p) => p.id === machine.project) && (
+      <ConfirmButton
+        key="take-back"
+        label="Stop sharing"
+        variant="outline"
+        title={`Stop sharing ${name} with ${item.who}?`}
+        description={`${machine.lent_by === me ? "It will be yours again and run only your jobs." : "It will be new again, for an admin to set up."} ${waiting}`}
+        action="Stop sharing"
+        disabled={pending}
+        onConfirm={() => run(() => shareWithProject(id, null))}
+      />
+    ),
+    mayWork && whose === "mine" && (
+      <ConfirmButton
+        key="release"
+        label="Give it up"
+        variant="outline"
+        title={`Give up ${name}?`}
+        description={`It stops running your jobs and is new again, for an admin to share or anyone to take. ${waiting} To take it back later you need its ID: ${id}`}
+        action="Give it up"
+        disabled={pending}
+        onConfirm={() => run(() => releaseMachine(id))}
+      />
+    ),
+  ].filter(Boolean);
   return (
-    <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
-      <Badge variant={mine ? "secondary" : "outline"} className="rounded-md font-normal">
-        {ownerText(machine, mine, name)}
-      </Badge>
-      {mayWork && isNew && (
-        <Button variant="outline" size="sm" disabled={pending} onClick={() => run(claimMachine)}>
-          This is mine
-        </Button>
-      )}
-      {admin && isNew && (
-        <Button variant="outline" size="sm" disabled={pending} onClick={() => run((id) => shareMachine(id, true))}>
-          Share with everyone
-        </Button>
-      )}
-      {mayShareIn && (
-        <Menu>
-          <MenuTrigger render={<Button variant="outline" size="sm" disabled={pending} />}>
-            Share with a project
-            <ChevronDownIcon data-icon="inline-end" />
-          </MenuTrigger>
-          <MenuPopup align="end">
-            {projects.map((project) => (
-              <MenuItem key={project.id} onClick={() => run((id) => shareWithProject(id, project.id))}>
-                {project.name}
-              </MenuItem>
-            ))}
-          </MenuPopup>
-        </Menu>
-      )}
-      {projects.some((p) => p.id === machine.project) && (
-        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run((id) => shareWithProject(id, null))}>
-          Stop sharing
-        </Button>
-      )}
-      {admin && machine.shared && (
-        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run((id) => shareMachine(id, false))}>
-          Stop sharing
-        </Button>
-      )}
-      {mayWork && mine && (
-        <Button variant="ghost" size="sm" disabled={pending} onClick={() => run(releaseMachine)}>
-          Release
-        </Button>
-      )}
-      {mayKey && <MachineKey machine={machine} keyed={keyed} />}
-</span>
-  );
-}
-
-function MachineSection({ machine, keyed, me, projects, now }: { machine: MachineRow; keyed: boolean; me: string; projects: readonly ShareTarget[]; now: number | null }) {
-  const heartbeat = parseHeartbeat(machine.heartbeat);
-  const inventory = parseInventory(machine.inventory);
-  const online = now === null ? null : isOnline(machine.last_seen_at, now);
-  return (
-    <section aria-label={machine.name} className="flex flex-col gap-4 py-6 first:pt-0 last:pb-0">
-      <header className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span
-            className={cn("size-2 shrink-0 rounded-full", online === null ? "bg-faint" : online ? "bg-success" : "bg-muted-foreground/40")}
-            aria-hidden
-          />
-          <h3 className="text-base font-semibold">{machine.name}</h3>
-          {online !== null && (
-            <Badge variant="outline" className={cn("rounded-md font-normal", online ? "text-success" : "text-muted-foreground")}>
-              {online ? "Online" : "Offline"}
-            </Badge>
-          )}
-          {machine.last_seen_at.getTime() === 0 ? (
-            <span className="text-xs text-muted-foreground">Its runner has not started yet</span>
-          ) : (
-            <span className="text-xs text-muted-foreground">
-              Last heartbeat <Time date={machine.last_seen_at} />
-              {now !== null && ` · ${ago(now - machine.last_seen_at.getTime())}`}
-            </span>
-          )}
-          <MachineOwner machine={machine} keyed={keyed} me={me} projects={projects} />
+    <Section title="Runs">
+      <div className="divide-y rounded-lg border">
+        <div className="p-3">
+          <p className="text-sm font-medium">{title}</p>
+          <p className="text-sm text-pretty text-muted-foreground">{line}</p>
         </div>
-        <Facts machine={machine} keyed={keyed} inventory={inventory} />
-      </header>
-      {/* An offline machine's numbers are its last heartbeat's, so they fade. */}
-      <div className={cn(online === false && "opacity-60")}>
-        <Resources heartbeat={heartbeat} />
+        {actions.length > 0 && <div className="flex flex-wrap gap-2 p-3">{actions}</div>}
       </div>
-      <Workspaces inventory={inventory} />
-    </section>
+    </Section>
   );
 }
 
-/** `keyed` holds the ids of the machines that have a key; the page reads it again after a change. */
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 break-words">{children}</dd>
+    </>
+  );
+}
+
+function MachinePane({ item, me, projects }: { item: Item; me: string; projects: readonly ShareTarget[] }) {
+  const { machine, keyed, online, problems, whose } = item;
+  const mayWork = useCan("work");
+  const admin = useCan("admin");
+  const mayKey = whose === "project" ? projects.some((p) => p.id === machine.project) : whose === "mine" ? mayWork : admin;
+  const inventory = parseInventory(machine.inventory);
+  const t3 = known(inventory?.t3);
+  const started = !neverStarted(machine);
+  return (
+    <Pane title={machine.name} closeHref={LIST} line={!started ? "Never seen" : online === null ? " " : `${online ? "Online" : "Offline"}, last seen ${item.seen}`}>
+      <div className={cn(PANE_BODY, "gap-6")}>
+        {problems.length > 0 && (
+          <ul aria-label="Needs a look" className="divide-y rounded-lg border border-warning/50">
+            {problems.map((p) => (
+              <li key={p.label} className="p-3 text-sm">
+                <p className="break-words text-warning">{p.title}</p>
+                <p className="text-pretty text-muted-foreground">{p.fix}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Runs item={item} me={me} projects={projects} />
+        {started && (
+          <>
+            <Section title={online === false ? "Load when last seen" : "Load"}>
+              <div className={cn(online === false && "opacity-60")}>
+                <Load heartbeat={parseHeartbeat(machine.heartbeat)} />
+              </div>
+            </Section>
+            <Section title="Repositories">
+              <Repositories inventory={inventory} />
+            </Section>
+          </>
+        )}
+        {mayKey && (
+          <Section title="Key">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+              <div className="min-w-0 flex-1 basis-40 text-sm">
+                <p className={cn(!keyed && "text-warning")}>{keyed ? "Issued" : "None"}</p>
+                <p className="text-muted-foreground">Its runner signs in with it.</p>
+              </div>
+              <MachineKey machine={machine} keyed={keyed} />
+            </div>
+          </Section>
+        )}
+        <Section title="Details">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-sm">
+            {started && (
+              <>
+                <Fact label="T3">
+                  {t3 ? (t3.up ? "Up" : "Down") : "unknown"}
+                  {t3?.version && `, ${t3.version}`}
+                </Fact>
+                <Fact label="T3 Connect">{known(inventory?.connect) ?? "unknown"}</Fact>
+                <Fact label="Runner">
+                  <span className="font-mono text-xs">{known(inventory?.runnerSha)?.slice(0, 7) ?? "unknown"}</span>
+                </Fact>
+              </>
+            )}
+            <Fact label="ID">
+              <span className="flex items-center gap-1">
+                <span className="min-w-0 font-mono text-xs break-all">{machine.id}</span>
+                <CopyButton label="machine ID" text={machine.id} />
+              </span>
+            </Fact>
+          </dl>
+        </Section>
+      </div>
+    </Pane>
+  );
+}
+
+const SHOWN = {
+  all: { label: "All", test: () => true },
+  mine: { label: "Yours", test: (m: Item) => m.whose === "mine" },
+  shared: { label: "Shared", test: (m: Item) => m.whose === "everyone" || m.whose === "project" },
+  new: { label: "New", test: (m: Item) => m.whose === "new" },
+  problems: { label: "Needs a look", test: (m: Item) => m.problems.length > 0 },
+} as const;
+type Shown = keyof typeof SHOWN;
+
+function Row({ item, open, cursor, onFocus }: { item: Item; open: boolean; cursor: boolean; onFocus: () => void }) {
+  const { machine, online, problems, who } = item;
+  const jobs = known(parseHeartbeat(machine.heartbeat)?.capacity);
+  return (
+    <ListRow id={machine.id} href={itemHref(machine.id)} open={open} cursor={cursor} onFocus={onFocus}>
+      <span className={cn("size-2 shrink-0 rounded-full", online === null ? "bg-faint" : online ? "bg-success" : "bg-muted-foreground/40")} aria-hidden />
+      <span className="min-w-0 flex-1 truncate font-medium">{machine.name}</span>
+      {online !== null && <span className="sr-only">{online ? "Online" : "Offline"}</span>}
+      {problems[0] && (
+        <span className="shrink-0 text-xs text-warning">
+          {problems[0].label}
+          {problems.length > 1 && ` +${problems.length - 1}`}
+        </span>
+      )}
+      <span className="hidden w-40 shrink-0 truncate text-xs text-muted-foreground @2xl:block">{who}</span>
+      <span className="w-18 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{online && jobs && `${jobs.inFlight} of ${jobs.max} ${jobs.inFlight >= jobs.max ? "full" : "jobs"}`}</span>
+      <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground tabular-nums @2xl:block">{item.seen}</span>
+    </ListRow>
+  );
+}
+
+/** The viewer's machines and the shared ones, and the picked one beside them. `keyed` holds the ids of those that have a key; the page reads it again after a change. */
 export function Machines({
   machines,
   keyed,
   me,
   projects,
   setup,
+  selected,
 }: {
   machines: Feed<MachineRow>;
   keyed: readonly string[];
   me: string;
   projects: readonly ShareTarget[];
   setup: Setup;
+  selected: string | undefined;
 }) {
-  const { rows, status } = useFeed(machines, "/api/live/machines");
+  const { rows: live, status } = useFeed(machines, "/api/live/machines");
   const mayWork = useCan("work");
+  const admin = useCan("admin");
+  const access = useAccess();
   const now = useNow(CLOCK_TICK_MS);
-  const onlineMachines =
-    now === null ? null : rows.filter((m) => isOnline(m.last_seen_at, now)).length;
-  // Online machines first, then the most recently seen.
-  const sorted =
-    now === null
-      ? rows
-      : [...rows].sort(
-          (a, b) =>
-            Number(isOnline(b.last_seen_at, now)) - Number(isOnline(a.last_seen_at, now)) || b.last_seen_at.getTime() - a.last_seen_at.getTime(),
-        );
-  const groups = [
-    { title: "Yours", of: sorted.filter((m) => m.person === me) },
-    { title: "Shared with everyone", of: sorted.filter((m) => m.shared) },
-    { title: "Shared with a project", of: sorted.filter((m) => m.project !== null) },
-    { title: "New", of: sorted.filter((m) => m.person === null && !m.shared && m.project === null) },
-  ].filter(({ of }) => of.length > 0);
+  const [search, setSearch] = useState("");
+  const [shown, setShown] = useState<Shown>("all");
+
+  const describe = (machine: MachineRow): Item => {
+    const whose = machine.person === me ? "mine" : machine.project !== null ? "project" : machine.shared ? "everyone" : "new";
+    const project = [...projects, ...(access?.projects ?? [])].find((p) => p.id === machine.project);
+    return {
+      machine,
+      keyed: keyed.includes(machine.id),
+      online: now === null ? null : isOnline(machine.last_seen_at, now),
+      seen: neverStarted(machine) ? "never" : now === null ? "" : ago(now - machine.last_seen_at.getTime()),
+      problems: now === null ? [] : machineProblems(machine, keyed.includes(machine.id), now),
+      whose,
+      who: { mine: "Yours", everyone: "Everyone", new: "New", project: project?.name ?? "A project" }[whose],
+    };
+  };
+  // By name, so a heartbeat never moves a row away from under the pointer.
+  const items = live.map(describe).sort((a, b) => a.machine.name.localeCompare(b.machine.name, "en") || (a.machine.id < b.machine.id ? -1 : 1));
+  const item = items.find((m) => m.machine.id === selected);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [cursor, setCursor] = useState<string | null>(item?.machine.id ?? null);
+  useRowKeys(listRef, { cursor, setCursor, hrefOf: itemHref, closeHref: item ? LIST : null });
+
+  const text = search.trim().toLowerCase();
+  const matches = ({ machine, who }: Item) =>
+    [machine.name, machine.id, who, ...(parseInventory(machine.inventory)?.repos.map((r) => known(r.origin) ?? r.path) ?? [])].some((s) => s.toLowerCase().includes(text));
+  const rows = items.filter((m) => SHOWN[shown].test(m) && matches(m));
+  // Only admins see new machines.
+  const filters = (Object.keys(SHOWN) as Shown[]).filter((key) => key !== "new" || admin);
 
   return (
     <>
       <PanelHeader title="Machines" actions={mayWork && <AddMachine setup={setup} />} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-6xl p-4 md:p-6">
-          {rows.length === 0 ? (
-            <Empty className="border">
-              <EmptyHeader>
-                <EmptyTitle>No machines yet</EmptyTitle>
-                <EmptyDescription>Your own machines and the shared ones appear here.{mayWork && " Add machine shows how to set one up."}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <div className="flex flex-col gap-10">
-              {groups.map(({ title, of }) => (
-                <section key={title} aria-label={title}>
-                  <h2 className="mb-4 text-sm font-medium text-muted-foreground">
-                    {title} <span className="tabular-nums">{of.length}</span>
-                  </h2>
-                  <div className="flex flex-col divide-y">
-                    {of.map((machine) => (
-                      <MachineSection key={machine.id} machine={machine} keyed={keyed.includes(machine.id)} me={me} projects={projects} now={now} />
-                    ))}
-                  </div>
-                </section>
+      <ListPage
+        open={item !== undefined}
+        bar={
+          items.length > 0 && (
+            <ListBar
+              search={search}
+              onSearch={setSearch}
+              label="Search machines"
+              placeholder="Search machines, projects or repositories"
+              filters={filters.map((key) => ({ key, label: SHOWN[key].label, count: items.filter(SHOWN[key].test).length }))}
+              shown={shown}
+              onShown={setShown}
+            />
+          )
+        }
+        list={
+          <div ref={listRef} className="@container min-h-0 flex-1 overflow-y-auto">
+            <ul aria-label="Machines">
+              {rows.map((m) => (
+                <Row key={m.machine.id} item={m} open={m === item} cursor={cursor === m.machine.id} onFocus={() => setCursor(m.machine.id)} />
               ))}
-            </div>
-          )}
-        </div>
-      </div>
-      <PanelFooter
-        status={status}
-        summary={`${rows.length} ${rows.length === 1 ? "machine" : "machines"}${onlineMachines === null ? "" : ` · ${onlineMachines} online`}`}
+            </ul>
+            {items.length === 0 ? (
+              <div className="p-5">
+                <Empty className="border">
+                  <EmptyHeader>
+                    <EmptyTitle>No machines yet</EmptyTitle>
+                    <EmptyDescription>Your own machines and the shared ones appear here.{mayWork && " Add machine shows how to set one up."}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              </div>
+            ) : (
+              rows.length === 0 && (
+                <NoMatch
+                  onReset={() => {
+                    setSearch("");
+                    setShown("all");
+                  }}
+                >
+                  No machine matches.
+                </NoMatch>
+              )
+            )}
+          </div>
+        }
+        pane={item && <MachinePane key={item.machine.id} item={item} me={me} projects={projects} />}
       />
+      <PanelFooter status={status} summary={`${plural(items.length, "machine", "machines")}${now === null ? "" : ` · ${items.filter((m) => m.online).length} online`}`} />
     </>
   );
 }
