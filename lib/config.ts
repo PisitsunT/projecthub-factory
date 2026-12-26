@@ -34,7 +34,7 @@ export const sandboxSchema = z
     codexVersion: z.string().default("0.164.0"),
     playwrightMcpVersion: z.string().default("0.0.83"),
     /** The Bun the hooks and MCP server run on in a sandbox; the default is package.json's packageManager. */
-    bunVersion: z.string().default("1.4.4"),
+    bunVersion: z.string().default("1.5.0"),
     /** The PStack marketplace repo at a commit; version is the plugin version that commit declares. */
     pstack: z
       .object({
