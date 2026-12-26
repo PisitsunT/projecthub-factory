@@ -96,49 +96,52 @@ const installationSchema = z.object({ id: z.number().int() });
 const tokenSchema = z.object({ token: z.string(), expires_at: z.string() });
 const REFRESH_BEFORE_MS = 5 * 60_000;
 
+/** A token for one repository, which GitHub ends an hour after it was made. */
+export type Minted = { token: string; expiresAt: number };
+
+type Signer = { api: string; app: () => Pick<AppFile, "client_id" | "pem">; now?: () => number };
+
+async function mintToken({ api, app, now = Date.now }: Signer, repo: RepoName): Promise<Minted> {
+  const jwt = appJwt(app(), now());
+  const installation = installationSchema.parse((await githubRequest(api, jwt, "GET", `/repos/${repo}/installation`)).json);
+  const minted = tokenSchema.parse(
+    (
+      await githubRequest(api, jwt, "POST", `/app/installations/${installation.id}/access_tokens`, {
+        body: { repositories: [repo.split("/")[1]] },
+      })
+    ).json,
+  );
+  return { token: minted.token, expiresAt: Date.parse(minted.expires_at) };
+}
+
 export function tokenSource({
-  api,
-  app,
   now = Date.now,
   onMint = () => {},
   refreshBeforeMs = REFRESH_BEFORE_MS,
-}: {
-  api: string;
-  app: () => Pick<AppFile, "client_id" | "pem">;
+  ...from
+}: (Omit<Signer, "now"> | { mint: (repo: RepoName) => Promise<Minted> }) & {
   now?: () => number;
   onMint?: (repo: RepoName) => void;
   /** A cached token with less life left than this is minted again. */
   refreshBeforeMs?: number;
 }) {
-  const tokens = new Map<RepoName, { token: string; expiresAt: number }>();
-  const minting = new Map<RepoName, Promise<string>>();
-
-  async function mint(repo: RepoName) {
-    const jwt = appJwt(app(), now());
-    const installation = installationSchema.parse((await githubRequest(api, jwt, "GET", `/repos/${repo}/installation`)).json);
-    const minted = tokenSchema.parse(
-      (
-        await githubRequest(api, jwt, "POST", `/app/installations/${installation.id}/access_tokens`, {
-          body: { repositories: [repo.split("/")[1]] },
-        })
-      ).json,
-    );
-    onMint(repo);
-    return { token: minted.token, expiresAt: Date.parse(minted.expires_at) };
-  }
+  const mint = "mint" in from ? from.mint : (repo: RepoName) => mintToken({ ...from, now }, repo);
+  const tokens = new Map<RepoName, Minted>();
+  const pendingMints = new Map<RepoName, Promise<string>>();
 
   function get(repo: RepoName): Promise<string> {
     const cached = tokens.get(repo);
     if (cached && cached.expiresAt - now() > refreshBeforeMs) return Promise.resolve(cached.token);
-    let pending = minting.get(repo);
+    let pending = pendingMints.get(repo);
     if (!pending) {
       pending = mint(repo)
         .then((minted) => {
+          onMint(repo);
           tokens.set(repo, minted);
           return minted.token;
         })
-        .finally(() => minting.delete(repo));
-      minting.set(repo, pending);
+        .finally(() => pendingMints.delete(repo));
+      pendingMints.set(repo, pending);
     }
     return pending;
   }
@@ -154,9 +157,27 @@ export function tokenSource({
 export type TokenSource = ReturnType<typeof tokenSource>;
 
 const onMint = (repo: RepoName) => console.log(JSON.stringify({ at: new Date().toISOString(), event: `github app token minted for ${repo}` }));
-const liveTokens = tokenSource({ api: GITHUB_API, app: () => appCredentials(), onMint });
+
+/**
+ * Where tokens are made. The panel holds the App's key and signs for itself. A runner whose machine
+ * has the key does too; any other asks the panel for one repository's token at a time, which
+ * runner/api.ts fills in here. Regressions replace either.
+ */
+export const minting: { app: (repo: RepoName) => Promise<Minted>; panel?: (repo: RepoName) => Promise<Minted> } = {
+  async app(repo) {
+    forbidInTest("the GitHub App");
+    return mintToken({ api: GITHUB_API, app: () => appCredentials() }, repo);
+  },
+};
+
+/** Looked at for every token, so a key put on the machine or taken off it counts without a restart. */
+export const mintHere = (repo: RepoName, holdsKey = Boolean(process.env.GITHUB_APP_PRIVATE_KEY) || existsSync(/* turbopackIgnore: true */ GITHUB_APP_PATH)) =>
+  holdsKey || !minting.panel ? minting.app(repo) : minting.panel(repo);
+const mint = (repo: RepoName) => mintHere(repo);
+
+const liveTokens = tokenSource({ mint, onMint });
 // A sandbox's token file is rewritten every 40 minutes, so every token written there has at least 50 left.
-const liveSandboxTokens = tokenSource({ api: GITHUB_API, app: () => appCredentials(), onMint, refreshBeforeMs: 50 * 60_000 });
+const liveSandboxTokens = tokenSource({ mint, onMint, refreshBeforeMs: 50 * 60_000 });
 
 export const installationTokens: TokenSource = {
   get(repo) {

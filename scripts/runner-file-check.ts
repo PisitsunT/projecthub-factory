@@ -7,12 +7,16 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { assetName } from "../cli/assets";
 import { isWindows, runnerLogPath, slashed } from "../lib/platform";
+import { connectCode, hashOf } from "../lib/machine-key";
+import type { MachineRequest } from "../lib/machine-requests";
 import { decode, encode } from "../lib/runner-api/codec";
+import { setupPs1, setupSh } from "../lib/setup-script";
 
-// Sets a machine up from factory-runner alone, as someone without this repository or Bun does:
-// connect, add a repository, take a job from the panel and start its thread, update to another
-// release. The panel, the releases, T3 and Claude Code are stand-ins; the program, git and the
-// operating system are real.
+// Sets a machine up from factory-runner alone, as someone without this repository or Bun does: with
+// the one command of the panel's Add machine page, and step by step: connect, add a repository, take
+// a job from the panel and start its thread, update to another release. The panel, the releases, T3,
+// Claude Code and the GitHub CLI are stand-ins, so nothing is installed or signed in to; the program,
+// the shells, git and the operating system are real.
 //   bun scripts/runner-file-check.ts <folder with the program scripts/build-runner.ts made> [--service]
 // Everything happens in a temporary home. --service installs the real background service instead, in
 // the real home, so it runs only on a CI machine that is thrown away.
@@ -48,7 +52,7 @@ bun("scripts/release-manifest.ts", releases, version!, commit!);
 
 const fake = join(tools, `claude${exe}`);
 bun("build", "scripts/fixtures/runner-file/fake-cli.ts", "--compile", "--outfile", fake);
-copyFileSync(fake, join(tools, `t3${exe}`));
+for (const name of ["t3", "gh"]) copyFileSync(fake, join(tools, `${name}${exe}`));
 const calls = () =>
   existsSync(join(tools, "calls.jsonl"))
     ? readFileSync(join(tools, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { name: string; args: string[]; input?: string })
@@ -96,6 +100,9 @@ const answers: Record<string, (input: never) => unknown> = {
   "jobs.claimLaunch": () => true,
   "jobs.patch": ({ set }: { set: { t3_thread_id?: string } }) => ((seen.thread ??= set.t3_thread_id), { id: job.id }),
 };
+const letIn = new Set([KEY]);
+let asking: MachineRequest | undefined;
+let looks = 0;
 const server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -110,8 +117,17 @@ const server = createServer((req, res) => {
       seen.events.push(...[(JSON.parse(body) as { events?: { kind: string }[] }).events ?? (JSON.parse(body) as { kind: string }[])].flat());
       return res.end("{}");
     }
+    const script = { "/setup.sh": setupSh, "/setup.ps1": setupPs1 }[url];
+    if (script) return res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end(script({ panel: base, downloads: `${base}/releases` }));
     const name = url.replace("/api/runner/", "");
-    if (req.headers.authorization !== `Bearer ${KEY}`) return res.writeHead(401).end(encode({ error: "not this machine's key" }));
+    if (name === "connect") {
+      asking = JSON.parse(body) as MachineRequest;
+      return res.end(JSON.stringify({ code: connectCode(asking.key_hash) }));
+    }
+    const sent = (req.headers.authorization ?? "").replace("Bearer ", "");
+    // Whoever has the page open lets the machine in at its second look.
+    if (asking && hashOf(sent) === asking.key_hash && ++looks > 1) letIn.add(sent);
+    if (!letIn.has(sent)) return res.writeHead(401).end(encode({ error: "not this machine's key" }));
     const input = body ? decode(body) : null;
     seen.ops.push({ name, input });
     res.end(encode(answers[name] ? answers[name](input as never) : []));
@@ -161,9 +177,50 @@ async function until(what: string, done: () => boolean) {
   }
 }
 
+/** The Add machine page's command, on a machine of its own that has only T3's command line installer's `t3`. */
+async function oneCommand() {
+  const fresh = join(dir, "fresh");
+  const t3 = join(fresh, ".local", "bin", isWindows ? "t3.cmd" : "t3");
+  mkdirSync(dirname(t3), { recursive: true });
+  writeFileSync(t3, isWindows ? `@echo off\r\n"${join(tools, "t3.exe")}" %*` : `#!/bin/sh\nexec '${join(tools, "t3")}' "$@"\n`, { mode: 0o755 });
+  const extra = { HOME: fresh, USERPROFILE: fresh, APPDATA: join(fresh, "AppData", "Roaming"), LOCALAPPDATA: join(fresh, "AppData", "Local"), CHECK_PID: String(process.pid) };
+  const flags = ["--yes", "--no-browser", "--no-start"];
+  const paste = () =>
+    isWindows
+      ? run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `& ([scriptblock]::Create((irm ${base}/setup.ps1))) ${flags.join(" ")}`], { extra })
+      : run("/bin/sh", ["-c", `sh -c "$(curl -fsSL ${base}/setup.sh)" sh ${flags.join(" ")}`], { extra });
+  const settings = join(fresh, ".config", "projecthub-factory");
+  const itsProgram = join(settings, "bin", `factory-runner${exe}`);
+
+  writeFileSync(join(releases, asset), "tampered");
+  assert.match((await paste()).out, /not what the release lists/);
+  assert.ok(!existsSync(itsProgram), "a damaged download is not run");
+  copyFileSync(built, join(releases, asset));
+
+  const { out } = await paste();
+  assert.match(out, /\nDone\. /, out);
+  assert.ok(out.includes(`${base}/machines?connect=${connectCode(asking!.key_hash)}`), out);
+  const saved = () => JSON.parse(readFileSync(join(settings, "config.json"), "utf8")) as { machineKey: string; panelUrl: string; factory: { cloneReposInto: string } };
+  assert.equal(hashOf(saved().machineKey), asking!.key_hash, "it keeps the key whose hash it sent");
+  assert.ok(!out.includes(saved().machineKey) && !JSON.stringify(asking).includes("pfm_"), "and neither shows nor sends the key");
+  assert.deepEqual([saved().panelUrl, saved().factory.cloneReposInto], [base, "~/factory-repos"]);
+  const did = calls().map((c) => [c.name, ...c.args].join(" "));
+  for (const wanted of ["t3 service install", "claude plugin install pstack@pstack-claude"]) assert.ok(did.includes(wanted), did.join("\n"));
+  assert.ok(!/install these|Missing/.test(out) && !did.some((call) => /login/.test(call)), out);
+  assert.match(readFileSync(join(fresh, ".gitconfig"), "utf8"), /7\+smoke@users\.noreply\.github\.com/);
+
+  const first = saved().machineKey;
+  const again = (await paste()).out;
+  assert.match(again, /is the latest release[^]*\nDone\. /, again);
+  assert.equal(saved().machineKey, first, "run again, it keeps what is there");
+  say("one command sets a fresh machine up, and run again changes nothing");
+}
+
 const config = join(home, ".config", "projecthub-factory");
 const program = join(config, "bin", `factory-runner${exe}`);
 try {
+  await oneCommand();
+
   assert.ok(!existsSync(program), "the machine starts without a runner");
   if (!isWindows) chmodSync(download, 0o755);
   assert.equal((await run(download, ["nonsense"])).code, 2);
@@ -189,7 +246,13 @@ try {
   assert.ok(dry.includes(isWindows ? JSON.stringify(program).slice(1, -1) : program) && !dry.includes(root) && !dry.includes("bun"), dry);
   say("install --dry-run names only the program");
 
-  if (SERVICE) console.log(await succeeds(program, ["install"]));
+  // The key it has no longer opens the panel, so setup connects it anew, and then has a runner to
+  // start that was never installed, as on every new machine.
+  if (SERVICE) {
+    letIn.delete(KEY);
+    console.log(await succeeds(program, ["setup", "--yes", "--no-browser"]));
+    assert.equal(hashOf(saved().machineKey), asking!.key_hash);
+  }
   else once = await succeeds(program, ["run", "--once"]);
   await until("the job's thread", () => seen.thread !== undefined);
   const started = calls().find((c) => c.name === "t3" && c.args[1] === "start")!;

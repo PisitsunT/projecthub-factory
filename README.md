@@ -161,7 +161,7 @@ Import the repo into Vercel as a Next.js project. `vercel.json` already sets the
   - `NEON_REALTIME_URL`, `NEXT_PUBLIC_NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`
   - `FACTORY_ADMIN_EMAILS` and `FACTORY_PANEL_URL`
   - `NEON_FUNCTION_INGEST_BASE_URL`, which a machine learns where to report from when you connect it
-  - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches
+  - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches and a machine without that file gets its GitHub tokens from the panel
   - With Linear: `LINEAR_API_KEY`, so answers from the panel reach the issue, and `FACTORY_TEAM_KEY` and `FACTORY_LABEL` if they differ from `FAC` and `factory`
   - Optional: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, so you can paste a repo's secrets in the panel instead of running a command on the Mac
   - Optional: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_OWNER_USER_ID` ([Connecting Slack](#connecting-slack))
@@ -182,10 +182,10 @@ Then create your admin account. Sign-up is off by default. The [first admin acco
 The runner reaches the factory's data only through the panel, with a key of its own machine:
 
 ```sh
-bun scripts/connect-machine.ts --panel https://<your panel domain>
+bun scripts/setup-machine.ts --panel https://<your panel domain> --no-clone --no-start
 ```
 
-It prints the machine ID and waits. In the panel, **Machines** → **Add machine** takes that ID and shows the key once: paste it in the terminal. The script checks it with the panel and saves it to `~/.config/projecthub-factory/config.json` (mode 600). The key works only on that machine and only for the jobs it may run. **New key** on the Machines page replaces it, and **Revoke key** ends that machine's access without touching the others ([Machine keys](docs/operations.md#machine-keys)).
+It first checks the programs and sign-ins of [What you need](#what-you-need), and asks before it installs one that is missing. Then it makes a key and opens the panel: check that the page shows the same code as the terminal, and press **This is mine**. The key goes to `~/.config/projecthub-factory/config.json` (mode 600) and is never shown. It works only on that machine and only for the jobs it may run. **Revoke key** on the Machines page ends that machine's access without touching the others. **New key** replaces it: paste the new one into `bun scripts/connect-machine.ts` ([Machine keys](docs/operations.md#machine-keys)).
 
 Then take `DATABASE_URL`, `DATABASE_URL_UNPOOLED` and `NEON_REALTIME_SECRET` out of `.env.local`. The runner doesn't use them, and anyone who can read them can read and change every project. Keep them in a password manager for the few scripts that work on the database itself.
 
@@ -206,7 +206,7 @@ Run the commands from Git Bash. What differs:
 
 - `bun scripts/install-runner.ts`, or `~/.config/projecthub-factory/bin/factory-runner install` with the [downloaded program](#more-machines), registers the Task Scheduler task `projecthub-factory-runner` instead of a LaunchAgent. It starts when you log on, runs without a window in your session, and restarts the runner 10 seconds after it exits. `--uninstall` (`~/.config/projecthub-factory/bin/factory-runner uninstall`) stops the runner and removes the task; `--dry-run` prints the task without registering it. From a checkout, the task holds the path of the `bun` that ran the installer.
 - The log is `%LOCALAPPDATA%\projecthub-factory\runner.log`. Follow it with `Get-Content -Wait -Tail 20 $env:LOCALAPPDATA\projecthub-factory\runner.log` in PowerShell.
-- The runner starts T3 from what `~/.t3/bin/t3.cmd` names, never through `cmd.exe`, which would run commands hidden in an issue's title. If it says it can't read the launcher, set `T3CODE_CLI_PATH` to a T3 executable.
+- The runner starts T3 from what `~/.t3/bin/t3.cmd` (the desktop app) or `~/.local/bin/t3.cmd` (T3's command line installer) names, never through `cmd.exe`, which would run commands hidden in an issue's title. If it says it can't read the launcher, set `T3CODE_CLI_PATH` to a T3 executable.
 - Checks run in Git for Windows' bash, not in WSL.
 - The machine is identified by its Windows `MachineGuid`. PCs cloned from one disk image can share it; give each its own `factory.machineId` in the config.
 - `bun scripts/rollout.ts` and Modal sandboxes started from a Windows runner have not been tried.
@@ -226,47 +226,36 @@ For a server as much as a desktop. What differs:
 
 A machine can be anywhere: another room, the office, behind a VPN, a rented server. The runner connects out, to the panel and Neon (port 443), GitHub and what the agents use, and nothing connects to it, so no port has to be opened.
 
-A further machine runs one downloaded program, `factory-runner`. It needs no clone of the factory and no Bun. **Machines** → **Add machine** in the panel lists the same commands with your addresses filled in.
+A further machine runs one downloaded program, `factory-runner`. It needs no clone of the factory and no Bun. One command sets it up; **Machines** → **Add machine** in the panel shows it with your address filled in. On Windows, in PowerShell:
 
-First install git, the [GitHub CLI](https://cli.github.com), Claude Code with the PStack plugin and T3 Code, and sign in to GitHub and Claude there.
+```powershell
+irm https://<your panel domain>/setup.ps1 | iex
+```
 
-1. Download the program. Put your fork in place of `<owner>/<repo>`. On a Mac or Linux:
+On a Mac or Linux:
 
-   ```sh
-   curl -fL --create-dirs -o ~/.config/projecthub-factory/bin/factory-runner https://github.com/<owner>/<repo>/releases/latest/download/factory-runner-$(uname -s)-$(uname -m)
-   chmod +x ~/.config/projecthub-factory/bin/factory-runner
-   ```
+```sh
+sh -c "$(curl -fsSL https://<your panel domain>/setup.sh)"
+```
 
-   On Windows, in Git Bash:
+It downloads the program from the latest release, checks its SHA-256 and runs `factory-runner setup`, which:
 
-   ```sh
-   curl -fL --create-dirs -o ~/.config/projecthub-factory/bin/factory-runner.exe https://github.com/<owner>/<repo>/releases/latest/download/factory-runner-windows-x64.exe
-   ```
+1. Looks for git, the [GitHub CLI](https://cli.github.com), Claude Code with PStack, and T3 Code, and asks before it installs what is missing with winget, Homebrew or the maker's own installer. What needs an administrator on Linux, or isn't in Homebrew's reach on a Mac, it only names.
+2. Has you sign in to GitHub and Claude, if you aren't, and asks to run T3 Code as a background service where its desktop app isn't installed.
+3. Opens the panel. Check that the page shows the same code as the machine, and press **This is mine**. Without a browser there, open the address it prints anywhere, or enter the code under **Add machine**.
+4. Asks whether the machine may [clone the repos it works in by itself](#let-the-runner-add-repos), into `~/factory-repos`. If not, give it each one with [`add-repo`](#add-your-repo).
+5. Starts the runner as a background service: a LaunchAgent, Windows task or systemd service.
 
-2. Copy `~/.config/projecthub-factory/github-app.json` from a machine that already runs the factory. It can write to every repository the GitHub App reaches: copy it over SSH or [with Tailscale](#with-tailscale), and only to machines you trust. Never copy `.env.local` or `config.json`: they hold another machine's key or tokens, and maybe the database password.
-3. Connect it. This prints the machine ID and waits for the key from **Machines** → **Add machine**, as in [Connect the machine](#connect-the-machine):
+Running the command again finishes a setup that stopped halfway, and changes nothing that is done. Files Git doesn't hold, such as a repo's `.env`, are still yours to put there.
 
-   ```sh
-   ~/.config/projecthub-factory/bin/factory-runner connect --panel https://<your panel domain>
-   ```
+The machine doesn't need the GitHub App's key: the panel gives it a token for one repo at a time, which ends after an hour. That takes `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` [in Vercel](#8-deploy-the-panel). A machine that has `~/.config/projecthub-factory/github-app.json` goes on using it; delete the file there and it asks the panel instead. Keep it on the machine you set the factory up on, since GitHub shows the key only once. Never copy `.env.local` or `config.json` to another machine: they hold a machine's key or tokens, and maybe the database password.
 
-   With Linear, then add `linearApiKey` and your `teamKey` and `label` to its `config.json`. For Slack messages or Claude Code in Modal, put those tokens in `~/.config/projecthub-factory/.env.local`.
-4. Give it each repo it works in:
+With Linear, add `linearApiKey` and your `teamKey` and `label` to its `config.json`. For Slack messages or Claude Code in Modal, put those tokens in `~/.config/projecthub-factory/.env.local`.
 
-   ```sh
-   gh repo clone owner/name ~/name
-   ~/.config/projecthub-factory/bin/factory-runner add-repo ~/name
-   ```
+The program is not on your `PATH`, so give its full path, `~/.config/projecthub-factory/bin/factory-runner`. It unpacks its scripts and playbooks into `~/.config/projecthub-factory/app`. Its other commands:
 
-5. Start it. This registers the background service, a LaunchAgent, Windows task or systemd service:
-
-   ```sh
-   ~/.config/projecthub-factory/bin/factory-runner install
-   ```
-
-The program is not on your `PATH`, so give its full path. It unpacks its scripts and playbooks into `~/.config/projecthub-factory/app`. Its other commands:
-
-- `install --dry-run` prints the service without registering it.
+- `connect` takes a key you made with **New key** on the Machines page.
+- `install` registers the background service; `install --dry-run` prints it without registering it.
 - `restart` restarts the service; `uninstall` removes it.
 - `version` prints the version.
 - `repo-secret owner/name NAME` and `sandbox-image` do what the scripts of those names do in a checkout.
@@ -287,19 +276,17 @@ A runner started from a clone with `bun scripts/install-runner.ts` keeps working
 
 To move a machine from a checkout to the downloaded program:
 
-1. Download it (step 1 above).
-2. Move the tokens in the checkout's `.env.local`, such as `SLACK_BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, to `~/.config/projecthub-factory/.env.local`. Leave database variables behind.
-3. Run `~/.config/projecthub-factory/bin/factory-runner install`. It replaces the service of the same name.
-4. Remove the clone, unless you use it for rollout.
+1. Move the tokens in the checkout's `.env.local`, such as `SLACK_BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, to `~/.config/projecthub-factory/.env.local`. Leave database variables behind.
+2. Run the command above. It keeps the machine's key and replaces the service of the same name.
+3. Remove the clone, unless you use it for rollout.
 
 A machine from before there were keys also needs [connecting](#connect-the-machine) first; its runner stops at once without a key.
 
 #### With Tailscale
 
-Neither a VPN nor SSH is required: the machines never talk to each other, and SSH only carries the GitHub App's file and lets you type on a machine you aren't sitting at. [Tailscale](https://tailscale.com) does both without opening a port, and the runner doesn't need it once it is installed.
+Neither a VPN nor SSH is required: the machines never talk to each other, and SSH only lets you type on a machine you aren't sitting at. [Tailscale](https://tailscale.com) does that without opening a port, and the runner doesn't need it once it is installed.
 
-- **The file, without SSH:** `tailscale file cp ~/.config/projecthub-factory/github-app.json <machine>:` (Taildrop) between Mac, Windows and Linux. Turn on **Send Files** in the Tailscale admin console first. Both machines must be signed in as the same person, and a machine with a Tailscale tag can't send or receive. A Mac or Windows PC receives in Downloads; on Linux run `sudo tailscale file get <folder>`, then `chown` the file, which arrives owned by root. Move it to `~/.config/projecthub-factory/` and `chmod 600` it.
-- **A shell on a Linux server:** run `sudo tailscale set --ssh` there, then `ssh <user>@<machine>` from yours. Tailscale's default access policy allows this for your own machines; a policy you changed needs an SSH rule. A Windows PC can't be the server.
+For a shell on a Linux server, run `sudo tailscale set --ssh` there, then `ssh <user>@<machine>` from yours. Tailscale's default access policy allows this for your own machines; a policy you changed needs an SSH rule. A Windows PC can't be the server.
 
 ## Add your repo
 

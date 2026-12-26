@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asc, eq, like, or } from "drizzle-orm";
 import type { SessionUser } from "../lib/auth/owner";
+import type { MachineDeps } from "../lib/machine-owner";
 import type { InputOf, OpName, OutputOf } from "../lib/runner-api/ops";
 
 // What a machine's key opens and what it doesn't, over HTTP as a runner uses it: two people's machines
@@ -18,10 +19,12 @@ process.env.FACTORY_ADMIN_EMAILS = BOSS;
 process.env.FACTORY_INGEST_SECRET = "shared-secret-of-older-machines";
 
 const { db } = await import("../db/client");
-const { auditLog, events, intentReceipts, intents, jobEvidence, jobs, jobScreenshots, machineKeys, machines, members, projectMembers, projects, repoSettings, runs, slackMessages, taskComments, tasks } = await import("../db/schema");
+const { auditLog, events, intentReceipts, intents, jobEvidence, jobs, jobScreenshots, machineKeys, machineRequests, machines, members, projectMembers, projects, repoSettings, runs, slackMessages, taskComments, tasks } = await import("../db/schema");
 const { default: ingestFunction } = await import("../functions/ingest/index");
-const { hashOf, isMachineKey, MACHINE_HEADER, reportToken } = await import("../lib/machine-key");
-const { addMachine, issueKey, keyedMachines, revokeKey } = await import("../lib/machine-keys");
+const { minting } = await import("../lib/github/app");
+const { connectCode, hashesOf, hashOf, isMachineKey, MACHINE_HEADER, newMachineKey, reportToken } = await import("../lib/machine-key");
+const { issueKey, keyedMachines, revokeKey } = await import("../lib/machine-keys");
+const { askToConnect, connectMachine, REQUEST_TTL_MS, waitingMachine } = await import("../lib/machine-requests");
 const { settleMachines, shareWithProject } = await import("../lib/machine-owner");
 const { withAccess } = await import("../lib/members");
 const { decode, encode } = await import("../lib/runner-api/codec");
@@ -46,6 +49,7 @@ const clean = async () => {
   await db.delete(members).where(like(members.email, "key-%"));
   await db.delete(repoSettings).where(like(repoSettings.repo, "key-owner/%"));
   await db.delete(machines).where(like(machines.id, "key-%"));
+  await db.delete(machineRequests).where(like(machineRequests.machine_id, "key-%"));
   await db.delete(intents).where(like(intents.id, "key-%"));
   await db.delete(slackMessages).where(like(slackMessages.id, "key-%"));
   await db.delete(runs).where(like(runs.session_id, "key-%"));
@@ -60,10 +64,25 @@ const clean = async () => {
 };
 await clean();
 
+const onGitHub = new Set<string>();
+const mintedFor: string[] = [];
+minting.app = async (repo) => {
+  mintedFor.push(repo);
+  return { token: `ghs_${repo}`, expiresAt: Date.now() + 3_600_000 };
+};
 const home = mkdtempSync(join(tmpdir(), "factory-key-"));
 const server = await serve(0, async (request) => {
   const path = new URL(request.url).pathname;
   const name = /^\/api\/runner\/([^/]+)$/.exec(path)?.[1];
+  // GitHub, for the runner that is started below.
+  if (path.startsWith("/github/")) {
+    onGitHub.add(`${path} ${request.headers.get("authorization")}`);
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  }
+  if (name === "connect") {
+    const asked = await askToConnect(db, await request.json());
+    return Response.json(asked, { status: asked.ok ? 200 : asked.status });
+  }
   if (name) return handleRunner(db, request, name);
   return path === "/ingest" ? ingestFunction.fetch(request) : new Response("not found", { status: 404 });
 });
@@ -101,9 +120,44 @@ try {
   const by = (user: SessionUser) => ({ db, user: async () => user });
 
   // --- who gets a key
+  const ask = async (machine: string, key = newMachineKey(), more: Record<string, unknown> = {}) => {
+    const asked = await askToConnect(db, { machine, name: `${machine}'s name`, system: "Linux", ...hashesOf(key), ...more });
+    return { key, asked, code: connectCode(hashOf(key)) };
+  };
+  /** A machine makes its key and asks; the person lets it in. */
+  const addMachine = async (deps: MachineDeps, machine: string, shared: boolean) => {
+    const { key, asked, code } = await ask(machine);
+    assert.deepEqual(asked, { ok: true, code }, "the panel and the machine work out the same code");
+    return { ...(await connectMachine(deps, code, shared)), key };
+  };
+  const early = await ask(M.ann);
+  assert.match(early.code, /^[B-Z]{4}-[B-Z]{4}$/);
+  assert.equal((await call({ key: early.key, id: M.ann }, "machine.hello")).status, 401, "a key opens nothing before someone lets the machine in");
+  assert.deepEqual(await db.select().from(machines).where(eq(machines.id, M.ann)), [], "and asking makes no machine");
+  assert.ok(!JSON.stringify(await db.select().from(machineRequests)).includes("pfm_"));
+  assert.deepEqual(await waitingMachine(by(ann), early.code.toLowerCase().replace("-", " ")), { code: early.code, id: M.ann, name: `${M.ann}'s name`, system: "Linux", already: false, keyed: false }, "a code is found however it is typed");
+  assert.equal(await waitingMachine({ db, user: async () => null }, early.code), null, "nobody sees it without signing in");
+  assert.equal((await connectMachine({ db, user: async () => null }, early.code, false)).ok, false, "nor lets it in");
+  const LATER = Date.now() + REQUEST_TTL_MS + 1000;
+  assert.equal((await connectMachine(by(ann), early.code, false, LATER)).ok, false, "a code ends after ten minutes");
+  assert.equal(await waitingMachine(by(ann), early.code, LATER), null);
+  assert.equal((await askToConnect(db, { machine: M.ben, name: "x", system: "Linux", ...hashesOf(newMachineKey()) }, LATER)).ok, true);
+  assert.equal(await waitingMachine(by(ann), early.code), null, "and the next request sweeps it away");
+  await db.delete(machineRequests).where(like(machineRequests.machine_id, "key-%"));
+  for (const more of [{ name: "" }, { name: "a\nb" }, { name: "a\u202Eb" }, { name: "x".repeat(101) }, { system: "Plan 9" }, { key_hash: "x" }, { machine: "a b c d" }, { person: BEN }]) {
+    assert.equal((await ask(M.ann, newMachineKey(), more)).asked.ok, false, `refused: ${JSON.stringify(more)}`);
+  }
+
   const annKey = await addMachine(by(ann), M.ann, false);
   const benKey = await addMachine(by(ben), M.ben, false);
-  assert.ok(annKey.ok && benKey.ok && isMachineKey(annKey.key!) && isMachineKey(benKey.key!), "adding a machine that never ran makes it theirs and gives its key");
+  assert.ok(annKey.ok && benKey.ok && isMachineKey(annKey.key) && isMachineKey(benKey.key), "letting in a machine that never ran makes it theirs, and its key good");
+  assert.equal((await connectMachine(by(ben), connectCode(hashOf(annKey.key)), false)).ok, false, "a code works once");
+  const retake = await ask(M.ann);
+  assert.deepEqual(await waitingMachine(by(ann), retake.code), { code: retake.code, id: M.ann, name: `${M.ann}'s name`, system: "Linux", already: true, keyed: true }, "the page says that a new key replaces the present one");
+  assert.equal((await connectMachine(by(ben), retake.code, false)).ok, false, "someone else can't take a machine over by letting it in");
+  assert.equal((await connectMachine(by(boss), retake.code, true)).ok, false, "not even an admin");
+  assert.equal((await call({ key: annKey.key, id: M.ann }, "machine.hello")).status, 200, "and its key goes on working");
+  await db.delete(machineRequests).where(eq(machineRequests.code, retake.code));
   assert.deepEqual((await db.select({ person: machines.person }).from(machines).where(eq(machines.id, M.ann)))[0], { person: ANN });
   const [stored] = await db.select().from(machineKeys).where(eq(machineKeys.machine_id, M.ann));
   assert.equal(stored!.key_hash, hashOf(annKey.key!), "only its hash is kept");
@@ -235,6 +289,9 @@ try {
   assert.equal((await call(A, "repos.secretsSet", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "repos.secretsUnset", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "issues.reconcile", { repo: REPO_B, issues: [], complete: true, readAt: at })).status, 409);
+  for (const repo of [REPO_B, REPO_B.toUpperCase(), "key-owner/unregistered"]) assert.equal((await call(A, "github.token", { repo })).status, 409, `no GitHub token for ${repo}`);
+  assert.deepEqual(mintedFor, []);
+  assert.equal((await ok(A, "github.token", { repo: REPO_A.toUpperCase() })).token, `ghs_${REPO_A}`, "but one for a repository it works in, under its registered name");
   const [draftB] = await ok(B, "board.ready");
   assert.equal(draftB!.externalId, taskB);
   assert.deepEqual((await ok(A, "jobs.claim", { ready: [{ source: "board", draft: { ...draftB!, person: ANN }, target: REPO_A }], targets: [REPO_A], maxInFlight: 9 })).claimed, [], "a task of someone else is not claimed by calling it one's own");
@@ -341,6 +398,7 @@ try {
     LOCALAPPDATA: home,
     FACTORY_STATE_DIR: join(home, "state"),
     PROJECTHUB_FACTORY_CONFIG: config,
+    GITHUB_API_URL: `${panel}/github`,
     PROJECTHUB_FACTORY_GITHUB_APP: join(home, "github-app.json"),
     // Bun reads .env.local by itself; where one names a database, the runner has to do without it all the same.
     DATABASE_URL: "",
@@ -376,6 +434,7 @@ try {
   const reconcile = steps.find((s) => s.event === "reconcile");
   assert.ok(reconcile?.result, pass.out);
   assert.ok(!/DATABASE_URL|db\/client|ECONNREFUSED/.test(pass.out), "nothing it did reached for a database");
+  assert.ok(onGitHub.size > 0 && [...onGitHub].every((seen) => seen.toLowerCase().includes(`${REPO_A}/`) && seen.endsWith(` Bearer ghs_${REPO_A}`)), `without the App's key it works on GitHub with tokens of the panel: ${[...onGitHub].join("; ")}`);
   const [seen] = await db.select().from(machines).where(eq(machines.id, M.ann));
   assert.ok(Date.now() - seen!.last_seen_at.getTime() < 90_000 && seen!.inventory, "the panel sees it online");
 

@@ -16,7 +16,7 @@ export const neverStarted = (machine: Pick<MachineRow, "last_seen_at">) => machi
 export function machineProblems(machine: Pick<MachineRow, "last_seen_at" | "heartbeat" | "inventory">, keyed: boolean, now: number): Problem[] {
   const noKey = { label: "No key", title: "It has no key", fix: "Its runner can't take jobs until it is given a new key." };
   if (neverStarted(machine)) {
-    const waiting = { label: "Not started", title: "Its runner has not started yet", fix: "Run the last steps of Add machine on it." };
+    const waiting = { label: "Not started", title: "Its runner has not started yet", fix: "Run the command of Add machine on it again." };
     return keyed ? [waiting] : [noKey, waiting];
   }
   const problems: Problem[] = keyed ? [] : [noKey];

@@ -1,3 +1,4 @@
+import { minting } from "../lib/github/app";
 import { MACHINE_HEADER } from "../lib/machine-key";
 import { panelUrl } from "../lib/panel-url";
 import { decode, encode } from "../lib/runner-api/codec";
@@ -54,3 +55,6 @@ export async function api<N extends OpName>(name: N, ...[input, machine]: Args<N
   if (answer?.code === "gone") throw new SourceGoneError(message);
   throw new PanelError(message, status, answer?.code);
 }
+
+// How a machine without the GitHub App's key reaches GitHub (lib/github/app.ts).
+minting.panel = (repo) => api("github.token", { repo });

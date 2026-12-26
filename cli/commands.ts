@@ -4,6 +4,7 @@
 type Command = { entry: string; args?: readonly string[]; help?: string };
 
 export const COMMANDS = {
+  setup: { entry: "scripts/setup-machine.ts", help: "setup [--panel <url>] [--yes] set this machine up, or finish it" },
   connect: { entry: "scripts/connect-machine.ts", help: "connect [--panel <url>]       give this machine its key" },
   "add-repo": { entry: "scripts/add-repo.ts", help: "add-repo <folder>             work in this clone of a repository" },
   install: { entry: "scripts/install-runner.ts", help: "install [--dry-run]           start the runner now and with this machine" },

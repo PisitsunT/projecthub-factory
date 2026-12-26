@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir, userInfo } from "node:os";
 import { posix } from "node:path";
 import { failureReason } from "../lib/exec";
-import { runnerLogPath } from "../lib/platform";
+import { installedT3, runnerLogPath } from "../lib/platform";
 import { RUNNER_ROOT, startCommand } from "../lib/release";
 import { writeShims } from "./write-file";
 
@@ -87,8 +87,8 @@ export function installRunnerLinux(args: readonly string[]) {
 
   // The service starts with a bare PATH, so carry the directories of the tools the runner and a repo's checks call.
   const tools = [start[0]!, needed("git"), which("gh"), which("node"), which("claude")].filter((tool) => tool !== undefined);
-  // T3 installs its launcher at ~/.t3/bin/t3 and puts it on the login shell's PATH only.
-  const t3 = process.env.T3CODE_CLI_PATH ?? [join(homedir(), ".t3/bin/t3")].find(existsSync) ?? needed("t3");
+  // T3 puts its launcher in its own folder and on the login shell's PATH only.
+  const t3 = process.env.T3CODE_CLI_PATH ?? installedT3() ?? needed("t3");
   const path = [...new Set([...tools.map(dirname), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
   const unit = runnerUnit({ start, root, path, t3, log });
   if (args.includes("--dry-run")) return console.log(unit);
@@ -110,7 +110,7 @@ export function installRunnerLinux(args: readonly string[]) {
   systemctl("enable", UNIT);
   const restart = args.includes("--restart");
   if (changed || !wasActive || restart) systemctl("restart", UNIT);
-  console.log(`${changed ? "installed" : wasActive && !restart ? "unchanged" : "started"}${UNIT}; log ${log}`);
+  console.log(`${changed ? "installed" : wasActive && !restart ? "unchanged" : "started"} ${UNIT}; log ${log}`);
 
   // Without lingering, systemd ends the user's services when their last session closes.
   // By number, since Bun takes the user's name from $USER, which not every shell sets.

@@ -19,17 +19,25 @@ export type Program = { command: string; args: string[]; env?: Record<string, st
  * so the launcher itself is never run.
  */
 export function parseT3Launcher(text: string, env: Readonly<Record<string, string | undefined>> = process.env): Program | undefined {
-  const start = /^"([^"%]+\.exe)" "([^"%]+\.[cm]?js)" %\*\s*$/im.exec(text);
+  // The desktop app's launcher starts a script; the command line installer's is the program alone.
+  const start = /^"([^"%]+\.exe)" (?:"([^"%]+\.[cm]?js)" )?%\*\s*$/im.exec(text);
   if (!start) return undefined;
   const set: Record<string, string> = {};
   for (const [, unless, name, value] of text.matchAll(/^(?:if not defined (\w+) )?set "(\w+)=([^"%]*)"\s*$/gim)) {
     if (!unless || !env[unless]) set[name!] = value!;
   }
-  return { command: start[1]!, args: [start[2]!], env: set };
+  return { command: start[1]!, args: start[2] ? [start[2]] : [], env: set };
 }
 
+/** Where T3 puts its command, whether or not that is on the PATH: the desktop app in its own folder, the command line installer in ~/.local/bin. */
+export function t3Places(home = homedir()): [app: string, cli: string] {
+  const name = isWindows ? "t3.cmd" : "t3";
+  return [join(home, ".t3", "bin", name), join(home, ".local", "bin", name)];
+}
+export const installedT3 = () => t3Places().find((path) => existsSync(path));
+
 /** The T3 CLI by the name callers compare and log; T3 exports its path to the sessions it starts, and the LaunchAgent sets it. */
-export const t3Name = () => process.env.T3CODE_CLI_PATH ?? (isWindows ? join(homedir(), ".t3", "bin", "t3.cmd") : "t3");
+export const t3Name = () => process.env.T3CODE_CLI_PATH ?? (isWindows ? (installedT3() ?? t3Places()[0]) : "t3");
 
 /** How to start the T3 CLI on this machine. A launcher it cannot read throws rather than going through cmd.exe. */
 export function t3Program(name = t3Name()): Program {

@@ -69,6 +69,8 @@ export const RUNNER_OPS = {
   "repos.onboarding": op(repos.onboardingInput, repos.changeOnboarding),
   "repos.secretsSet": op(repos.secretsInput, repos.saveSecretNames),
   "repos.secretsUnset": op(repos.secretsInput, repos.dropSecretNames),
+  /** What a machine without the GitHub App's key works on GitHub with. */
+  "github.token": op(z.strictObject({ repo: text }), repos.githubToken),
   "issues.repos": op(nothing, repos.issueRepos),
   "issues.reconcile": op(repos.issuesInput, repos.importIssues),
 
