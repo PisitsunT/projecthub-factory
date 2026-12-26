@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
-import { backlogTask, cancelTask, editTask, finishTask } from "@/app/actions/tasks";
+import { acceptIssueEdit, backlogTask, cancelTask, editTask, finishTask } from "@/app/actions/tasks";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -27,7 +27,7 @@ import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import type { Person } from "@/lib/people";
 import { KIND_LABELS, missingToStart, repoProblem } from "@/lib/task-kinds";
-import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskRepo } from "@/lib/tasks";
+import { EDITABLE, FINISHABLE, issueRef, ownsTask, TASK_LABELS, taskImages, taskRepo, type IssueEdit } from "@/lib/tasks";
 import { ticketOverrides } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { useCanIn, useMe } from "./access";
@@ -234,6 +234,31 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** What the edited GitHub issue says now, which the task takes only once someone here accepts it. */
+function IssueChanged({ task, edit, running }: { task: TaskRow; edit: IssueEdit; running: boolean }) {
+  const { pending, run } = useTaskAction();
+  const work = useCanIn("work", task.project);
+  const held = running || !EDITABLE.includes(task.status);
+  return (
+    <section aria-label="The GitHub issue changed" className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3">
+      <h3 className="text-sm font-semibold">The GitHub issue changed</h3>
+      <p className="text-sm text-muted-foreground">The task still has the earlier text.{work && !held && " Accept replaces its title and description."}</p>
+      {edit.title !== task.title && <p className="text-sm font-medium wrap-anywhere">{edit.title}</p>}
+      {edit.description.trim() ? <TaskText text={edit.description} /> : <p className="text-sm text-muted-foreground">No description.</p>}
+      {held ? (
+        <p className="text-sm text-warning">A run is working from the earlier text. Stop it before accepting the new one.</p>
+      ) : (
+        work && (
+          <Button size="sm" className="w-fit" loading={pending} onClick={() => run(() => acceptIssueEdit(task.id, edit.id))}>
+            <CheckIcon data-icon="inline-start" />
+            Accept
+          </Button>
+        )
+      )}
+    </section>
+  );
+}
+
 /** What a task is shown against, whichever page it is on. */
 type TaskContext = {
   jobRows: readonly JobRow[];
@@ -340,6 +365,7 @@ function TaskView({ task, comments, editing, onEditing, jobView, controls, notic
           <Fact label="Machine">{machine ?? "Any"}</Fact>
           <Fact label="Harness and place">{asked || "Settings default"}</Fact>
         </dl>
+        {task.issue_edit && task.status !== "done" && <IssueChanged task={task} edit={task.issue_edit} running={isRunning(job)} />}
         <section aria-label="Description" className="flex flex-col gap-2">
           <h3 className="text-sm font-semibold">Description</h3>
           {task.description.trim() ? <TaskText text={task.description} /> : <p className="text-sm text-muted-foreground">No description.</p>}
