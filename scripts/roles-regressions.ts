@@ -27,7 +27,7 @@ const { saveNotifications } = await import("../lib/notifications");
 const { inProject } = await import("../lib/people");
 const { deleteProject, moveRepository, personInputSchema, projectNames, readProjects, registryFor, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
 const { readTeam, removePerson } = await import("../lib/team");
-const { addRepository, listAddable, rebuildRepoImage, retryOnboarding, saveRepoSecrets } = await import("../lib/repo-onboarding");
+const { addRepository, listAddable, rebuildRepoImage, removeRepoSecret, retryOnboarding, saveRepoSecrets } = await import("../lib/repo-onboarding");
 const { makeDefaultRepo, readRegistry, saveRepository } = await import("../lib/repositories");
 const { saveSettings } = await import("../lib/settings");
 const { jobId, SOURCES } = await import("../lib/sources");
@@ -251,6 +251,7 @@ try {
     ["merge", "approve in run detail", (u, p) => inbox.approveFromRunDetail(inboxDeps(u), job[p], randomUUID(), "head")],
     ["manage", "change a repository", (u, p) => saveRepository(repoDeps(u) as never, repoInput(p))],
     ["manage", "save its secrets", (u, p) => saveRepoSecrets(repoDeps(u) as never, { repo: REPOS[p], values: { KEY: "v" } })],
+    ["manage", "remove its secret", (u, p) => removeRepoSecret(repoDeps(u) as never, { repo: REPOS[p], name: "KEY" })],
     ["manage", "rebuild its image", (u, p) => rebuildRepoImage(repoDeps(u), { repo: REPOS[p] })],
     ["manage", "share a machine with it", (u, p) => shareWithProject(team(u), NOWHERE, place[p])],
     ["manage", "take someone off it", (u, p) => removeProjectPerson(team(u), { project: place[p], email: at("nobody") })],

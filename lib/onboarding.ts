@@ -86,6 +86,9 @@ export type OnboardingDetail = z.infer<typeof onboardingDetailSchema>;
 
 export const parseDetail = (value: unknown): OnboardingDetail => onboardingDetailSchema.safeParse(value ?? {}).data ?? {};
 
+/** What saves the value on a runner's machine when the panel holds no Modal token; with ` --remove` it takes it out again. */
+export const secretCommand = (repo: string, name: string) => `~/.config/projecthub-factory/bin/factory-runner repo-secret ${repo} ${name}`;
+
 /** The Modal secret a repo's sandboxes get, named from the repo within Modal's 64 characters. */
 export const modalSecretName = (repo: string) =>
   `mf-repo-${repo.replace("/", "-")}`

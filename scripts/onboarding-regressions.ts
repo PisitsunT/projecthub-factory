@@ -538,6 +538,40 @@ try {
   await finishBuild(AGENT, 0);
   await runner.advanceOnboarding({ only: await ours() });
   assert.equal((await row(AGENT)).onboarding_state, "ready");
+
+  // Removing one: out of Modal first, then its name off the row. A required one stops the next build, not the image.
+  const removed: [string, string[]][] = [];
+  let removeFails = false;
+  const removeDeps = (configured = true, user: typeof owner | null = owner) => ({
+    ...secretDeps(configured, user),
+    remove: async (name: string, keys: string[]) => {
+      if (removeFails) throw new Error("Modal is down");
+      removed.push([name, keys]);
+    },
+    forgetNames: (repo: string, names: string[]) => actions.forgetSecretNames(db, repo, names, new Date()),
+  });
+  const rebuilds = async () => (await db.select().from(intents).where(eq(intents.detail, AGENT))).filter((i) => i.kind === "rebuild_repo_image").length;
+  const asked = await rebuilds();
+  const key = { repo: AGENT, name: "API_KEY" };
+  assert.equal((await actions.removeRepoSecret(removeDeps(true, null), key)).ok, false, "only the owner removes secrets");
+  assert.match(JSON.stringify(await actions.removeRepoSecret(removeDeps(false), key)), /factory-runner repo-secret .+ API_KEY --remove/);
+  assert.match(JSON.stringify(await actions.removeRepoSecret(removeDeps(), { ...key, name: "OTHER" })), /has no secret OTHER/);
+  removeFails = true;
+  assert.match(JSON.stringify(await actions.removeRepoSecret(removeDeps(), key)), /Could not remove API_KEY: Modal is down/);
+  assert.deepEqual([removed, (await detail(AGENT)).secretsSet], [[], ["API_KEY"]], "a refused or failed removal keeps the name");
+  removeFails = false;
+  assert.deepEqual(await actions.removeRepoSecret(removeDeps(), key), { ok: true });
+  assert.deepEqual(removed, [[onboarding.modalSecretName(AGENT), ["API_KEY"]]]);
+  d = await detail(AGENT);
+  assert.deepEqual([(await row(AGENT)).onboarding_state, d.secretsSet, d.missingSecrets, await rebuilds()], ["needs_input", [], ["API_KEY"], asked], "without a required one it needs input and builds nothing");
+  assert.equal(onboarding.repoImage(await row(AGENT), null).kind, "warm", "its image serves meanwhile");
+  await actions.recordSecretNames(db, AGENT, ["API_KEY", "DROPPED"], new Date());
+  assert.deepEqual([(await row(AGENT)).onboarding_state, await rebuilds()], ["rebuilding", asked + 1], "a new value builds again");
+  await db.update(repoSettings).set({ onboarding_state: "ready" }).where(eq(repoSettings.repo, AGENT));
+  assert.deepEqual(await actions.removeRepoSecret(removeDeps(), { ...key, name: "DROPPED" }), { ok: true }, "one the recipe doesn't name can be removed");
+  assert.deepEqual([(await row(AGENT)).onboarding_state, (await detail(AGENT)).secretsSet, await rebuilds()], ["ready", ["API_KEY"], asked + 2], "and the image is built again without it");
+  await actions.forgetSecretNames(db, AGENT, ["DROPPED"], new Date());
+  assert.equal(await rebuilds(), asked + 2, "forgetting it twice changes nothing");
   await db.update(repoSettings).set({ enabled: false }).where(eq(repoSettings.repo, AGENT));
 
   // Failure paths: an agent that writes no result, or gives up, fails the row with why.

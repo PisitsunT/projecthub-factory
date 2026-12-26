@@ -3,7 +3,7 @@ import { z } from "zod";
 import { repoSettings, type RepoSettingsRow } from "../../db/schema";
 import { reconcileIssues, type LabeledIssue } from "../issue-intake";
 import { ONBOARDING_STATES, type OnboardingDetail } from "../onboarding";
-import { recordSecretNames } from "../repo-onboarding";
+import { forgetSecretNames, recordSecretNames } from "../repo-onboarding";
 import { Refusal, repoInReach, type Ctx } from "./scope";
 
 /** What a machine learns of a repository out of its reach: only what routes a label, so a job for that repository isn't sent to the default one instead. */
@@ -80,6 +80,12 @@ export const secretsInput = z.strictObject({ repo: z.string(), names: z.array(z.
 export async function saveSecretNames(ctx: Ctx, { repo, names }: z.output<typeof secretsInput>): Promise<void> {
   await needsRepo(ctx, repo);
   await recordSecretNames(ctx.db, repo, names, new Date());
+}
+
+/** Records which ones it took out of Modal. */
+export async function dropSecretNames(ctx: Ctx, { repo, names }: z.output<typeof secretsInput>): Promise<void> {
+  await needsRepo(ctx, repo);
+  await forgetSecretNames(ctx.db, repo, names, new Date());
 }
 
 /** The enabled repos whose issues the machine reads: those it may work in. */

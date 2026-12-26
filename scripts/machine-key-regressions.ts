@@ -233,6 +233,7 @@ try {
   await ok(A, "slack.drop", "key-slack-b");
   assert.equal(await ok(A, "repos.onboarding", { repo: REPO_B, from: { state: null, detail: null }, to: { state: "ready", detail: {} as never }, at }), false);
   assert.equal((await call(A, "repos.secretsSet", { repo: REPO_B, names: ["X"] })).status, 409);
+  assert.equal((await call(A, "repos.secretsUnset", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "issues.reconcile", { repo: REPO_B, issues: [], complete: true, readAt: at })).status, 409);
   const [draftB] = await ok(B, "board.ready");
   assert.equal(draftB!.externalId, taskB);

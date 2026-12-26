@@ -68,6 +68,7 @@ export const RUNNER_OPS = {
   "repos.register": op(z.strictObject({ repos: strings, by: text }), ({ db }, input) => registerRepos(db, input.repos, input.by, new Date())),
   "repos.onboarding": op(repos.onboardingInput, repos.changeOnboarding),
   "repos.secretsSet": op(repos.secretsInput, repos.saveSecretNames),
+  "repos.secretsUnset": op(repos.secretsInput, repos.dropSecretNames),
   "issues.repos": op(nothing, repos.issueRepos),
   "issues.reconcile": op(repos.issuesInput, repos.importIssues),
 

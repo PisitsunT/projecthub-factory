@@ -9,7 +9,7 @@ export const COMMANDS = {
   install: { entry: "scripts/install-runner.ts", help: "install [--dry-run]           start the runner now and with this machine" },
   restart: { entry: "scripts/install-runner.ts", args: ["--restart"], help: "restart                       restart the runner" },
   uninstall: { entry: "scripts/install-runner.ts", args: ["--uninstall"], help: "uninstall                     stop the runner and remove its service" },
-  "repo-secret": { entry: "scripts/repo-secret.ts", help: "repo-secret <owner/name> <NAME>  save a secret a repository's checks need" },
+  "repo-secret": { entry: "scripts/repo-secret.ts", help: "repo-secret <owner/name> <NAME> [--remove]  save a secret a repository's checks need, or remove it" },
   "sandbox-image": { entry: "scripts/sandbox-image.ts", help: "sandbox-image                 build the image Modal sandboxes start from" },
   verify: { entry: "hooks/verify.ts", help: "verify                        run a repository's checks on its commit" },
   // What the services, the hooks and Claude Code start.
