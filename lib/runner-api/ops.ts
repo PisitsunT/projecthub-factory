@@ -3,10 +3,8 @@ import { z } from "zod";
 import { jobs, machines } from "../../db/schema";
 import { claimConflict } from "../conflicts";
 import { heartbeatSchema, inventorySchema, reportedHarnesses } from "../machine";
-import { parseNotificationConfig, readNotifications } from "../notifications";
 import { readPrefsOf } from "../person-settings";
 import type { PersonPrefs } from "../personal-registry";
-import { pricingSchema } from "../pricing";
 import { registerRepos } from "../repositories";
 import { claimReplies } from "../resume";
 import { readSettings } from "../settings";
@@ -21,7 +19,6 @@ import { liveQueries } from "./live";
 import * as repos from "./repos";
 import * as runs from "./runs";
 import { Refusal, visible, type Ctx, type Db } from "./scope";
-import * as slack from "./slack";
 
 // Everything a runner may ask of the factory's database, by name. There is no way to send a query:
 // each operation says what it takes, and reaches only what lib/runner-api/scope.ts lets the machine
@@ -55,7 +52,6 @@ export const RUNNER_OPS = {
 
   // What the panel saved.
   "settings.read": op(nothing, ({ db }) => readSettings(db)),
-  "settings.notifications": op(nothing, async ({ db }) => parseNotificationConfig((await readNotifications(db))?.config)),
   /** Only of people who have a job in reach. */
   "prefs.of": op(strings, async ({ db, me }, people): Promise<[string, PersonPrefs][]> => {
     if (people.length === 0) return [];
@@ -96,7 +92,6 @@ export const RUNNER_OPS = {
     await job.writeAudit(ctx.db, id, row);
   }),
   "jobs.evidence": op(z.strictObject({ key: text, attempt: z.number().int() }), (ctx, { key, attempt }) => runs.evidenceOf(ctx, key, attempt)),
-  "jobs.costs": op(z.strictObject({ ids: z.array(job.id), pricing: pricingSchema.optional() }), (ctx, { ids, pricing }) => runs.costsOf(ctx, ids, pricing)),
   "sandboxes.owned": op(strings, ({ db }, ids) => job.ownedSandboxes(db, ids)),
   "slots.leased": op(strings, ({ db }, slots) => job.leasedSlots(db, slots)),
   // Orphans are nobody's, so any machine may release them, but never a lease that is still being taken.
@@ -129,14 +124,6 @@ export const RUNNER_OPS = {
   "intents.closeBroadcast": op(text, intents.closeBroadcast),
   "intents.expirePairings": op(nothing, intents.expirePairings),
   "intents.reviewedJob": op(intents.reviewedInput, intents.reviewedJob),
-
-  // Slack.
-  "slack.dropStale": op(z.strictObject({ before: z.date() }), (ctx, { before }) => slack.dropStale(ctx, new Date(Math.min(before.getTime(), Date.now())))),
-  "slack.jobs": op(z.strictObject({ since: z.date() }), (ctx, { since }) => slack.notifiableJobs(ctx, since)),
-  "slack.messages": op(strings, slack.messagesOf),
-  "slack.claim": op(slack.claimMessageInput, slack.claimMessage),
-  "slack.save": op(slack.saveMessageInput, slack.saveMessage),
-  "slack.drop": op(text, slack.dropMessage),
 };
 
 export type RunnerOps = typeof RUNNER_OPS;

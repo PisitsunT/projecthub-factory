@@ -26,7 +26,7 @@ export type KeyHashes = { key_hash: string; report_hash: string };
 export const hashesOf = (key: string): KeyHashes => ({ key_hash: hashOf(key), report_hash: hashOf(reportToken(key)) });
 
 /** No vowels, so no words, and nothing that reads as something else. */
-const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
+export const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
 
 /**
  * The code someone compares between the machine and the panel before connecting it. Both work it out

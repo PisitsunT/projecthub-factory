@@ -1,19 +1,22 @@
 "use client";
 
-import { useState } from "react";
-import { sendSlackTest, slackTestStatus } from "@/app/actions/notifications";
+import { useEffect, useState } from "react";
+import { connectSlack, disconnectSlack, mySlack, sendSlackTest } from "@/app/actions/notifications";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { toastManager } from "@/components/ui/toast";
-import type { SlackReadiness } from "@/lib/machine";
-import { CHANNEL_ID, SLACK_TARGETS, TARGET_LABELS, validTimeZone, type NotificationConfig, type SlackTarget } from "@/lib/notifications";
+import { CHANNEL_ID, SLACK_CODE_TTL_MS, SLACK_TARGETS, TARGET_LABELS, validTimeZone, type NotificationConfig, type SlackTarget } from "@/lib/notifications";
 import { NOTIFY_TOGGLES, type NotifyToggle } from "@/lib/slack";
+import type { MySlack, SlackSetup } from "@/lib/slack-accounts";
+import { Commands } from "./commands";
+import { plural } from "./list-page";
+import { Failure } from "./pick";
 import { Cmd, Heading, PlainRow, Row, Rows, TONE_ICON, type Tone } from "./settings-parts";
 
-const POLL_MS = 1_500;
-const GIVE_UP_MS = 60_000;
+/** How often the page asks whether the command was sent in Slack. */
+const POLL_MS = 3_000;
 
 const EVENTS: Record<NotifyToggle, string> = {
   questions: "Questions",
@@ -59,77 +62,182 @@ export function slackProblem({ target, channelId, quiet, start, end, zone }: Sla
   return validTimeZone(zone.trim()) ? null : "Enter a time zone like Europe/Paris to save";
 }
 
-/** Sends a test message and says by toast how it went, wherever on the page the viewer is by then. */
-export function useSlackTest() {
-  const [testing, setTesting] = useState(false);
-  const failed = (title: string) => void toastManager.add({ type: "error", title });
-  const test = async () => {
-    setTesting(true);
-    try {
-      const sent = await sendSlackTest(crypto.randomUUID());
-      if (!sent.ok) return failed(sent.message);
-      const started = Date.now();
-      while (Date.now() - started < GIVE_UP_MS) {
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        const outcome = await slackTestStatus(sent.intentId);
-        if (outcome.status === "pending") continue;
-        if (outcome.status === "done") toastManager.add({ type: "success", title: outcome.message });
-        else failed(outcome.message);
-        return;
-      }
-      failed("No runner has sent it yet. Check that one is online on the Machines page.");
-    } catch (e) {
-      failed(e instanceof Error ? e.message : String(e));
-    } finally {
-      setTesting(false);
-    }
+type Outcome = { ok: true; message: string } | { ok: false; message: string };
+
+/** Runs one action at a time and says by toast how it went, wherever on the page the viewer is by then. */
+function useToasted() {
+  const [busy, setBusy] = useState(false);
+  const run = async (action: () => Promise<Outcome>) => {
+    setBusy(true);
+    const outcome = await action().catch((e: unknown): Outcome => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+    toastManager.add({ type: outcome.ok ? "success" : "error", title: outcome.message });
+    setBusy(false);
+    return outcome.ok;
   };
-  return { testing, test };
+  return { busy, run };
 }
 
-function connection(slack: SlackReadiness | null, target: SlackTarget): { tone: Tone; title: string; hint?: React.ReactNode } {
-  const env = <Cmd>~/.config/projecthub-factory/.env.local</Cmd>;
-  if (!slack) return { tone: "warn", title: "No machine that is online reports Slack yet", hint: "Runners report it when they start and every few minutes." };
-  if (!slack.configured) {
+/** What the page knows of Slack. `people` is how many connected an account, for an admin. */
+export type SlackState = { setup: SlackSetup; target: SlackTarget; mine: MySlack; people: number | null };
+
+function connection({ setup, people }: SlackState, target: SlackTarget): { tone: Tone; title: string; hint?: React.ReactNode } {
+  const where = "to the panel's environment variables on Vercel, then deploy it again.";
+  if (!setup.token) {
     return {
       tone: "missing",
-      title: "Slack is not connected",
+      title: "Slack is not set up",
       hint: (
         <>
-          Add <Cmd>SLACK_BOT_TOKEN</Cmd>, <Cmd>SLACK_SIGNING_SECRET</Cmd> and <Cmd>SLACK_OWNER_USER_ID</Cmd> to {env} on the runner&apos;s machine and restart the runner.
+          Add <Cmd>SLACK_BOT_TOKEN</Cmd> and <Cmd>SLACK_SIGNING_SECRET</Cmd> {where}
         </>
       ),
     };
   }
-  if (!slack.owner && target === "owner") {
+  if (!setup.signing) {
     return {
       tone: "warn",
-      title: "Slack is connected, but doesn't know who the admin is",
+      title: "Slack can be sent to, but nobody can connect or answer from it",
       hint: (
         <>
-          Add the admin&apos;s member ID as <Cmd>SLACK_OWNER_USER_ID</Cmd> to {env} on the runner&apos;s machine, or send to a channel.
+          Add <Cmd>SLACK_SIGNING_SECRET</Cmd> {where}
         </>
       ),
     };
   }
-  return { tone: "ok", title: "Slack is connected" };
+  if (target === "owner" && !people) return { tone: "warn", title: "Slack is set up, but nobody has connected their account", hint: "Each person connects their own under Your jobs." };
+  return { tone: "ok", title: "Slack is set up", hint: people ? `${plural(people, "person has", "people have")} connected their account.` : undefined };
 }
+
+const MINE_HINT: Record<SlackTarget, string> = {
+  owner: "What needs you is sent to you there, and its buttons do what yours do here.",
+  channel: "The factory's messages go to a channel. With your account connected, their buttons work for your jobs.",
+  off: "The factory sends no messages now. With your account connected, you can file jobs with /factory.",
+};
+
+/** The viewer's own Slack account: connected by typing a one-time command in Slack. */
+export function MySlackBlock({ slack: { setup, target, mine }, admin }: { slack: SlackState; admin: boolean }) {
+  const [account, setAccount] = useState(mine);
+  const [command, setCommand] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const testing = useToasted();
+  const leaving = useToasted();
+
+  useEffect(() => {
+    if (!command) return;
+    const started = Date.now();
+    let live = true;
+    const timer = setInterval(async () => {
+      if (Date.now() - started > SLACK_CODE_TTL_MS) {
+        setCommand(null);
+        return setFailure("The command wasn't used in time. Get another one.");
+      }
+      const now = await mySlack().catch(() => null);
+      if (!live || !now) return;
+      setAccount(now);
+      setCommand(null);
+      toastManager.add({ type: "success", title: "Your Slack account is connected." });
+    }, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [command]);
+
+  const connect = async () => {
+    setFailure(null);
+    setAsking(true);
+    const started = await connectSlack().catch((e: unknown) => ({ ok: false as const, message: e instanceof Error ? e.message : String(e) }));
+    setAsking(false);
+    if (started.ok) setCommand(started.command);
+    else setFailure(started.message);
+  };
+  const disconnect = async () => {
+    if (await leaving.run(disconnectSlack)) setAccount(null);
+  };
+
+  const row = () => {
+    if (account) {
+      return (
+        <PlainRow
+          title={
+            <span className="flex gap-2">
+              {TONE_ICON.ok}
+              <span>Connected as {account.name ? `@${account.name}` : account.slackId}</span>
+            </span>
+          }
+          hint={account.fixed ? `${MINE_HINT[target]} It is set where the panel is deployed.` : MINE_HINT[target]}
+        >
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" loading={testing.busy} disabled={!setup.token} onClick={() => void testing.run(() => sendSlackTest("me"))}>
+              Send test message
+            </Button>
+            {!account.fixed && (
+              <Button type="button" variant="ghost" loading={leaving.busy} onClick={() => void disconnect()}>
+                Disconnect
+              </Button>
+            )}
+          </div>
+        </PlainRow>
+      );
+    }
+    if (!setup.token || !setup.signing) {
+      return <PlainRow title="Slack isn't set up for the factory yet" hint={admin ? "See what is missing under Slack notifications." : "Ask an admin to set it up. Then you can connect your account here."} />;
+    }
+    if (command) {
+      return (
+        <div className="flex flex-col gap-2 py-3 text-sm">
+          <p className="font-medium">Send this in any Slack conversation</p>
+          <Commands label="the Slack command">{command}</Commands>
+          <div className="flex items-center gap-2">
+            <p role="status" className="min-w-0 flex-1 text-pretty text-muted-foreground">
+              Waiting for it. It works once, for ten minutes, and connects the account that sends it to you.
+            </p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setCommand(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <PlainRow title="Your account isn't connected" hint={MINE_HINT[target]}>
+        <Button type="button" variant="outline" loading={asking} onClick={() => void connect()}>
+          Connect Slack
+        </Button>
+      </PlainRow>
+    );
+  };
+
+  return (
+    <section aria-labelledby="my-slack" className="flex flex-col gap-2">
+      <h3 id="my-slack" className="text-sm font-semibold">
+        Slack
+      </h3>
+      <Rows>{row()}</Rows>
+      <Failure message={failure} />
+    </section>
+  );
+}
+
+const TARGET_HINTS: Record<SlackTarget, string> = {
+  owner: "Whoever has the job hears about it. One nobody has goes to its project's owners.",
+  channel: "Everyone in the channel sees every job. Its buttons work only for those who may use them here.",
+  off: "Nothing new is sent. Messages already sent are still marked resolved.",
+};
 
 export function SlackSection({
   values,
   set,
   unsaved,
   slack,
-  testing,
-  onTest,
 }: {
   values: SlackValues;
   set: (edit: Partial<SlackValues>) => void;
   unsaved: boolean;
-  slack: SlackReadiness | null;
-  testing: boolean;
-  onTest: () => void;
+  slack: SlackState;
 }) {
+  const { busy, run } = useToasted();
   const { target, quiet } = values;
   const { tone, title, hint } = connection(slack, target);
   return (
@@ -143,13 +251,13 @@ export function SlackSection({
               {title}
             </span>
           }
-          hint={hint ?? (unsaved && "Save first to test it.")}
+          hint={unsaved && tone === "ok" ? "Save first to test it." : hint}
         >
-          <Button type="button" variant="outline" loading={testing} disabled={!slack?.configured || unsaved || target === "off"} onClick={onTest}>
+          <Button type="button" variant="outline" loading={busy} disabled={!slack.setup.token || unsaved || target === "off"} onClick={() => void run(() => sendSlackTest("everyone"))}>
             Send test message
           </Button>
         </PlainRow>
-        <Row id="slack-target" label="Send to" hint={target === "off" ? "Nothing new is sent. Messages already sent are still marked resolved." : undefined}>
+        <Row id="slack-target" label="Send to" hint={TARGET_HINTS[target]}>
           <Select items={SLACK_TARGETS.map((t) => ({ value: t, label: TARGET_LABELS[t] }))} value={target} onValueChange={(next) => next && set({ target: next })}>
             <SelectTrigger id="slack-target">
               <SelectValue />

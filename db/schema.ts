@@ -399,7 +399,7 @@ export const intentKind = pgEnum("intent_kind", [
  * human's GitHub review records request_changes too. Their detail is JSON; see lib/inbox.ts.
  * The Repositories page records onboard_repo and rebuild_repo_image with the repo as detail; a push
  * to a default branch records repo_push with the repo and the changed files (lib/webhooks.ts).
- * Settings records slack_test with the owner as detail; a runner with a Slack token posts the test message.
+ * Nothing records slack_test any more: the panel sends Slack's messages itself (lib/slack-notifier.ts).
  */
 export const intents = pgTable(
   "intents",
@@ -513,16 +513,47 @@ export const notificationSettings = pgTable("notification_settings", {
   updated_by: text("updated_by").notNull(),
 });
 
+/** Whose Slack account is whose, as each person connected it; see lib/slack-accounts.ts. What they may do is read fresh from their membership. */
+export const slackAccounts = pgTable(
+  "slack_accounts",
+  {
+    /** In lower case, as the session's address is compared. */
+    email: text("email").primaryKey(),
+    /** The Slack member id, which one person has. */
+    slack_user_id: text("slack_user_id").notNull().unique(),
+    /** Their Slack name when they connected, only to show. */
+    slack_name: text("slack_name"),
+    connected_at: ts("connected_at").notNull(),
+  },
+  (t) => [check("slack_accounts_email_lower_check", sql`${t.email} = lower(${t.email})`)],
+);
+
+/** The code someone types in Slack to connect it, one each, good once and for ten minutes. Only its hash is kept. */
+export const slackCodes = pgTable("slack_codes", {
+  email: text("email").primaryKey(),
+  code_hash: text("code_hash").notNull().unique(),
+  created_at: ts("created_at").notNull(),
+});
+
+/** Holds the notifier's one row, "factory": no pass starts before `busy_until`, so two never run at once and Slack's Retry-After is kept. */
+export const slackPasses = pgTable("slack_passes", {
+  id: text("id").primaryKey(),
+  busy_until: ts("busy_until").notNull(),
+});
+
 /**
- * One Slack message per notification event (lib/slack.ts), keyed by the event's identity, so a
- * re-tick, a restart or a second runner never posts it twice. The runner inserts the row in
- * `posting` before it posts, then records where the message went; an `open` message is updated
- * while its event changes and once more, to `resolved`, when its event goes away.
+ * One Slack message per notification event (lib/slack.ts) and place it goes to: `messageId` of the
+ * event and the person, or the event alone in a channel. So another pass never posts it twice. The
+ * panel inserts the row in `posting` before it posts, then records where the message went; an
+ * `open` message is updated while its event changes and once more, to `resolved`, when its event
+ * goes away.
  */
 export const slackMessages = pgTable(
   "slack_messages",
   {
     id: text("id").primaryKey(),
+    /** Whose direct message it is, by email; null in a channel. */
+    person: text("person"),
     job_id: text("job_id").$type<JobId>().notNull(),
     kind: text("kind").$type<NotifyKind>().notNull(),
     state: text("state").$type<SlackMessageState>().notNull(),
@@ -729,4 +760,5 @@ export type PersonRepoRow = typeof personRepos.$inferSelect;
 export type AuditRow = typeof auditLog.$inferSelect;
 export type JobEvidenceRow = typeof jobEvidence.$inferSelect;
 export type NotificationSettingsRow = typeof notificationSettings.$inferSelect;
+export type SlackAccountRow = typeof slackAccounts.$inferSelect;
 export type SlackMessageRow = typeof slackMessages.$inferSelect;

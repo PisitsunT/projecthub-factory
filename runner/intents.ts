@@ -29,7 +29,6 @@ export const INTENT_ATTEMPTS = {
   retry_stop: 3,
   // The owner sees the error on the inbox item and can retry again.
   retry_job: 3,
-  // The owner watches Settings for the outcome and can send another.
   slack_test: 1,
 } as const satisfies Record<IntentKind, number>;
 
@@ -51,7 +50,7 @@ export function pinnedTo(intent: { kind: IntentKind; detail: string | null }, ta
 }
 
 /** `pinned` is the only machine that may run the job; its claim and retry wait for that machine, also while it is off. */
-export function deliveryFor(kind: IntentKind, owner: string | null, me: string, hasSlack = false, pinned: string | null = null): Delivery {
+export function deliveryFor(kind: IntentKind, owner: string | null, me: string, pinned: string | null = null): Delivery {
   const route = INTENT_ROUTES[kind];
   switch (route) {
     case "any":
@@ -60,8 +59,6 @@ export function deliveryFor(kind: IntentKind, owner: string | null, me: string, 
       return owner === null || owner === me ? "lease" : "skip";
     case "broadcast":
       return "receipt";
-    case "slack":
-      return hasSlack ? "lease" : "skip";
     default: {
       const unhandled: never = route;
       throw new Error(`no delivery for route ${String(unhandled)}`);

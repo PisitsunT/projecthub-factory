@@ -1,7 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { intents, jobs, slackMessages, type IntentKind, type JobRow, type SlackMessageRow } from "@/db/schema";
-import { adminAllowlist, type SessionUser } from "@/lib/auth/owner";
+import { canIn, type SessionUser } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import { attemptBranch } from "@/lib/factory";
 import { followUpHint, MAX_FEEDBACK_CHARS, MAX_FOLLOW_UP_CHARS, MAX_RETRY_NOTE_CHARS, type InboxAction } from "@/lib/inbox";
 import {
@@ -18,34 +19,33 @@ import {
   type InboxDeps,
   type InboxOutcome,
 } from "@/lib/inbox-actions";
+import { readAccess } from "@/lib/members";
 import { mergeDecisionSchema } from "@/lib/merge-decision";
-import { ITEM_BLOCK_PREFIX, notifyEvents, PENDING_LABELS, redact, renderMessage, slackAction, SLACK_ACTION_IDS, type MessageFacts, type NotifyEvent } from "@/lib/slack";
+import { inScope, scopeOf } from "@/lib/scope";
+import { eventOfMessage, ITEM_BLOCK_PREFIX, notifyEvents, PENDING_LABELS, redact, renderMessage, slackAction, SLACK_ACTION_IDS, type MessageFacts, type NotifyEvent } from "@/lib/slack";
 import type { SlackClient } from "@/lib/slack-api";
 import { NEW_JOB_CALLBACK_ID, newJobSubmitted, sendToFactory, shortcutSchema } from "@/lib/slack-new-job";
-import { ephemeral, invalidSignature, NO_TOKEN, NOT_OWNER, parseJson, safeMessage, signedBody, uuidFrom } from "@/lib/slack-request";
+import { ephemeral, invalidSignature, NO_TOKEN, NOT_CONNECTED, parseJson, safeMessage, signedBody, uuidFrom } from "@/lib/slack-request";
 import { branchCosts } from "@/lib/spend";
 
 // Acting from Slack: the interactivity route (app/api/slack/interactions) hands every request here.
 // A click on an open message's button, or a modal's submission, runs the same inbox action the
-// panel runs (lib/inbox-actions.ts) as the owner, so Slack is one more front door to the same
-// intents and the runner does the rest. Only the Slack user SLACK_OWNER_USER_ID names may act.
-// The "Send to factory" shortcut and the New job modal it opens are lib/slack-new-job.ts's.
+// panel runs (lib/inbox-actions.ts) as whoever connected that Slack account (lib/slack-accounts.ts),
+// so Slack is one more front door to the same intents, with the same rights, and the runner does
+// the rest. The "Send to factory" shortcut and the New job modal it opens are lib/slack-new-job.ts's.
 // Slack wants an answer within 3 seconds, so the route acks and the work runs after it.
 
-export { MAX_SKEW_SECONDS, NOT_OWNER, verifySignature } from "@/lib/slack-request";
+export { MAX_SKEW_SECONDS, NOT_CONNECTED, verifySignature } from "@/lib/slack-request";
 
 export const ALREADY_RESOLVED = "This is already resolved; nothing was done.";
-
-/** The factory's owner as the inbox actions check it: the first address in FACTORY_ADMIN_EMAILS, which a Slack click by SLACK_OWNER_USER_ID stands for. */
-export function ownerFromAllowlist(allowlist = adminAllowlist()): SessionUser | null {
-  const email = allowlist?.split(",")[0]?.trim();
-  return email ? { email, emailVerified: true } : null;
-}
+export const NOT_YOURS = "This job isn't yours, so nothing was done.";
+export const ALREADY_SENT = "Someone already did this, so what you wrote was not sent.";
 
 /**
- * The request id of one attempt at one action on one event: a double click, a second modal or a
- * Slack retry gets the same one, so it records one intent, files one issue or posts one answer; a
- * UUID, as the inbox actions want. `after` is the request id of the attempt the runner refused.
+ * The request id of one attempt at one action on one event, whoever acts: a double click, a second
+ * modal, a second person or a Slack retry gets the same one, so it records one intent, files one
+ * issue or posts one answer; a UUID, as the inbox actions want. `after` is the request id of the
+ * attempt the runner refused.
  */
 export const slackRequestId = (eventId: string, action: InboxAction, after = "") => uuidFrom(`slack:${eventId}:${action}${after && `:${after}`}`);
 
@@ -62,15 +62,16 @@ const INTENT_KINDS = {
 /**
  * The request id for this click: the first attempt's, or the one after the last attempt the runner
  * refused, so the action can be tried again however the message was rendered since. Clicks while
- * an attempt is pending or done get that attempt's id and record nothing new.
+ * an attempt is pending or done get that attempt's id, `taken`, and record nothing new.
  */
-async function nextRequestId(deps: InteractionDeps, eventId: string, action: InboxAction) {
+async function nextRequest(deps: InteractionDeps, eventId: string, action: InboxAction) {
   let id = slackRequestId(eventId, action);
-  if (!(action in INTENT_KINDS)) return id;
+  if (!(action in INTENT_KINDS)) return { id, taken: false };
   const kind = INTENT_KINDS[action as keyof typeof INTENT_KINDS];
   for (;;) {
-    const [intent] = await deps.inbox.db.select().from(intents).where(eq(intents.id, `panel:${kind}:${id}`));
-    if (!intent?.handled_at || describeOutcome(kind, intent.result).status !== "failed") return id;
+    const [intent] = await deps.db.select().from(intents).where(eq(intents.id, `panel:${kind}:${id}`));
+    if (!intent) return { id, taken: false };
+    if (!intent.handled_at || describeOutcome(kind, intent.result).status !== "failed") return { id, taken: true };
     id = slackRequestId(eventId, action, id);
   }
 }
@@ -139,7 +140,7 @@ function modalCopy(action: ModalAction, job: JobRow): ModalCopy {
   }
 }
 
-const metadataSchema = z.object({ event: z.string(), responseUrl: z.string() });
+const metadataSchema = z.object({ message: z.string(), responseUrl: z.string() });
 
 /** A modal with only a note and no submit: what the click opens at once, and what it becomes if there is nothing to fill in. */
 export function noteModal(action: ModalAction, text: string) {
@@ -162,7 +163,7 @@ export function renderModal(action: ModalAction, item: Item, facts: MessageFacts
   return {
     type: "modal",
     callback_id: SLACK_ACTION_IDS[action],
-    private_metadata: JSON.stringify({ event: event.id, responseUrl } satisfies z.infer<typeof metadataSchema>),
+    private_metadata: JSON.stringify({ message: item.row.id, responseUrl } satisfies z.infer<typeof metadataSchema>),
     title: { type: "plain_text", text: copy.title },
     submit: { type: "plain_text", text: copy.submit },
     close: { type: "plain_text", text: "Cancel" },
@@ -188,13 +189,16 @@ export function renderModal(action: ModalAction, item: Item, facts: MessageFacts
 
 export type InteractionDeps = {
   signingSecret: string | undefined;
-  /** The Slack member id of the only user who may act. */
-  ownerSlackId: string | undefined;
+  db: InboxDeps["db"];
+  /** Whose Slack account this is, with what they may do now; null when nobody connected it. */
+  personOf: (slackId: string) => Promise<SessionUser | null>;
+  /** The inbox and new-job actions' deps, acting as `user`. */
+  inboxAs: (user: InboxDeps["user"]) => InboxDeps;
+  /** Connects a Slack account with a code from the panel, and says how it went. */
+  connect: (slackId: string, name: string | null, code: string) => Promise<string>;
   slack: Pick<SlackClient, "update" | "openView" | "updateView" | "postMessage" | "openDm" | "permalink"> | null;
   /** Posts to a click's response_url. */
   respond: (url: string, body: object) => Promise<void>;
-  /** The inbox actions' deps, acting as the owner. */
-  inbox: InboxDeps;
   panelUrl: string;
   secrets: readonly string[];
   /** Runs work after the ack; next/server's after in the route. */
@@ -205,20 +209,45 @@ export type InteractionDeps = {
   followMs?: number;
 };
 
-type Item = { row: SlackMessageRow & { channel: string; ts: string }; job: JobRow; event: NotifyEvent<JobRow> };
+/** The deps of someone who connected their Slack account. */
+export type Acting = InteractionDeps & { slackId: string; user: SessionUser; inbox: InboxDeps };
 
-/** The open message and the event it is about, while that event is still open; null once it resolved or changed. */
-async function openItem(deps: InteractionDeps, eventId: string): Promise<Item | null> {
-  const [row] = await deps.inbox.db.select().from(slackMessages).where(eq(slackMessages.id, eventId));
-  if (!row || row.state !== "open" || !row.channel || !row.ts) return null;
-  const [job] = await deps.inbox.db.select().from(jobs).where(eq(jobs.id, row.job_id));
-  const event = job ? notifyEvents([job]).find((e) => e.id === row.id && e.open) : undefined;
-  return event ? { row: { ...row, channel: row.channel, ts: row.ts }, job: job!, event } : null;
+/** Null for a Slack account nobody connected. */
+export async function actingAs(deps: InteractionDeps, slackId: string): Promise<Acting | null> {
+  const user = await deps.personOf(slackId);
+  return user && { ...deps, slackId, user, inbox: deps.inboxAs(async () => user) };
+}
+
+type Item = { row: SlackMessageRow; job: JobRow; event: NotifyEvent<JobRow> };
+
+/** The open message and the event it is about, or why this person can't act on it: it resolved, or the panel would refuse them too. */
+async function openItem({ db, user }: Acting, id: string, action: InboxAction): Promise<Item | string> {
+  const [row] = await db.select().from(slackMessages).where(eq(slackMessages.id, id));
+  if (!row || row.state !== "open") return ALREADY_RESOLVED;
+  const [job] = await db.select().from(jobs).where(eq(jobs.id, row.job_id));
+  if (!job) return ALREADY_RESOLVED;
+  if (!inScope(scopeOf(user), job)) return NOT_YOURS;
+  if (!canIn(user, "work", job.project)) return REFUSED.work;
+  if (action === "approve" && !canIn(user, "merge", job.project)) return REFUSED.merge;
+  const event = notifyEvents([job]).find((e) => e.id === eventOfMessage(row.id) && e.open);
+  return event ? { row, job, event } : ALREADY_RESOLVED;
+}
+
+/** Every open message about the event, each with whether its reader may merge; those of someone who no longer sees the job are the notifier's to close. */
+async function openMessages({ db }: InteractionDeps, { job, event }: Item) {
+  const rows = (await db.select().from(slackMessages).where(and(eq(slackMessages.job_id, job.id), eq(slackMessages.state, "open")))).filter((r) => eventOfMessage(r.id) === event.id);
+  const access = await readAccess(db, rows.flatMap((r) => r.person ?? []));
+  return rows.flatMap((row) => {
+    if (!row.channel || !row.ts) return [];
+    const reader = row.person ? { email: row.person, emailVerified: true, access: access.get(row.person) } : null;
+    if (reader && !inScope(scopeOf(reader), job)) return [];
+    return [{ id: row.id, channel: row.channel, ts: row.ts, canMerge: !reader || canIn(reader, "merge", job.project) }];
+  });
 }
 
 async function messageFacts(deps: InteractionDeps, job: JobRow): Promise<MessageFacts> {
   const branch = attemptBranch(job.key, job.attempt);
-  const costs = await branchCosts(deps.inbox.db, [branch]);
+  const costs = await branchCosts(deps.db, [branch]);
   return { panelUrl: deps.panelUrl, spend: costs[branch] ?? null, secrets: deps.secrets };
 }
 
@@ -250,7 +279,7 @@ function runAction(inbox: InboxDeps, action: InboxAction, job: JobRow, requestId
 }
 
 /** Follows the intent until the runner handled it, as the panel's detail pane does. */
-async function follow(deps: InteractionDeps, intentId: string): Promise<InboxOutcome> {
+async function follow(deps: Acting, intentId: string): Promise<InboxOutcome> {
   const pollMs = deps.pollMs ?? 2_000;
   const deadline = Date.now() + (deps.followMs ?? 50_000);
   for (;;) {
@@ -263,22 +292,29 @@ async function follow(deps: InteractionDeps, intentId: string): Promise<InboxOut
 }
 
 /**
- * Shows the pending state, runs the action and follows its intent. A refusal puts the buttons back
- * and says why; otherwise the notifier edits the message to its resolution.
+ * Shows the pending state to everyone who has the message, runs the action and follows its intent. A
+ * refusal puts the buttons back and says why; otherwise the notifier edits the messages to their
+ * resolution.
  */
-async function act(deps: InteractionDeps, item: Item, action: InboxAction, text: string, reply: (text: string) => Promise<void>) {
-  const facts = await messageFacts(deps, item.job);
-  const show = async (pending: string | null) => {
-    try {
-      await deps.slack?.update(item.row.channel, item.row.ts, renderMessage(item.event, facts, null, pending));
-    } catch (error) {
-      console.error(`slack: update ${item.row.id} failed: ${safeMessage(deps.secrets, error)}`);
-    }
-  };
+async function act(deps: Acting, item: Item, action: InboxAction, text: string, reply: (text: string) => Promise<void>) {
+  const request = await nextRequest(deps, item.event.id, action);
+  // Words are lost without a word when someone else's came first; a click asks for the same thing.
+  if (request.taken && isModal(action)) return reply(ALREADY_SENT);
+  const [facts, messages] = await Promise.all([messageFacts(deps, item.job), openMessages(deps, item)]);
+  const show = (pending: string | null) =>
+    Promise.all(
+      messages.map(async ({ id, channel, ts, canMerge }) => {
+        try {
+          await deps.slack?.update(channel, ts, renderMessage({ ...item.event, id }, { ...facts, canMerge }, null, pending));
+        } catch (error) {
+          console.error(`slack: update ${id} failed: ${safeMessage(deps.secrets, error)}`);
+        }
+      }),
+    );
   await show(PENDING_LABELS[action]);
   let outcome: InboxOutcome;
   try {
-    outcome = await runAction(deps.inbox, action, item.job, await nextRequestId(deps, item.event.id, action), text);
+    outcome = await runAction(deps.inbox, action, item.job, request.id, text);
     if (outcome.ok && outcome.intentId) outcome = await follow(deps, outcome.intentId);
   } catch (error) {
     outcome = { ok: false, message: safeMessage(deps.secrets, error) };
@@ -316,29 +352,28 @@ export async function handleInteraction(request: Request, deps: InteractionDeps)
   const body = await signedBody(request, deps.signingSecret, deps.now?.() ?? Date.now());
   if (body === null) return invalidSignature();
   const payload = parseJson(new URLSearchParams(body).get("payload") ?? "");
-  const isOwner = (user: { id: string }) => !!deps.ownerSlackId && user.id === deps.ownerSlackId;
 
   const click = blockActionsSchema.safeParse(payload);
-  if (click.success) return clicked(deps, click.data, isOwner(click.data.user));
+  if (click.success) return clicked(deps, click.data);
   const submission = viewSubmissionSchema.safeParse(payload);
   if (submission.success) {
-    const owner = isOwner(submission.data.user);
-    return submission.data.view.callback_id === NEW_JOB_CALLBACK_ID ? newJobSubmitted(deps, payload, owner) : submitted(deps, submission.data, owner);
+    const me = await actingAs(deps, submission.data.user.id);
+    return submission.data.view.callback_id === NEW_JOB_CALLBACK_ID ? newJobSubmitted(deps, payload, me) : submitted(me, submission.data);
   }
   const shortcut = shortcutSchema.safeParse(payload);
-  if (shortcut.success) return sendToFactory(deps, shortcut.data, isOwner(shortcut.data.user));
+  if (shortcut.success) return sendToFactory(deps, shortcut.data);
   // Clicks on link buttons, closed modals and anything else Slack sends need only the ack.
   return ack();
 }
 
-async function clicked(deps: InteractionDeps, payload: z.infer<typeof blockActionsSchema>, owner: boolean) {
+async function clicked(deps: InteractionDeps, payload: z.infer<typeof blockActionsSchema>) {
   const [button] = payload.actions;
   const action = button ? slackAction(button.action_id) : null;
   if (!button || !action) return ack();
   const reply = (text: string) => deps.respond(payload.response_url, ephemeral(deps.secrets, text));
-  const slack = owner ? deps.slack : null;
+  const { slack } = deps;
   // The trigger id expires 3 seconds after the click, so a modal opens before the ack and before any
-  // read; the item is filled in afterwards.
+  // read, who clicked included; the item, or why there is none for them, is filled in afterwards.
   let view: { id: string; hash?: string } | null = null;
   let openError: unknown = null;
   if (slack && isModal(action)) {
@@ -350,14 +385,20 @@ async function clicked(deps: InteractionDeps, payload: z.infer<typeof blockActio
   }
   deps.after(async () => {
     try {
-      if (!owner) return await reply(NOT_OWNER);
       if (!slack) return await reply(NO_TOKEN);
       if (openError) throw openError;
-      const read = () => (button.block_id.startsWith(ITEM_BLOCK_PREFIX) ? openItem(deps, button.block_id.slice(ITEM_BLOCK_PREFIX.length)) : null);
+      const read = async () => {
+        const me = await actingAs(deps, payload.user.id);
+        if (!me) return NOT_CONNECTED;
+        if (!button.block_id.startsWith(ITEM_BLOCK_PREFIX)) return ALREADY_RESOLVED;
+        const item = await openItem(me, button.block_id.slice(ITEM_BLOCK_PREFIX.length), action);
+        return typeof item === "string" ? item : { me, item };
+      };
       if (view && isModal(action)) {
         try {
-          const item = await read();
-          const next = item ? renderModal(action, item, await messageFacts(deps, item.job), payload.response_url) : noteModal(action, ALREADY_RESOLVED);
+          const found = await read();
+          const next =
+            typeof found === "string" ? noteModal(action, found) : renderModal(action, found.item, await messageFacts(deps, found.item.job), payload.response_url);
           await slack.updateView(view.id, next, view.hash);
         } catch (error) {
           await slack.updateView(view.id, noteModal(action, safeMessage(deps.secrets, error))).catch(() => undefined);
@@ -365,9 +406,9 @@ async function clicked(deps: InteractionDeps, payload: z.infer<typeof blockActio
         }
         return;
       }
-      const item = await read();
-      if (!item) return await reply(ALREADY_RESOLVED);
-      await act(deps, item, action, "", reply);
+      const found = await read();
+      if (typeof found === "string") return await reply(found);
+      await act(found.me, found.item, action, "", reply);
     } catch (error) {
       await reply(safeMessage(deps.secrets, error)).catch(() => undefined);
     }
@@ -376,15 +417,15 @@ async function clicked(deps: InteractionDeps, payload: z.infer<typeof blockActio
 }
 
 /** A modal's submission: refused inline while the modal is open, else acked (which closes it) and acted on. */
-async function submitted(deps: InteractionDeps, payload: z.infer<typeof viewSubmissionSchema>, owner: boolean) {
+async function submitted(deps: Acting | null, payload: z.infer<typeof viewSubmissionSchema>) {
   const action = slackAction(payload.view.callback_id);
   if (!action) return ack();
   const refuse = (message: string) => Response.json({ response_action: "errors", errors: { [TEXT_BLOCK]: message } });
-  if (!owner) return refuse(NOT_OWNER);
+  if (!deps) return refuse(NOT_CONNECTED);
   const meta = metadataSchema.safeParse(parseJson(payload.view.private_metadata));
   if (!meta.success) return refuse("This form can't be read; open it again from the message.");
-  const item = await openItem(deps, meta.data.event);
-  if (!item) return refuse(ALREADY_RESOLVED);
+  const item = await openItem(deps, meta.data.message, action);
+  if (typeof item === "string") return refuse(item);
   const text = payload.view.state.values[TEXT_BLOCK]?.[TEXT_ACTION]?.value ?? "";
   const reply = (message: string) => deps.respond(meta.data.responseUrl, ephemeral(deps.secrets, message));
   deps.after(async () => {

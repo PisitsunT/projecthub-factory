@@ -12,8 +12,8 @@ The pieces:
 
 - **Panel** (`app/`, `components/`): a Next.js app on Vercel. Its **Jobs** page shows every job as a board or a list (the header's Board/List switch; the panel remembers your pick), with each run's timeline and cost in a side panel you can expand to full view. Both have four groups: **Backlog**, **Working**, **Needs you** and **Finished** (the 10 newest until **Show all**). A working card shows its stage as a step bar, and one that needs you says why. Search and filter by whose they are, project or repository; cards slide as they change group, and H J K L move between them. **Inbox** lists what needs you: questions, PRs to review, failures. The panel files jobs and approves merges. Only the people you add can sign in, and each sees the work of the projects they are on.
 - **Ingest Function** (`functions/ingest/`): a Neon Function that receives the Linear and GitHub webhooks and the reporter's events, and writes them to Postgres.
-- **Runner** (`runner/`): a background service on your Mac, run by launchd. It comes as one program, `factory-runner` ([More machines](#more-machines)), or runs with Bun from a checkout. It is the only part that touches T3, git and the GitHub API, starts and hibernates the Modal sandboxes, makes every merge, and posts the Slack notifications.
-- **Slack app** (`app/api/slack/`, optional): notifications, buttons to answer, merge or request changes, and `/factory` to file jobs. The routes run on Vercel and act through the same inbox actions as the panel.
+- **Runner** (`runner/`): a background service on your Mac, run by launchd. It comes as one program, `factory-runner` ([More machines](#more-machines)), or runs with Bun from a checkout. It is the only part that touches T3, git and the GitHub API, starts and hibernates the Modal sandboxes, and makes every merge.
+- **Slack app** (`app/api/slack/`, optional): notifications, buttons to answer, merge or request changes, and `/factory` to file jobs. It runs on Vercel with the panel; each person connects their own Slack account, hears about their own jobs and can do from Slack what they can do in the panel.
 - **Reporter** (`hooks/`, `mcp/`): Claude Code hooks and a small MCP server, installed into each target repo. They send the run's progress to the ingest Function.
 - **Playbook** (`playbooks/factory.md`): the instructions every factory thread follows. It extends PStack's bug-fix and feature playbooks.
 
@@ -164,7 +164,7 @@ Import the repo into Vercel as a Next.js project. `vercel.json` already sets the
   - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, from `~/.config/projecthub-factory/github-app.json`, so **Add repository** can list the repos the App reaches and a machine without that file gets its GitHub tokens from the panel
   - With Linear: `LINEAR_API_KEY`, so answers from the panel reach the issue, and `FACTORY_TEAM_KEY` and `FACTORY_LABEL` if they differ from `FAC` and `factory`
   - Optional: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, so you can paste a repo's secrets in the panel instead of running a command on the Mac
-  - Optional: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_OWNER_USER_ID` ([Connecting Slack](#connecting-slack))
+  - Optional: `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` ([Connecting Slack](#connecting-slack))
 - Set the Ignored Build Step to `[ -z "$DATABASE_URL" ]`, so previews without a database are skipped. To get previews with their own Neon branch, connect Neon's Vercel integration. Each preview then migrates its own branch, and the migration guard stops any preview that points at production.
 
 Deploy, then add the panel's production URL to Neon Auth's trusted domains; the example uses `https://projecthub-factory.vercel.app`, so put your own domain in its place. A new branch has none, and without this sign-up fails with "Create account failed: Invalid origin.":
@@ -250,7 +250,7 @@ Running the command again finishes a setup that stopped halfway, and changes not
 
 The machine doesn't need the GitHub App's key: the panel gives it a token for one repo at a time, which ends after an hour. That takes `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` [in Vercel](#8-deploy-the-panel). A machine that has `~/.config/projecthub-factory/github-app.json` goes on using it; delete the file there and it asks the panel instead. Keep it on the machine you set the factory up on, since GitHub shows the key only once. Never copy `.env.local` or `config.json` to another machine: they hold a machine's key or tokens, and maybe the database password.
 
-With Linear, add `linearApiKey` and your `teamKey` and `label` to its `config.json`. For Slack messages or Claude Code in Modal, put those tokens in `~/.config/projecthub-factory/.env.local`.
+With Linear, add `linearApiKey` and your `teamKey` and `label` to its `config.json`. For Claude Code in Modal, put its token in `~/.config/projecthub-factory/.env.local`.
 
 The program is not on your `PATH`, so give its full path, `~/.config/projecthub-factory/bin/factory-runner`. It unpacks its scripts and playbooks into `~/.config/projecthub-factory/app`. Its other commands:
 
@@ -276,7 +276,7 @@ A runner started from a clone with `bun scripts/install-runner.ts` keeps working
 
 To move a machine from a checkout to the downloaded program:
 
-1. Move the tokens in the checkout's `.env.local`, such as `SLACK_BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, to `~/.config/projecthub-factory/.env.local`. Leave database variables behind.
+1. Move the tokens in the checkout's `.env.local`, such as `CLAUDE_CODE_OAUTH_TOKEN`, to `~/.config/projecthub-factory/.env.local`. Leave database and Slack variables behind.
 2. Run the command above. It keeps the machine's key and replaces the service of the same name.
 3. Remove the clone, unless you use it for rollout.
 
@@ -390,7 +390,7 @@ Within seconds the task or issue moves to In Progress, a comment says the factor
 
 ![The panel's board: runs grouped by stage, each card showing its ticket, model, spend, and machine](docs/images/panel-board.png)
 
-**What needs you.** The panel's **Inbox** collects everything waiting on you: questions, PRs handed over for review, failures, failed reverts and stops that couldn't be confirmed, each with its actions. With Slack connected, each one also arrives as a message with the same buttons, which is edited once the item is resolved.
+**What needs you.** The panel's **Inbox** collects everything waiting on you: questions, PRs handed over for review, failures, failed reverts and stops that couldn't be confirmed, each with its actions. With your Slack account connected, those of your own jobs also arrive as messages with the same buttons, which are edited once the item is resolved.
 
 **Answer questions.** When the issue is ambiguous or something blocks the run, the card moves to Waiting, and the question is posted as a comment on the task or issue, usually with options to pick from. Reply in the Inbox, with **Answer** in Slack, or on the Linear issue. The thread continues with your answer.
 
@@ -402,7 +402,7 @@ Within seconds the task or issue moves to In Progress, a comment says the factor
 
 ## Settings
 
-The panel's **Settings** page holds what you change day to day: under **Your jobs**, the model your own tasks start on and where they run; for admins, the same for everyone under **New jobs**, what is still missing for Modal under **Cloud sandboxes**, and **Slack notifications**. Per repo, **Repositories** sets merging (**Off**, **Trial** or **Merge when confident**) and **Require Bugbot review**. A ticket's **Harness**, **Runs on** and **Repository** labels beat the repo's defaults, which beat Settings.
+The panel's **Settings** page holds what you change day to day: under **Your jobs**, the model your own tasks start on, where they run and your Slack account; for admins, the same for everyone under **New jobs**, what is still missing for Modal under **Cloud sandboxes**, and **Slack notifications**. Per repo, **Repositories** sets merging (**Off**, **Trial** or **Merge when confident**) and **Require Bugbot review**. A ticket's **Harness**, **Runs on** and **Repository** labels beat the repo's defaults, which beat Settings.
 
 The optional `factory` object in `~/.config/projecthub-factory/config.json` overrides these defaults (from `lib/config.ts`):
 
@@ -434,12 +434,15 @@ The panel's **Settings** → **Cloud sandboxes** shows anything still missing. O
 
 ## Connecting Slack
 
-Optional. With Slack connected, the runner messages you when a job needs you or the factory merges or reverts on its own, and edits the message once it's resolved. The messages carry the Inbox's buttons (**Approve and merge**, **Request changes**, **Answer**, **Close**, **Dismiss**), and `/factory` or the **Send to factory** message shortcut files new jobs. Only your own Slack account can act.
+Optional. The factory messages each person in Slack when a job of theirs needs them or the factory merges or reverts it on its own, and edits the message once it's resolved. A job nobody has goes to its project's owners. The messages carry the Inbox's buttons (**Approve and merge**, **Request changes**, **Answer**, **Close**, **Dismiss**), and `/factory` or the **Send to factory** message shortcut files new jobs. Everyone can do from Slack only what they can do in the panel.
+
+An admin sets it up once:
 
 1. Create the app at [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest**, with the manifest in [docs/operations.md](docs/operations.md#slack-notifications), then install it to your workspace. Change the panel URL in it if yours isn't `projecthub-factory.vercel.app`.
-2. Add three values to `~/.config/projecthub-factory/.env.local` on the runner machine, or to `.env.local` in the live checkout: `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token), `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) and `SLACK_OWNER_USER_ID` (your Slack profile → ⋯ → **Copy member ID**).
-3. Add the same three to the panel's Vercel environment for Production, redeploy, and restart the runner (`~/.config/projecthub-factory/bin/factory-runner restart`, or `bun scripts/install-runner.ts --uninstall && bun scripts/install-runner.ts` from a checkout).
-4. In the panel's **Settings** → **Slack notifications**, pick your DMs or a channel, the events you want and optional quiet hours, save, then **Send test message**.
+2. Add `SLACK_BOT_TOKEN` (**OAuth & Permissions** → Bot User OAuth Token) and `SLACK_SIGNING_SECRET` (**Basic Information** → App Credentials) to the panel's Vercel environment for Production, then redeploy. The runners need neither.
+3. In the panel's **Settings** → **Slack notifications**, pick a direct message to each person or one channel, the events you want and optional quiet hours, then save.
+
+Then each person, the admin included, opens **Settings** → **Your jobs**, presses **Connect Slack** and sends the command it shows in any Slack conversation. **Send test message** there shows that it works.
 
 [docs/operations.md](docs/operations.md#slack-notifications) has the details.
 

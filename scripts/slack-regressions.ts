@@ -1,11 +1,12 @@
 import "./test-guard";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { eq, inArray, like } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import type { JobRow } from "../db/schema";
+import type { SessionUser } from "../lib/auth/owner";
 import type { MergeDecision } from "../lib/merge-decision";
 
-// Slack notifications against a fake Slack Web API: no request leaves this machine.
+// Slack notifications, who gets them and how someone connects their account, against a fake Slack
+// Web API: no request leaves this machine.
 
 const OWNER = "owner@example.com";
 process.env.FACTORY_OWNER_EMAILS = OWNER;
@@ -14,15 +15,15 @@ const SIGNING = "regression-signing-secret-abcdef";
 process.env.SLACK_SIGNING_SECRET = SIGNING;
 
 const { db } = await import("../db/client");
-const { intents, jobs, notificationSettings, runs, slackMessages } = await import("../db/schema");
+const { jobs, notificationSettings, projectMembers, projects, repoSettings, runs, slackAccounts, slackCodes, slackMessages, slackPasses } = await import("../db/schema");
 const { linearJob, usageRun } = await import("./fixtures");
-const { inQuietHours, notificationConfigSchema, NOTIFICATIONS_ID, parseNotificationConfig, requestSlackTest, saveNotifications, slackTestOutcome, DEFAULT_NOTIFICATIONS } = await import("../lib/notifications");
-const { eventId, NOTIFY_WINDOW_MS, notifyEvents, redact, renderMessage, resolution, SLACK_ACTION_IDS } = await import("../lib/slack");
+const { withAccess } = await import("../lib/members");
+const { inQuietHours, notificationConfigSchema, NOTIFICATIONS_ID, parseNotificationConfig, saveNotifications, DEFAULT_NOTIFICATIONS, SLACK_CODE_TTL_MS } = await import("../lib/notifications");
+const { eventId, messageId, NOTIFY_WINDOW_MS, notifyEvents, redact, renderMessage, resolution, secretValues, SLACK_ACTION_IDS } = await import("../lib/slack");
+const { connectText, disconnectSlack, finishConnecting, fixedAccount, mySlack, personOfSlack, sendTest, slackPeople, slackSetup, startConnecting } = await import("../lib/slack-accounts");
 const { slackClient } = await import("../lib/slack-api");
-const { notifySlack, POSTING_STALE_MS, sendSlackTest, slackFromEnv } = await import("../runner/slack");
-const { deliveryFor, INTENT_ATTEMPTS, INTENT_ROUTES } = await import("../runner/intents");
+const { notifyPass, notifySlack, POSTING_STALE_MS } = await import("../lib/slack-notifier");
 const { requestedStop } = await import("../lib/stop");
-const { reportedSlack } = await import("../lib/machine");
 const { serve } = await import("./serve");
 
 // --- the fake Slack Web API
@@ -48,7 +49,7 @@ const server = await serve(0, async (request) => {
     if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ ok: false, error: "invalid_auth" });
     switch (method) {
       case "conversations.open":
-        return Response.json({ ok: true, channel: { id: `D${params.users}` } });
+        return params.users === "U0GONE" ? Response.json({ ok: false, error: "user_not_found" }) : Response.json({ ok: true, channel: { id: `D${params.users}` } });
       case "chat.postMessage":
         return params.channel === "C0GONE00" ? Response.json({ ok: false, error: "channel_not_found" }) : Response.json({ ok: true, channel: params.channel, ts: `${nextTs++}.000100` });
       case "chat.update":
@@ -61,10 +62,17 @@ const server = await serve(0, async (request) => {
   }
 });
 const baseUrl = `http://localhost:${server.port}/api/`;
-const fresh = () => ({ client: slackClient({ token: TOKEN, baseUrl, minGapMs: 0 }), owner: "U0OWNER", secrets: [TOKEN, SIGNING] });
+/** The account the panel's env names, which is the first admin's. */
+const fixed = fixedAccount({ SLACK_OWNER_USER_ID: "U0OWNER", FACTORY_ADMIN_EMAILS: OWNER });
+const fresh = () => ({ db, slack: slackClient({ token: TOKEN, baseUrl, minGapMs: 0 }), fixed, panelUrl: "https://panel.test", secrets: [TOKEN, SIGNING] });
 let slack = fresh();
 
 const prefix = `SLK${Date.now() % 1_000_000}`;
+const project = `${prefix}-project`;
+/** A job's project is its repository's, which a trigger keeps. */
+const repo = `slack-regress/${prefix}`;
+const elsewhere = `${prefix}-elsewhere`;
+const person = (name: string) => `${prefix.toLowerCase()}-${name}@example.com`;
 const key = (n: string) => `${prefix}-${n}`;
 const mine = (call: Call) => (call.params.text ?? "").includes(prefix);
 const since = (mark: number, method?: string) => calls.slice(mark).filter((c) => (!method || c.method === method) && (c.method.startsWith("conversations") || mine(c)));
@@ -80,11 +88,7 @@ const writeConfig = (config: object) =>
     .insert(notificationSettings)
     .values({ id: NOTIFICATIONS_ID, config: notificationConfigSchema.parse(config), updated_at: new Date(), updated_by: OWNER })
     .onConflictDoUpdate({ target: notificationSettings.id, set: { config: notificationConfigSchema.parse(config) } });
-const pass = async () => {
-  const result = await notifySlack(slack);
-  assert.notEqual(result, "disabled");
-  return result as Exclude<typeof result, "disabled">;
-};
+const pass = () => notifyPass(slack);
 const decision = (over: Partial<MergeDecision>): MergeDecision => ({
   outcome: "handover",
   reasons: ["Bugbot found a high severity issue."],
@@ -105,7 +109,7 @@ const track = async (n: string, over: Partial<typeof jobs.$inferInsert>) => {
 
 try {
   // --- pure rules
-  assert.deepEqual(parseNotificationConfig(null), DEFAULT_NOTIFICATIONS, "no row means a DM to the owner about everything");
+  assert.deepEqual(parseNotificationConfig(null), DEFAULT_NOTIFICATIONS, "no row means direct messages about everything");
   assert.equal(DEFAULT_NOTIFICATIONS.target, "owner");
   assert.ok(Object.values(DEFAULT_NOTIFICATIONS.events).every(Boolean));
   assert.equal(notificationConfigSchema.safeParse({ target: "channel" }).success, false, "a channel target needs a channel id");
@@ -167,26 +171,13 @@ try {
   assert.equal(resolution("stop_unconfirmed", { ...pureJob, stop: { ...settledStop, state: "escalated", settledAt: null, retries: 1 } }), "🔁 Retrying stop", "a retried stop is not confirmed yet");
   assert.equal(resolution("stop_unconfirmed", { ...pureJob, stop: { ...settledStop, state: "confirmed", retries: 1 } }), "✅ Stop confirmed");
   assert.equal(resolution("stop_unconfirmed", { ...pureJob, stop: { ...settledStop, state: "unconfirmed" }, dismissed_at: new Date(2) }), "Dismissed");
-  assert.equal(INTENT_ROUTES.slack_test, "slack");
-  assert.equal(deliveryFor("slack_test", null, "a"), "skip", "a runner without a Slack token leaves the test message alone");
-  assert.equal(deliveryFor("slack_test", "b", "a", true), "lease", "any runner with a token takes it");
-  assert.equal(INTENT_ATTEMPTS.slack_test, 1, "a token runner's error is the answer");
 
-  const now = Date.parse("2026-10-27T12:00:00Z");
-  const machine = (report: unknown, seen = now) => ({ last_seen_at: new Date(seen), inventory: { runnerSha: "a", t3: "unknown", connect: "unknown", projects: { source: "unknown" }, repos: [], ...(report !== undefined && { slack: report }) } });
-  assert.equal(reportedSlack([machine(undefined)], now), null, "no runner reports Slack yet");
-  assert.deepEqual(reportedSlack([machine({ configured: false, owner: false }), machine({ configured: true, owner: true })], now), { configured: true, owner: true });
-  assert.equal(reportedSlack([machine({ configured: true, owner: true }, now - 3_600_000)], now), null, "an offline runner does not count");
-
-  // --- disabled without a token
+  // --- what the panel's env says
+  assert.deepEqual([slackSetup({}), slackSetup({ SLACK_BOT_TOKEN: TOKEN, SLACK_SIGNING_SECRET: " " })], [{ token: false, signing: false }, { token: true, signing: false }]);
+  assert.deepEqual(fixed, { email: OWNER, slackId: "U0OWNER" });
+  assert.equal(fixedAccount({ FACTORY_ADMIN_EMAILS: OWNER }), null);
+  assert.deepEqual(secretValues({ SLACK_BOT_TOKEN: TOKEN, SLACK_SIGNING_SECRET: SIGNING, PATH: "/bin" }), [TOKEN, SIGNING], "the token and signing secret are kept out of messages");
   let mark = calls.length;
-  assert.equal(slackFromEnv({}), null);
-  assert.equal(await notifySlack(slackFromEnv({ SLACK_OWNER_USER_ID: "U0OWNER" })), "disabled", "no token, no notifier");
-  assert.deepEqual(await sendSlackTest({ actor: OWNER }, null), { error: "this runner has no SLACK_BOT_TOKEN" });
-  assert.equal(calls.length, mark, "nothing reached Slack");
-  const fromEnv = slackFromEnv({ SLACK_BOT_TOKEN: TOKEN, SLACK_API_URL: baseUrl, SLACK_OWNER_USER_ID: "U0OWNER", SLACK_SIGNING_SECRET: SIGNING, PATH: "/bin" });
-  assert.ok(fromEnv && fromEnv.owner === "U0OWNER");
-  assert.ok(fromEnv.secrets.includes(TOKEN) && fromEnv.secrets.includes(SIGNING) && !fromEnv.secrets.includes("/bin"), "the token and signing secret are kept out of messages");
 
   // The branch copies the dev database: post whatever its jobs already have, so only this script's jobs change below.
   await db.delete(notificationSettings);
@@ -202,14 +193,15 @@ try {
   let result = await pass();
   const posts = since(mark, "chat.postMessage");
   assert.equal(posts.length, 1, "one message for the new question");
-  assert.equal(posts[0]!.params.channel, "DU0OWNER", "the owner's DM, opened with conversations.open");
-  assert.equal(calls.filter((c) => c.method === "conversations.open").length, 1, "the DM is opened once and remembered");
+  assert.equal(posts[0]!.params.channel, "DU0OWNER", "the admin's DM, opened with conversations.open");
   assert.equal(posts[0]!.auth, `Bearer ${TOKEN}`, "the token goes in the header");
   assert.match(posts[0]!.params.text!, new RegExp(`❓ ${key("A")} · Job A: Postgres or SQLite\\?`));
   assert.match(posts[0]!.params.blocks!, /ski043\/factory-demo · Claude Code · \$\d+\.\d\d/, "repo, harness and spend");
   let [row] = await rowsFor(a);
   assert.equal(row!.state, "open");
   assert.equal(row!.channel, "DU0OWNER");
+  assert.equal(row!.person, OWNER);
+  assert.ok(row!.id.endsWith("|U0OWNER") && posts[0]!.params.blocks!.includes(`item:${row!.id}`), "the message's buttons name its row");
   assert.ok(row!.ts);
   assert.ok(result.posted >= 1);
 
@@ -321,10 +313,18 @@ try {
 
   // --- a channel target
   await writeConfig({ target: "channel", channelId: "C0FACTORY" });
-  await track("G", { stage: "waiting", stage_at: new Date(), question: "Channel?" });
+  const g = await track("G", { stage: "waiting", stage_at: new Date(), question: "Channel?" });
   mark = calls.length;
   await pass();
-  assert.equal(since(mark, "chat.postMessage")[0]!.params.channel, "C0FACTORY");
+  assert.deepEqual(since(mark, "chat.postMessage").map((p) => p.params.channel), ["C0FACTORY"], "one message, and none again for what went out as direct messages");
+  assert.deepEqual((await rowsFor(g)).map((r) => [r.person, r.id.includes("|")]), [[null, false]]);
+  await writeConfig({});
+  mark = calls.length;
+  await pass();
+  assert.equal(since(mark, "chat.postMessage").length, 0, "nor the other way round");
+  await setJob(g, { question: "Which channel?" });
+  await pass();
+  assert.deepEqual(since(mark).map((p) => [p.method, p.params.channel]), [["chat.update", "C0FACTORY"]], "the channel's message is still kept up");
 
   // --- a channel Slack refuses stops the pass's posts, and the event is tried again later
   await writeConfig({ target: "channel", channelId: "C0GONE00" });
@@ -371,11 +371,40 @@ try {
   await pass();
   assert.equal((await rowsFor(j))[0]!.state, "open", "posted once the pause is over");
 
-  // --- a row a dead runner left posting is posted again
+  // --- one pass at a time, a gap between them, and Slack's pause kept for every instance of the panel
+  const until = async () => (await db.select().from(slackPasses))[0]!.busy_until.getTime();
+  await db.delete(slackPasses);
+  const both = await Promise.all([notifySlack(slack), notifySlack(fresh())]);
+  assert.equal(both.filter((r) => r === "not now").length, 1, "two heartbeats at once are one pass");
+  assert.equal(await notifySlack(slack), "not now", "nor does one follow at once");
+  assert.ok((await until()) - Date.now() < 30_000);
+  await db.delete(slackPasses);
+  await track("J2", { stage: "waiting", stage_at: new Date(), question: "Paused for all?" });
+  forced.push({ method: "chat.postMessage", status: 429, headers: { "retry-after": "120" } });
+  await notifySlack(slack);
+  assert.ok((await until()) > Date.now() + 100_000, "every pass waits out Retry-After");
+  assert.equal(await notifySlack(fresh()), "not now");
+  slack = fresh();
+  await db.update(slackPasses).set({ busy_until: new Date(Date.now() - 1) });
+  mark = calls.length;
+  assert.notEqual(await notifySlack(slack), "not now", "a lease that ran out is taken over");
+  assert.equal(since(mark, "chat.postMessage").length, 1);
+
+  // --- a token Slack refuses ends the pass
+  await track("J3", { stage: "waiting", stage_at: new Date(), question: "Revoked?" });
+  await track("J4", { stage: "waiting", stage_at: new Date(), question: "Revoked too?" });
+  forced.push({ method: "conversations.open", status: 200, body: { ok: false, error: "token_revoked" } });
+  mark = calls.length;
+  result = await pass();
+  assert.equal(calls.length, mark + 1);
+  assert.match(result.errors!.join("\n"), /token_revoked/);
+  await pass();
+
+  // --- a row a dead pass left posting is posted again
   const k = await track("K", { stage: "waiting", stage_at: new Date(), question: "Crashed?" });
   const kEvent = notifyEvents([(await db.select().from(jobs).where(eq(jobs.id, k as JobRow["id"])))[0]!])[0]!;
   const stale = new Date(Date.now() - POSTING_STALE_MS - 1000);
-  await db.insert(slackMessages).values({ id: kEvent.id, job_id: kEvent.job.id, kind: kEvent.kind, state: "posting", created_at: stale, updated_at: stale });
+  await db.insert(slackMessages).values({ id: messageId(kEvent.id, "U0OWNER"), person: OWNER, job_id: kEvent.job.id, kind: kEvent.kind, state: "posting", created_at: stale, updated_at: stale });
   await pass();
   assert.equal((await rowsFor(k))[0]!.state, "open");
 
@@ -410,7 +439,7 @@ try {
     mark = calls.length;
     result = await pass();
     assert.equal(since(mark, "chat.postMessage").length, 1);
-    assert.match(result.errors!.join("\n"), /save .*slack\.save failed in the panel/);
+    assert.match(result.errors!.join("\n"), /save .*connection reset/);
     assert.equal((await rowsFor(n))[0]!.state, "posting", "the row stays rather than being deleted for a repost");
     mark = calls.length;
     await pass();
@@ -427,30 +456,159 @@ try {
     assert.ok(!body.includes(TOKEN) && !body.includes(SIGNING) && !body.includes("xoxb-another"), `${call.method} carries no secret`);
   }
 
-  // --- the test message, from Settings to the runner
-  const user = async () => ({ email: OWNER, emailVerified: true });
-  const deps = { db, user, slackConfigured: async () => true };
-  assert.equal((await requestSlackTest({ ...deps, user: async () => ({ email: "x@example.com", emailVerified: true }) }, randomUUID())).ok, false, "owner only");
-  assert.match(JSON.stringify(await requestSlackTest({ ...deps, slackConfigured: async () => false }, randomUUID())), /No online runner has a Slack token/);
-  const requested = await requestSlackTest(deps, randomUUID());
-  assert.ok(requested.ok);
-  const [intent] = await db.select().from(intents).where(eq(intents.id, requested.intentId));
-  assert.equal(intent!.kind, "slack_test");
-  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "pending" });
+  // --- connecting an account: a code from the panel, typed in Slack
+  const [ANN, BEN, LEAD, LEAD2, VIEWER, OUTSIDER] = ["ann", "ben", "lead", "lead2", "viewer", "outsider"].map(person) as [string, string, string, string, string, string];
+  await db.insert(projects).values([project, elsewhere].map((id) => ({ id, name: id, updated_by: OWNER })));
+  const membership = (project_id: string, email: string, role: "owner" | "member" | "viewer", can_merge = false) => ({ project_id, email, role, can_merge, updated_by: OWNER });
+  await db.insert(projectMembers).values([
+    membership(project, ANN, "member"),
+    membership(project, BEN, "member", true),
+    membership(project, LEAD, "owner"),
+    membership(project, LEAD2, "owner"),
+    membership(project, VIEWER, "viewer"),
+    membership(elsewhere, OUTSIDER, "owner"),
+  ]);
+  await db.insert(repoSettings).values({ repo, project_id: project, updated_at: new Date(), updated_by: OWNER });
+  const as = (email: string) => async (): Promise<SessionUser | null> => withAccess(db, { email, emailVerified: true });
+  const accountOf = (email: string) => ({ db, user: as(email), fixed });
+  const connect = async (email: string, slackId: string, name: string | null = null) => {
+    const started = await startConnecting(accountOf(email));
+    assert.ok(started.ok);
+    return finishConnecting({ db }, slackId, name, connectText(started.command.replace("/factory ", ""))!);
+  };
+  assert.deepEqual([connectText("connect"), connectText(" Connect bcdf-ghjk "), connectText("connect bcdfghjk")], ["", "bcdf-ghjk", "bcdfghjk"]);
+  assert.deepEqual([connectText("connect the login page"), connectText("connect database"), connectText("fix connect")], [null, null, null], "a job that starts with the word is still a job");
+  assert.equal((await startConnecting(accountOf(VIEWER))).ok, false, "someone who only views has nothing to do in Slack");
+  assert.equal((await startConnecting({ ...accountOf(ANN), user: async () => null })).ok, false);
+  const first = await startConnecting(accountOf(ANN));
+  const second = await startConnecting(accountOf(ANN));
+  assert.ok(first.ok && second.ok);
+  const codeIn = (command: string) => connectText(command.replace("/factory ", ""))!;
+  assert.match(await finishConnecting({ db }, "U0ANN", "ann", codeIn(first.command)), /isn't valid/, "a newer code replaces the older one");
+  assert.equal(await mySlack(accountOf(ANN)), null);
+  const late = { db, now: () => new Date(Date.now() + SLACK_CODE_TTL_MS + 1000) };
+  assert.match(await finishConnecting(late, "U0ANN", "ann", codeIn(second.command)), /isn't valid/, "ten minutes later it is too late");
+  assert.match(await finishConnecting({ db }, "U0ANN", "ann", codeIn(second.command).toLowerCase()), new RegExp(`Connected to ${ANN}`));
+  assert.match(await finishConnecting({ db }, "U0THIEF", "x", codeIn(second.command)), /isn't valid/, "a code works once");
+  assert.deepEqual(await mySlack(accountOf(ANN)), { slackId: "U0ANN", name: "ann", fixed: false });
+  assert.ok(!JSON.stringify(await db.select().from(slackCodes)).includes(codeIn(second.command)), "only a code's hash is kept");
+  await connect(BEN, "U0ANN");
+  assert.equal(await mySlack(accountOf(ANN)), null, "an account is one person's: whoever proved it last");
+  assert.equal((await personOfSlack(db, "U0ANN", fixed))!.email, BEN);
+  await connect(BEN, "U0BEN");
+  assert.equal(await personOfSlack(db, "U0ANN", fixed), null, "and a person has one account");
+  await connect(ANN, "U0ANN", "ann");
+  assert.equal((await personOfSlack(db, "U0OWNER", fixed))!.email, OWNER, "the account the env names is the first admin's");
+  assert.deepEqual(await mySlack(accountOf(OWNER)), { slackId: "U0OWNER", name: null, fixed: true });
+
+  // --- who hears about a job
+  await writeConfig({});
+  /** Who has an open message about the job after a pass. */
+  const told = async (id: string) => (await rowsFor(id)).filter((r) => r.state === "open").map((r) => r.person!.split("-").pop()!.split("@")[0]).sort();
+  const review = { stage: "pr" as const, stage_at: new Date(), pr_url: "https://github.com/o/r/pull/20", merge_decision: decision({}), repo };
+  const ask = { stage: "waiting" as const, stage_at: new Date(), question: "Whose?", repo };
+  await connect(OUTSIDER, "U0OUT");
+  const p1 = await track("P1", { ...ask });
   mark = calls.length;
-  const sent = await sendSlackTest(JSON.parse(intent!.detail!), slack);
-  assert.deepEqual(sent, { sent: { to: "owner", channel: "DU0OWNER" } });
+  await pass();
+  assert.deepEqual(await told(p1), ["owner"], "nobody has it and no owner of the project connected: the admins");
+  await connect(LEAD, "U0LEAD");
+  await connect(LEAD2, "U0LEAD2");
+  const p2 = await track("P2", { ...ask });
+  const p3 = await track("P3", { ...ask, person: ANN, created_by: LEAD });
+  const p4 = await track("P4", { ...review, person: ANN });
+  const p5 = await track("P5", { ...review, person: BEN });
+  const p6 = await track("P6", { ...ask, person: person("nobody") });
+  mark = calls.length;
+  await pass();
+  assert.deepEqual(await told(p2), ["lead", "lead2"], "nobody has it: every owner of its project, and no longer the admins");
+  assert.deepEqual(await told(p1), ["lead", "lead2"], "one waiting already moves to them too");
+  assert.match(since(mark, "chat.update").find((u) => u.params.channel === "DU0OWNER")!.params.text!, new RegExp(`^${key("P1")} is no longer waiting on you`));
+  assert.deepEqual(await told(p3), ["ann"], "someone's job is theirs alone, whoever filed it");
+  assert.deepEqual(await told(p4), ["ann", "lead", "lead2"], "a review its holder can't merge goes to who can as well");
+  assert.deepEqual(await told(p5), ["ben"], "one they can merge is theirs alone");
+  assert.deepEqual(await told(p6), ["lead", "lead2"], "a job of someone who left the project is nobody's");
+  const offers = (id: string, channel: string) => {
+    const sent = calls.findLast((call) => call.params.channel === channel && (call.params.text ?? "").includes(id))!;
+    return sent.params.blocks!.includes(`"${SLACK_ACTION_IDS.approve}"`);
+  };
+  assert.deepEqual([offers(key("P4"), "DU0ANN"), offers(key("P4"), "DU0LEAD"), offers(key("P5"), "DU0BEN")], [false, true, true], "Approve is offered to who may merge");
+  assert.equal(calls.filter((call) => call.params.channel === "DU0OUT").length, 0, "an owner of another project hears nothing of it");
+  mark = calls.length;
+  await pass();
+  assert.equal(since(mark).length, 0, "and another pass changes nothing");
+
+  // --- a holder without Slack: nobody else is told in their place
+  const p7 = await track("P7", { ...ask, person: BEN });
+  assert.ok((await disconnectSlack(accountOf(BEN))).ok);
+  await pass();
+  assert.deepEqual([await told(p7), await told(p5)], [[], []], "nor do they keep messages after disconnecting");
+  await connect(BEN, "U0BEN2");
+  await pass();
+  assert.deepEqual((await rowsFor(p7)).map((r) => r.channel), ["DU0BEN2"], "a new account gets what waits on them");
+
+  // --- the job changes hands
+  await setJob(p3, { person: BEN });
+  mark = calls.length;
+  await pass();
+  assert.deepEqual(await told(p3), ["ben"]);
+  const gone = since(mark, "chat.update").find((u) => u.params.channel === "DU0ANN" && u.params.text!.includes(key("P3")))!;
+  assert.ok(!/Job P3|Whose/.test(JSON.stringify(gone.params)), "whoever had it is told nothing more about it");
+  await setJob(p3, { person: ANN });
+  await pass();
+  assert.deepEqual(await told(p3), ["ann"], "and gets it back in the same message");
+  assert.equal((await rowsFor(p3)).length, 2);
+
+  // --- someone taken off the project, and a merge right given
+  await db.update(projectMembers).set({ can_merge: true }).where(and(eq(projectMembers.project_id, project), eq(projectMembers.email, ANN)));
+  await pass();
+  assert.ok(offers(key("P4"), "DU0ANN"), "the button comes with the right");
+  assert.deepEqual(await told(p4), ["ann"]);
+  await db.delete(projectMembers).where(eq(projectMembers.email, ANN));
+  mark = calls.length;
+  await pass();
+  assert.deepEqual([await told(p3), await told(p4)], [["lead", "lead2"], ["lead", "lead2"]]);
+  assert.ok(since(mark).filter((call) => call.params.channel === "DU0ANN").every((call) => /no longer waiting on you/.test(call.params.text!)));
+  assert.ok(!(await slackPeople(db, fixed)).some((p) => p.user.email === ANN), "their account does nothing any more");
+
+  // --- answered: every message about it says so
+  await setJob(p2, { stage: "implementing", stage_at: new Date(), answered_at: new Date(), question: null });
+  mark = calls.length;
+  await pass();
+  assert.deepEqual(since(mark, "chat.update").map((u) => [u.params.channel, /✅ Answered/.test(u.params.text!)]).sort(), [["DU0LEAD", true], ["DU0LEAD2", true]]);
+
+  // --- an account Slack refuses holds up nobody else's, and a message that is gone is let go
+  await db.update(slackAccounts).set({ slack_user_id: "U0GONE" }).where(eq(slackAccounts.email, LEAD));
+  const p8 = await track("P8", { ...ask });
+  mark = calls.length;
+  result = await pass();
+  assert.deepEqual(await told(p8), ["lead2"]);
+  assert.equal(calls.slice(mark).filter((call) => call.method === "conversations.open" && call.params.users === "U0GONE").length, 1, "tried once a pass");
+  assert.match(result.errors!.join("\n"), /user_not_found/);
+  await setJob(p8, { question: "Still?" });
+  forced.push({ method: "chat.update", status: 200, body: { ok: false, error: "message_not_found" } });
+  await pass();
+  mark = calls.length;
+  await pass();
+  assert.equal(since(mark, "chat.update").length, 0, "an edit that can never work isn't tried for ever");
+
+  // --- the test message
+  const user = as(OWNER);
+  const deps = { db, user };
+  const test = (email: string, where: "me" | "everyone", api: typeof slack.slack | null = slack.slack) => sendTest({ ...accountOf(email), slack: api, secrets: [TOKEN] }, where);
+  assert.equal((await test(BEN, "everyone")).ok, false, "only an admin tests where the factory's messages go");
+  assert.equal((await test(VIEWER, "me")).ok, false);
+  assert.match((await test(OWNER, "everyone", null)).message, /no SLACK_BOT_TOKEN/);
+  assert.match((await test(OUTSIDER, "me")).message, /Sent to your Slack messages/);
+  assert.equal(calls.at(-1)!.params.channel, "DU0OUT");
+  assert.ok((await disconnectSlack(accountOf(OUTSIDER))).ok);
+  assert.match((await test(OUTSIDER, "me")).message, /Connect your own Slack account first/);
+  assert.ok((await test(OWNER, "everyone")).ok);
   assert.match(calls.at(-1)!.params.text!, /Test from the ProjectHub factory, sent by owner@example.com/);
-  await db.update(intents).set({ result: JSON.stringify({ error: "a failed try" }) }).where(eq(intents.id, requested.intentId));
-  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "pending" }, "an error on an open intent is not final");
-  await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify({ error: "channel_not_found" }) }).where(eq(intents.id, requested.intentId));
-  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "failed", message: "The runner could not send it: channel_not_found" }, "and is once it is closed");
-  await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify(sent) }).where(eq(intents.id, requested.intentId));
-  assert.deepEqual(await slackTestOutcome(deps, requested.intentId), { status: "done", message: "Sent to the admin's Slack DMs." });
   await writeConfig({ target: "channel", channelId: "C0FACTORY" });
-  assert.deepEqual(await sendSlackTest({ actor: OWNER }, slack), { sent: { to: "channel", channel: "C0FACTORY" } });
+  assert.deepEqual(await test(OWNER, "everyone"), { ok: true, message: "Sent to channel C0FACTORY." });
   await writeConfig({ target: "channel", channelId: "C0GONE00" });
-  await assert.rejects(sendSlackTest({ actor: OWNER }, slack), /channel_not_found/, "Slack's refusal is the intent's error");
+  assert.match((await test(OWNER, "everyone")).message, /channel_not_found/, "Slack's refusal is said");
 
   // --- saving the settings: only the channel id's shape is checked, without asking Slack
   assert.equal((await saveNotifications({ ...deps, user: async () => null }, {})).ok, false, "owner only");
@@ -471,7 +629,12 @@ try {
     await db.delete(jobs).where(inArray(jobs.id, created as JobRow["id"][]));
   }
   await db.delete(runs).where(like(runs.job_key, `${prefix}-%`));
-  await db.delete(intents).where(like(intents.id, "panel:slack_test:%"));
+  const mails = `${prefix.toLowerCase()}-%`;
+  await db.delete(slackAccounts).where(like(slackAccounts.email, mails));
+  await db.delete(slackCodes).where(like(slackCodes.email, mails));
+  await db.delete(slackPasses);
+  await db.delete(repoSettings).where(eq(repoSettings.repo, repo));
+  await db.delete(projects).where(inArray(projects.id, [project, elsewhere]));
   await db.delete(notificationSettings);
   await server.close();
 }

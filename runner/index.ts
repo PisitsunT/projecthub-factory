@@ -48,7 +48,6 @@ const { cloneMissingRepos, cloneReposIdle } = await import("./clone-repos");
 const { advanceOnboarding, onboardRepo, repoPushed, requestRebuild } = await import("./onboarding");
 const { repoPushDetailSchema } = await import("../lib/webhooks");
 const { syncIssues } = await import("./issues");
-const { notifySlack, sendSlackTest, slackFromEnv } = await import("./slack");
 const { keepRenewed, keepSubscribed } = await import("./realtime");
 
 const machine = await thisMachine();
@@ -128,7 +127,8 @@ async function handle(intent: IntentRow) {
       return { attempt, ...("started" in attempt ? await launchAndAnnounce() : {}) };
     }
     case "slack_test":
-      return sendSlackTest(JSON.parse(intent.detail ?? "null"));
+      // Left by an older panel; this one sends its own.
+      return { error: "the panel sends Slack messages itself now; send the test again" };
     default: {
       const unhandled: never = intent.kind;
       throw new Error(`no handler for intent ${String(unhandled)}`);
@@ -151,7 +151,7 @@ function takeIntents(rows: readonly OpenIntent[]) {
     if (intent.handled_at || inProgress.has(intent.id)) continue;
     // Every later snapshot repeats the open intents; a failed one waits for its retry time.
     if (intent.retry_at && intent.retry_at.getTime() > Date.now()) continue;
-    const delivery = deliveryFor(intent.kind, owner, machine.id, slackFromEnv() !== null, pinnedTo(intent, target));
+    const delivery = deliveryFor(intent.kind, owner, machine.id, pinnedTo(intent, target));
     if (delivery === "skip") continue;
     // The lease decides; this only spares a queue step while a lease is live.
     if (delivery === "lease" && intent.lease_until && intent.lease_until.getTime() > Date.now()) continue;
@@ -265,7 +265,6 @@ if (process.argv.includes("--once")) {
   await serial("registry", ops.registerCheckouts);
   await serial("reconcile", startupReconcile);
   await serial("issues", () => syncIssues());
-  if (slackFromEnv()) await serial("slack", () => notifySlack());
   await lookForIntents();
   await queue.idle();
   // A rebuild or a clone the reconcile started is this run's to finish, with the launch it queues when it lands.
@@ -367,8 +366,6 @@ setInterval(() => {
   });
   // Its own step, so a snapshot that takes minutes never pushes the tick past its timeout.
   void serial("onboarding", () => advanceOnboarding());
-  // After the tick's merge decisions and stop checks, so the inbox it reads is this tick's; its own step, so a slow Slack delays nothing.
-  if (slackFromEnv()) void serial("slack", () => notifySlack());
   // Intents the subscription may not have delivered.
   void lookForIntents();
 }, ops.config.factory.tickSeconds * 1000);

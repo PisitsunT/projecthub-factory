@@ -1,22 +1,23 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import * as schema from "@/db/schema";
-import { intents, notificationSettings, type NotificationSettingsRow } from "@/db/schema";
+import { notificationSettings, type NotificationSettingsRow } from "@/db/schema";
 import { can, type SessionUser } from "@/lib/auth/owner";
 
 // Where Slack notifications go and which events send one (lib/slack.ts). The panel's Settings
-// edits the one row; the runner's notifier reads it every pass. Without a row, a runner with a
-// Slack token DMs the owner about every event.
+// edits the one row; the notifier (lib/slack-notifier.ts) reads it every pass. Without a row, each
+// person who connected Slack gets a direct message about every event that waits on them.
 //
 // Quiet hours hold back everything but the urgent kinds. Nothing is queued: an event still waiting
-// on the owner when quiet hours end is posted then, and one that resolved meanwhile never is.
+// on someone when quiet hours end is posted then, and one that resolved meanwhile never is.
 
 export const NOTIFICATIONS_ID = "factory";
 
+/** `owner` is whoever the event waits on, each in their own direct messages. */
 export const SLACK_TARGETS = ["owner", "channel", "off"] as const;
 export type SlackTarget = (typeof SLACK_TARGETS)[number];
-export const TARGET_LABELS: Record<SlackTarget, string> = { owner: "Direct message to the admin", channel: "A channel", off: "Off" };
+export const TARGET_LABELS: Record<SlackTarget, string> = { owner: "Direct message to each person", channel: "A channel", off: "Off" };
 
 /** Some browsers' time inputs send seconds too; they are dropped. */
 const timeSchema = z
@@ -97,8 +98,6 @@ export async function readNotifications(database: Pick<Db, "select">): Promise<N
 export type NotificationDeps = {
   db: Db;
   user: () => Promise<SessionUser | null | undefined>;
-  /** Whether an online runner reports a Slack token. */
-  slackConfigured: () => Promise<boolean>;
   now?: () => Date;
 };
 
@@ -121,35 +120,5 @@ export async function saveNotifications(deps: NotificationDeps, input: unknown):
   return { ok: true };
 }
 
-export const slackTestDetailSchema = z.object({ actor: z.string() });
-const requestIdSchema = z.uuid();
-
-/** Records a slack_test intent; a runner with a Slack token posts the test message where notifications go. */
-export async function requestSlackTest(deps: NotificationDeps, requestId: string): Promise<{ ok: true; intentId: string } | { ok: false; message: string }> {
-  const user = await deps.user();
-  if (!user || !can(user, "admin")) return { ok: false, message: ADMIN_ONLY };
-  if (!requestIdSchema.safeParse(requestId).success) return { ok: false, message: "The request is not valid." };
-  if (!(await deps.slackConfigured())) return { ok: false, message: "No online runner has a Slack token. Add SLACK_BOT_TOKEN to the runner's .env.local and restart it." };
-  const id = `panel:slack_test:${requestId}`;
-  await deps.db
-    .insert(intents)
-    .values({ id, kind: "slack_test", detail: JSON.stringify({ actor: user.email }), created_at: (deps.now ?? (() => new Date()))() })
-    .onConflictDoNothing();
-  return { ok: true, intentId: id };
-}
-
-const testResultSchema = z.object({ error: z.string().optional(), sent: z.object({ to: z.enum(["owner", "channel"]), channel: z.string() }).optional() });
-
-export type SlackTestOutcome = { status: "pending" } | { status: "done"; message: string } | { status: "failed"; message: string };
-
-export async function slackTestOutcome(deps: Pick<NotificationDeps, "db" | "user">, intentId: string): Promise<SlackTestOutcome> {
-  if (!can(await deps.user(), "admin")) return { status: "failed", message: ADMIN_ONLY };
-  const [intent] = await deps.db.select().from(intents).where(and(eq(intents.id, intentId), eq(intents.kind, "slack_test")));
-  if (!intent) return { status: "failed", message: "No such request." };
-  // A failed try stays open for the retry, so its error is final only once the intent is closed.
-  if (!intent.handled_at) return { status: "pending" };
-  const result = testResultSchema.safeParse(intent.result ? JSON.parse(intent.result) : {}).data;
-  if (result?.error) return { status: "failed", message: `The runner could not send it: ${result.error}` };
-  if (!result?.sent) return { status: "failed", message: "The runner's answer could not be read." };
-  return { status: "done", message: result.sent.to === "owner" ? "Sent to the admin's Slack DMs." : `Sent to channel ${result.sent.channel}.` };
-}
+/** How long a code that connects a Slack account (lib/slack-accounts.ts) waits to be typed. */
+export const SLACK_CODE_TTL_MS = 10 * 60_000;

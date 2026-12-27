@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { auditLog, codexSlotLeases, jobs, repoSettings, runs, type AuditRow, type JobRow } from "../../db/schema";
 import { heldStoppingSql, PENDING, stopDeliverableSql, stoppingSql } from "../binding";
@@ -359,10 +359,3 @@ export async function ownedSandboxes(db: Db, ids: readonly string[]): Promise<st
   const rows = await db.select({ sandbox: jobs.sandbox_id }).from(jobs).where(inArray(jobs.sandbox_id, [...ids]));
   return rows.map((r) => r.sandbox!);
 }
-
-export const recentJobs = ({ db, me }: Ctx, cutoff: Date, alsoIds: readonly JobId[]): Promise<JobRow[]> =>
-  db
-    .select()
-    .from(jobs)
-    .where(and(visible(me), or(gt(jobs.updated_at, cutoff), gt(jobs.stage_at, cutoff), alsoIds.length > 0 ? inArray(jobs.id, [...alsoIds]) : undefined)))
-    .orderBy(desc(jobs.updated_at));
