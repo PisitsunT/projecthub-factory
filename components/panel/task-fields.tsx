@@ -16,6 +16,7 @@ import { machineChoices, type PickableMachine } from "@/lib/machine-choices";
 import { assigneeChoices, type Person } from "@/lib/people";
 import { displayName } from "@/lib/repo-name";
 import { KIND_HINTS, KIND_LABELS, needsDoneWhen, TASK_KINDS } from "@/lib/task-kinds";
+import { taskImages } from "@/lib/tasks";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { JOB_IMAGE_TYPES, MAX_JOB_IMAGE_BYTES, type ImageUploadOutcome, type NewJob } from "@/lib/new-job-schema";
@@ -91,7 +92,10 @@ export function useTaskImages(form: TaskForm) {
       for (const image of current) URL.revokeObjectURL(image.preview);
       return [];
     });
-  return { images, uploading: images.some((i) => i.status === "uploading"), add, remove, clear };
+  /** Shows the images a kept draft already names, which were stored as they were added. */
+  const restore = (description: string) =>
+    setImages([...description.matchAll(taskImages())].map(([markdown, name = "", preview = ""]) => ({ id: crypto.randomUUID(), name, preview, status: "done", markdown })));
+  return { images, uploading: images.some((i) => i.status === "uploading"), add, remove, clear, restore };
 }
 
 /** The item that leaves a field out of the draft, so the default its label names applies. */
