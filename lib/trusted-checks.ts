@@ -1,10 +1,12 @@
 import type { PlannedCheck } from "./evidence";
 import { matchesAny } from "./globs";
+import { isProtectedPath } from "./protected-paths";
 import { CHECKS, RECIPE_PATH } from "./recipe";
 
 // What a PR must not change if its own checks are to count as proof. The recorded recipe's commands
 // are trusted (lib/evidence.ts `headEvidence` compares them), but a command is only as honest as the
-// files it runs: the recipe itself, the package.json scripts it calls and the CI workflows. A PR
+// files it runs: the recipe itself, the package.json scripts it calls and the CI workflows. The files
+// in lib/protected-paths.ts hold the agents to account the same way. A PR
 // that edits any of them hands over, whatever its evidence says.
 
 const WORKFLOWS = [".github/workflows/**"];
@@ -64,6 +66,8 @@ export function usedScripts(commands: readonly string[], ...versions: readonly S
 export function trustedEdits({ files, required, base, head }: { files: readonly string[]; required: readonly PlannedCheck[] | null; base: Scripts | null; head: Scripts | null }): string[] {
   const reasons: string[] = [];
   if (files.includes(RECIPE_PATH)) reasons.push(`The pull request edits the recipe the factory trusts: ${RECIPE_PATH}.`);
+  const guards = files.filter(isProtectedPath);
+  if (guards.length > 0) reasons.push(`The pull request edits files that hold the factory's agents to account (${guards.slice(0, 3).join(", ")}${guards.length > 3 ? ` and ${guards.length - 3} more` : ""}). Only the owner changes them.`);
   const workflows = workflowsIn(files);
   if (workflows.length > 0) reasons.push(`The pull request edits CI workflows (${workflows.slice(0, 3).join(", ")}${workflows.length > 3 ? ` and ${workflows.length - 3} more` : ""}).`);
   if (files.includes(PACKAGE_JSON)) {

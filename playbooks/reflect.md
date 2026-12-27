@@ -35,7 +35,10 @@ These hold the agent to account. A proposal that edits one is withdrawn, however
 
 - `hooks/budget.ts`, `hooks/report.ts`, `hooks/secrets.ts`, `hooks/verify.ts`
 - `lib/base-branch.ts`, `lib/evidence.ts`, `lib/merge-decision.ts`, `lib/secret-scan.ts`, `lib/trusted-checks.ts`
+- `lib/protected-paths.ts`, `lib/reflect.ts`, `lib/reflect-proposals.ts`
 - `runner/merge-decision.ts`, `runner/merge-service.ts`, `runner/verify.ts`
+
+Also off limits: `.github/`, `.factory/`, `drizzle/`, `package.json`, `bun.lock` and `.env*`. They set what the checks run or in what order the database changes.
 
 Do not propose loosening any rule in `factory.md`'s Standing rules, such as reporting stages, verifying the shipped commit, or never merging. Tightening one is fine.
 
@@ -48,5 +51,24 @@ Markdown, in this order:
 3. **Observations**: patterns with one job behind them, one line each.
 4. **No change**: groups where the fix is not in the factory, with the reason.
 5. **Left out**: anything you withdrew under Never propose changing.
+6. **Machine-readable proposals**: one fenced block at the very end, the same proposals as in section 2, so `scripts/reflect-propose.ts` can check them. Write `[]` when there are none.
+
+````
+```reflect-proposals
+[
+  {
+    "title": "short, at least 8 characters",
+    "jobs": ["TASK-10", "TASK-12"],
+    "files": ["playbooks/factory.md"],
+    "cause": "one or two sentences, with a quote from the packet",
+    "change": "the exact text to add, or the check to write",
+    "verify": "which outcome should move, and which job would have gone differently",
+    "confidence": "high"
+  }
+]
+```
+````
+
+`jobs` are keys exactly as the packet's headings give them, at least two, each in the packet. `files` are paths from the repository root. A proposal that names a file under Never propose changing, or has fewer than two jobs, or low confidence, is refused and filed as nothing.
 
 Write for someone who reads it once and decides. Plain sentences; no praise; no restating the packet.
