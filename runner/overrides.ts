@@ -52,7 +52,7 @@ export function planLaunch(
   settings: { harness: EffectiveHarness; execution: Execution },
   harnesses: readonly Harness[] | null,
   can: Capabilities,
-  writer?: HarnessChoice,
+  writer: HarnessChoice | undefined,
 ): LaunchPlan {
   // Launching a model T3 lacks would fail every tick.
   const fits = writer && reportsModel(harnesses, writer) ? writer : null;

@@ -10,7 +10,11 @@ process.env.FACTORY_OWNER_EMAILS = OWNER;
 
 const { eq, inArray } = await import("drizzle-orm");
 const { db } = await import("../db/client");
-const { intents, jobs, taskComments, tasks } = await import("../db/schema");
+const { events, intents, jobs, runs, taskComments, tasks } = await import("../db/schema");
+const { conflictMessage } = await import("../lib/conflicts");
+const { eventSchema } = await import("../lib/events");
+const { attemptBranch } = await import("../lib/factory");
+const { ingest } = await import("../lib/ingest");
 const { agentTeamSchema, defaultTeam, teamReasons } = await import("../lib/agent-team");
 const { parseAssessment } = await import("../lib/assessment");
 const { decideMerge } = await import("../lib/merge-decision");
@@ -92,6 +96,10 @@ assert.notEqual(launchVersion("f", "bug", (p) => (p === "agent-team.md" ? "v2" :
 const section = agentTeamSection(team);
 for (const [role, slug] of [["Writer", "claude-sonnet"], ["Reviewer", "claude-opus"], ["Tester", "claude-haiku"]]) assert.match(section, new RegExp(`- ${role}: .*\`${slug}\` \\(providerInstanceId \`claude\`\\)`));
 
+const conflict = (withTeam: boolean) => conflictMessage("TASK-1", "https://github.com/o/r/pull/1", "factory.md", "main", withTeam);
+assert.match(conflict(true), /Review and Test again/, "a merge commit outdates the verdicts");
+assert.doesNotMatch(conflict(false), /Review and Test/);
+
 const user = async () => ({ email: OWNER, emailVerified: true });
 const registry = [{ repo: "o/app", display_name: null, enabled: true, is_default: true }];
 const newJob = { harnesses: async () => harnesses, registry: async () => registry as never };
@@ -99,6 +107,7 @@ const deps = { db, user, newJob } as never;
 const filing = { ...newJob, user, file: (d: never, by: string) => panelSource().file!(d, by) } as never;
 const claim = () => ops.claim({ sources: [SOURCES.board] as never, repos: async () => ["o/app"] as never, registry: async () => registry as never });
 const made: string[] = [];
+const sessions: string[] = [];
 const fields = { title: "A team task", description: "Text", kind: "chore" };
 
 try {
@@ -132,6 +141,15 @@ try {
   assert.ok(message.includes(agentTeamSection(team)));
   assert.ok(message.indexOf(kindSection("chore")) < message.indexOf("## Agent team"), "after the kind of work");
 
+  // A reviewer started as a T3 thread is a session on the same branch, and doesn't take the job over.
+  const start = (sessionId: string, t3ThreadId: string) =>
+    ingest(db, [eventSchema.parse({ kind: "session_start", eventId: `${sessionId}-start`, sessionId, at: Date.now(), cwd: "/tmp/x", branch: attemptBranch(key, first.attempt), t3ThreadId })]);
+  sessions.push(`${id}-writer`, `${id}-reviewer`);
+  await start(`${id}-writer`, "thread-writer");
+  await start(`${id}-reviewer`, "thread-reviewer");
+  const linked = await jobOf();
+  assert.deepEqual([linked.session_id, linked.t3_thread_id], [`${id}-writer`, "thread-writer"]);
+
   const other = { ...team, reviewer: on("codex", "gpt") };
   assert.deepEqual((await retry(other)).agent_team, other, "a new attempt gets the team the task has now");
 
@@ -147,6 +165,8 @@ try {
 } finally {
   // Every script shares one database, and a job left queued is another script's to launch.
   const ids = made.map((id) => jobId("board", id));
+  await db.delete(runs).where(inArray(runs.session_id, sessions));
+  await db.delete(events).where(inArray(events.session_id, sessions));
   await db.delete(intents).where(inArray(intents.job_id, ids));
   await db.delete(jobs).where(inArray(jobs.id, ids));
   await db.delete(taskComments).where(inArray(taskComments.task_id, made));

@@ -124,7 +124,7 @@ async function sendBackForConflict(job: Job, head: string, base: string) {
       });
       return true;
     }
-    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job)), base), host);
+    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job)), base, Boolean(job.agent_team)), host);
   } catch (error) {
     await release();
     throw error;

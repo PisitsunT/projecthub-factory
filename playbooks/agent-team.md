@@ -15,4 +15,4 @@ Each brief carries the issue with its Done when, the base branch, the full commi
 - The reviewer reads the diff against the base branch: whether it does what the issue asks, bugs, missing cases, needless changes, and tests that prove nothing. Style alone is no reason to fail it.
 - The tester runs things: the repository's checks, then each point under Done when on the real surface, in the browser when it is a page. It says what it ran and what it saw. A point it couldn't exercise is a `FAIL` that says why.
 
-When you report `pr`, put the last verdict of each in `assessment.team`: `role`, `model`, `sha` (the full commit), `passed` and `summary`. Report what they said, not what you think of it.
+When you report `pr`, put the last verdict of each in `assessment.team`: `role`, `model` (as written above when it ran on that one), `sha` (the full commit), `passed` and `summary`. Report what they said, not what you think of it.

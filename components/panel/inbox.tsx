@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { JobRow } from "@/db/schema";
+import { CHECKING_ROLES } from "@/lib/agent-team";
 import { parseAssessment } from "@/lib/assessment";
 import { branchTitle } from "@/lib/base-branch";
 import { INBOX_LABELS, inboxReason, type InboxItem, type InboxKind } from "@/lib/inbox";
@@ -24,6 +25,7 @@ import { InboxActions } from "./inbox-actions";
 import { draftsOf, hasDraft, itemId, sendFromInbox, useInboxSends, type Sent } from "./inbox-sends";
 import { jobsHref } from "./job-view";
 import { NoMatch } from "./list-page";
+import { TeamVerdicts } from "./merge-decision";
 import { useRowKeys } from "./row-keys";
 import { Screenshots } from "./screenshots";
 import { ShortTime } from "./time";
@@ -284,6 +286,7 @@ function Facts({ item: { job, kind }, loaded }: { item: Item; loaded: Loaded | n
   const checks = evidence && currentEvidence(job);
   const assessment = parseAssessment(job.merge_assessment);
   const assumptions = assessment?.assumptions ?? [];
+  const teamPassed = CHECKING_ROLES.every((role) => assessment?.team?.findLast((v) => v.role === role)?.passed);
   if (!evidence && !assessment && !(loaded && job.pr_url)) return null;
   return (
     <div className="divide-y rounded-lg border">
@@ -297,6 +300,11 @@ function Facts({ item: { job, kind }, loaded }: { item: Item; loaded: Loaded | n
           <p className="whitespace-pre-wrap wrap-anywhere">
             {assessment.confidence.confident ? "It built what the issue asked for and showed that it works." : (assessment.confidence.reason ?? "No reason given.")}
           </p>
+        </Fold>
+      )}
+      {assessment && job.agent_team && (
+        <Fold label="Team" tone={teamPassed ? "success" : "destructive"} summary={teamPassed ? "The reviewer and the tester passed it" : "Not passed by both the reviewer and the tester"}>
+          <TeamVerdicts verdicts={assessment.team} />
         </Fold>
       )}
       {loaded && job.pr_url && <ReviewFolds loaded={loaded} prUrl={job.pr_url} />}

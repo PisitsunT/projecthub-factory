@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "../db/schema";
 import { agents, events, jobEvidence, jobs, jobScreenshots, runs } from "../db/schema";
@@ -334,7 +334,8 @@ async function linkSession(tx: Tx, event: Extract<FactoryEvent, { kind: "session
       updated_at: when(event.at),
     })
     // Only the job's current attempt branch, so an older attempt's thread cannot move a retry.
-    .where(and(eq(jobs.key, key), eq(attemptBranchSql, event.branch!)));
+    // A team's reviewer or tester started as a T3 thread is a session on that branch too, so the writer's, which came first, stays.
+    .where(and(eq(jobs.key, key), eq(attemptBranchSql, event.branch!), or(isNull(jobs.agent_team), isNull(jobs.session_id), eq(jobs.session_id, event.sessionId))));
 }
 
 /** Moves the claimed job the event names; undefined when it names none. */
