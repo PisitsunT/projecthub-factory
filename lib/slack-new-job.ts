@@ -5,16 +5,20 @@ import { createJob } from "@/lib/new-job";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import { displayName } from "@/lib/repo-name";
 import { defaultRepo, type Registry } from "@/lib/repositories";
+import { can } from "@/lib/auth/owner";
+import { REFUSED } from "@/lib/auth/roles";
 import { SLACK_COMMAND, SLACK_SHORTCUT_CALLBACK_ID, type SlackMessage } from "@/lib/slack";
-import type { InteractionDeps } from "@/lib/slack-interactions";
-import { ephemeral, invalidSignature, NO_TOKEN, NOT_OWNER, parseJson, safeMessage, signedBody, uuidFrom } from "@/lib/slack-request";
+import { connectText } from "@/lib/slack-accounts";
+import { actingAs, type Acting, type InteractionDeps } from "@/lib/slack-interactions";
+import { ephemeral, invalidSignature, NO_TOKEN, NOT_CONNECTED, parseJson, safeMessage, signedBody, uuidFrom } from "@/lib/slack-request";
 import { KIND_LABELS, TASK_KINDS } from "@/lib/task-kinds";
 import { RUNS_ON_LABELS } from "@/lib/ticket-overrides";
 
 // Filing jobs from Slack: `/factory` (app/api/slack/commands) and the "Send to factory" message
 // shortcut (app/api/slack/interactions) open the panel's New job form as a modal, and submitting it
-// files the job through the panel's own createJob (lib/new-job.ts) as the owner. Slack is one more
-// front door to the same source: the issue it files is claimed like any other.
+// files the job through the panel's own createJob (lib/new-job.ts) as whoever connected that Slack
+// account. Slack is one more front door to the same source: the issue it files is claimed like any
+// other. `/factory connect` is how an account is connected (lib/slack-accounts.ts).
 
 export const NEW_JOB_CALLBACK_ID = "factory:new_job";
 
@@ -34,6 +38,7 @@ export const USAGE = [
   "`/factory` opens the New job form.",
   "`/factory <what to build>` opens it with that as the title and description.",
   "*Send to factory* in a message's ⋯ menu files that message, with a link back to it.",
+  "`/factory connect <code>` connects your Slack account; the code is in the panel, under Settings → Your jobs.",
   "`/factory help` shows this.",
 ].join("\n");
 
@@ -79,10 +84,9 @@ type Meta = z.infer<typeof metaSchema>;
 
 export type ModalOptions = { registry: Registry; harnesses: readonly Harness[] };
 
-/** The repositories and harnesses the panel's form offers. */
-async function modalOptions(deps: InteractionDeps): Promise<ModalOptions> {
-  const user = await deps.inbox.user();
-  const [registry, harnesses] = await Promise.all([deps.inbox.newJob.registry(user), deps.inbox.newJob.harnesses(user)]);
+/** The repositories and harnesses the panel's form offers this person. */
+async function modalOptions({ inbox, user }: Acting): Promise<ModalOptions> {
+  const [registry, harnesses] = await Promise.all([inbox.newJob.registry(user), inbox.newJob.harnesses(user)]);
   return { registry, harnesses: (harnesses ?? []).filter((h) => h.enabled) };
 }
 
@@ -99,10 +103,12 @@ export const LOADING = "Loading…";
 
 type OpenedView = { id: string; hash?: string };
 
-/** Fills the opened view in with the form; on an error the view says so, redacted, and the error is rethrown. */
-async function fillIn(deps: InteractionDeps, slack: NonNullable<InteractionDeps["slack"]>, view: OpenedView, render: () => Promise<object>) {
+/** Fills the opened view in with the form, or with why they can't file a job; on an error the view says so, redacted, and the error is rethrown. */
+async function fillIn(deps: InteractionDeps, slack: NonNullable<InteractionDeps["slack"]>, slackId: string, view: OpenedView, render: (me: Acting) => Promise<object>) {
   try {
-    await slack.updateView(view.id, await render(), view.hash);
+    const me = await actingAs(deps, slackId);
+    const next = !me ? newJobNote(NOT_CONNECTED) : can(me.user, "work") ? await render(me) : newJobNote(REFUSED.work);
+    await slack.updateView(view.id, next, view.hash);
   } catch (error) {
     await slack.updateView(view.id, newJobNote(safeMessage(deps.secrets, error))).catch(() => undefined);
     throw error;
@@ -173,20 +179,29 @@ const commandSchema = z.object({
   command: z.string(),
   text: z.string().default(""),
   user_id: z.string(),
+  user_name: z.string().optional(),
   trigger_id: z.string(),
   response_url: z.string(),
 });
 
-/** `/factory`: help, or the New job modal, empty or prefilled with the text. Only the owner gets the modal. */
+/** `/factory`: help, connecting an account, or the New job modal, empty or prefilled with the text. */
 export async function handleCommand(request: Request, deps: InteractionDeps): Promise<Response> {
   const body = await signedBody(request, deps.signingSecret, deps.now?.() ?? Date.now());
   if (body === null) return invalidSignature();
   const say = (text: string) => Response.json(ephemeral(deps.secrets, text));
   const command = commandSchema.safeParse(Object.fromEntries(new URLSearchParams(body)));
   if (!command.success || command.data.command !== SLACK_COMMAND) return say(USAGE);
-  const { user_id, text, trigger_id, response_url } = command.data;
-  if (!deps.ownerSlackId || user_id !== deps.ownerSlackId) return say(NOT_OWNER);
+  const { user_id, user_name, text, trigger_id, response_url } = command.data;
   if (text.trim().toLowerCase() === "help") return say(USAGE);
+  const code = connectText(text);
+  if (code === "") return say(USAGE);
+  if (code) {
+    try {
+      return say(await deps.connect(user_id, user_name || null, code));
+    } catch (error) {
+      return say(safeMessage(deps.secrets, error));
+    }
+  }
   const slack = deps.slack;
   if (!slack) return say(NO_TOKEN);
   let view: OpenedView;
@@ -197,7 +212,7 @@ export async function handleCommand(request: Request, deps: InteractionDeps): Pr
   }
   deps.after(async () => {
     try {
-      await fillIn(deps, slack, view, async () => renderNewJobModal(commandPrefill(text), await modalOptions(deps), { responseUrl: response_url }));
+      await fillIn(deps, slack, user_id, view, async (me) => renderNewJobModal(commandPrefill(text), await modalOptions(me), { responseUrl: response_url }));
     } catch (error) {
       await deps.respond(response_url, ephemeral(deps.secrets, safeMessage(deps.secrets, error))).catch(() => undefined);
     }
@@ -216,9 +231,9 @@ export const shortcutSchema = z.object({
 });
 
 /** "Send to factory" on a message: the New job modal with the message and a link back to it. */
-export async function sendToFactory(deps: InteractionDeps, payload: z.infer<typeof shortcutSchema>, owner: boolean) {
+export async function sendToFactory(deps: InteractionDeps, payload: z.infer<typeof shortcutSchema>) {
   const reply = (text: string) => deps.respond(payload.response_url, ephemeral(deps.secrets, text));
-  const slack = owner ? deps.slack : null;
+  const { slack } = deps;
   let view: OpenedView | null = null;
   let openError: unknown = null;
   if (slack) {
@@ -230,11 +245,10 @@ export async function sendToFactory(deps: InteractionDeps, payload: z.infer<type
   }
   deps.after(async () => {
     try {
-      if (!owner) return await reply(NOT_OWNER);
       if (!slack || !view) return await reply(openError ? safeMessage(deps.secrets, openError) : NO_TOKEN);
       const { channel, message } = payload;
-      await fillIn(deps, slack, view, async () => {
-        const [link, options] = await Promise.all([slack.permalink(channel.id, message.ts, PERMALINK_TIMEOUT_MS).catch(() => null), modalOptions(deps)]);
+      await fillIn(deps, slack, payload.user.id, view, async (me) => {
+        const [link, options] = await Promise.all([slack.permalink(channel.id, message.ts, PERMALINK_TIMEOUT_MS).catch(() => null), modalOptions(me)]);
         const meta: Meta = { responseUrl: payload.response_url, channel: channel.id, threadTs: message.thread_ts ?? message.ts };
         return renderNewJobModal(shortcutPrefill(message.text, link), options, meta);
       });
@@ -280,9 +294,9 @@ const BLOCK_OF: Partial<Record<keyof NewJob, string>> = {
 };
 
 /** The New job modal's submission: an invalid form is refused inline, a valid one closes and is filed after the ack. */
-export function newJobSubmitted(deps: InteractionDeps, payload: unknown, owner: boolean) {
+export function newJobSubmitted(deps: InteractionDeps, payload: unknown, me: Acting | null) {
   const refuse = (block: string, message: string) => Response.json({ response_action: "errors", errors: { [block]: message } });
-  if (!owner) return refuse(NEW_JOB_BLOCKS.title, NOT_OWNER);
+  if (!me) return refuse(NEW_JOB_BLOCKS.title, NOT_CONNECTED);
   const parsed = submissionSchema.safeParse(payload);
   const meta = metaSchema.safeParse(parseJson(parsed.data?.view.private_metadata ?? ""));
   if (!parsed.success || !meta.success) return refuse(NEW_JOB_BLOCKS.title, "This form can't be read; open it again.");
@@ -291,28 +305,28 @@ export function newJobSubmitted(deps: InteractionDeps, payload: unknown, owner: 
     const issue = valid.error.issues[0];
     return refuse(BLOCK_OF[issue?.path[0] as keyof NewJob] ?? NEW_JOB_BLOCKS.title, issue?.message ?? "The job is not valid.");
   }
-  deps.after(() => fileJob(deps, valid.data, meta.data));
+  deps.after(() => fileJob(me, valid.data, meta.data));
   return ack();
 }
 
 const message = (text: string): SlackMessage => ({ text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] });
 
-/** Tells the owner how it went: an ephemeral note where the form was opened, else a DM. Never throws. */
-async function notify(deps: InteractionDeps, meta: Meta, text: string) {
+/** Tells whoever filed it how it went: an ephemeral note where the form was opened, else a DM. Never throws. */
+async function notify(deps: Acting, meta: Meta, text: string) {
   try {
     if (meta.responseUrl) return await deps.respond(meta.responseUrl, ephemeral(deps.secrets, text));
   } catch (error) {
     console.error(`slack: new job reply failed: ${safeMessage(deps.secrets, error)}`);
   }
   try {
-    if (deps.slack && deps.ownerSlackId) await deps.slack.postMessage(await deps.slack.openDm(deps.ownerSlackId), message(ephemeral(deps.secrets, text).text));
+    if (deps.slack) await deps.slack.postMessage(await deps.slack.openDm(deps.slackId), message(ephemeral(deps.secrets, text).text));
   } catch (error) {
     console.error(`slack: new job DM failed: ${safeMessage(deps.secrets, error)}`);
   }
 }
 
-/** Files the job through the panel's createJob, confirms it to the owner and, for a shortcut, answers in the message's thread. */
-async function fileJob(deps: InteractionDeps, input: NewJob, meta: Meta) {
+/** Files the job through the panel's createJob, confirms it to whoever filed it and, for a shortcut, answers in the message's thread. */
+async function fileJob(deps: Acting, input: NewJob, meta: Meta) {
   let outcome: Awaited<ReturnType<typeof createJob>>;
   try {
     outcome = await createJob(deps.inbox.newJob, input);

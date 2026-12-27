@@ -1,10 +1,10 @@
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
 import { machines, members, projectMembers, projects, type MemberRow } from "@/db/schema";
-import { accessOf, adminEmails, can, canIn, isAllowlisted, isConfiguredAdmin, type SessionUser } from "@/lib/auth/owner";
-import type { ProjectAccess } from "@/lib/auth/roles";
+import { accessOf, adminEmails, can, canIn, isAllowlisted, type SessionUser } from "@/lib/auth/owner";
+import type { Access, ProjectAccess } from "@/lib/auth/roles";
 import { lockClaims, settleMachines } from "@/lib/machine-owner";
 import type { Person } from "@/lib/people";
 
@@ -19,6 +19,28 @@ const normal = (email: string) => email.trim().toLowerCase();
 /** The admins added on the Team page. */
 export const readAdmins = (db: Db): Promise<MemberRow[]> => db.select().from(members).where(eq(members.role, "admin")).orderBy(asc(members.email));
 
+/** What each of these addresses, in lower case, may do; one on no project and no admin is left out. Only for addresses whose owner proved them. */
+export async function readAccess(db: Db, emails: readonly string[]): Promise<Map<string, Access>> {
+  const wanted = [...new Set(emails)];
+  if (wanted.length === 0) return new Map();
+  const [admins, rows] = await Promise.all([
+    db.select({ email: members.email }).from(members).where(and(inArray(members.email, wanted), eq(members.role, "admin"))),
+    db
+      .select({ email: projectMembers.email, id: projects.id, name: projects.name, role: projectMembers.role, canMerge: projectMembers.can_merge })
+      .from(projectMembers)
+      .innerJoin(projects, eq(projects.id, projectMembers.project_id))
+      .where(inArray(projectMembers.email, wanted))
+      .orderBy(asc(projects.name)),
+  ]);
+  return new Map(
+    wanted.flatMap((email): [string, Access][] => {
+      const admin = isAllowlisted(email) || admins.some((a) => a.email === email);
+      const theirs: ProjectAccess[] = rows.filter((r) => r.email === email).map(({ id, name, role, canMerge }) => ({ id, name, role, canMerge }));
+      return admin || theirs.length > 0 ? [[email, { admin, projects: theirs }]] : [];
+    }),
+  );
+}
+
 /**
  * The session's person with what they may do. Built from the two fields it needs, so nothing else a
  * session carries can pass for access. An unverified address isn't looked up.
@@ -28,16 +50,8 @@ export async function withAccess(db: Db, session: { email: string; emailVerified
   // One spelling of an address everywhere, since it is what says whose a task is.
   const user: SessionUser = { email: normal(session.email), emailVerified: session.emailVerified };
   if (!user.emailVerified) return user;
-  const [admin, theirs] = await Promise.all([
-    isConfiguredAdmin(user) || db.select({ role: members.role }).from(members).where(eq(members.email, user.email)).then(([row]) => row?.role === "admin"),
-    db
-      .select({ id: projects.id, name: projects.name, role: projectMembers.role, canMerge: projectMembers.can_merge })
-      .from(projectMembers)
-      .innerJoin(projects, eq(projects.id, projectMembers.project_id))
-      .where(eq(projectMembers.email, user.email))
-      .orderBy(asc(projects.name)),
-  ]);
-  return admin || theirs.length > 0 ? { ...user, access: { admin, projects: theirs satisfies ProjectAccess[] } } : user;
+  const access = (await readAccess(db, [user.email])).get(user.email);
+  return access ? { ...user, access } : user;
 }
 
 /** The admins, then whoever works in a project, each with the projects. */

@@ -1,10 +1,6 @@
 import { and, eq, gt, inArray, isNotNull, like, sql, type SQL } from "drizzle-orm";
 import { agents, jobEvidence, jobs, runs, type AgentRow, type JobEvidenceRow, type JobRow, type RunRow } from "../../db/schema";
 import { unclaimedRunsWithPr } from "../conflicts";
-import { attemptBranch } from "../factory";
-import type { PricingOverrides } from "../pricing";
-import type { JobId } from "../sources/shapes";
-import { branchCosts, type BranchCost } from "../spend";
 import { foreignJob, foreignRepoNamed, visible, type Ctx } from "./scope";
 
 /** Runs of a job the machine may read, and those of no job unless their repository is out of its reach. */
@@ -35,10 +31,3 @@ export const evidenceOf = ({ db, me }: Ctx, key: string, attempt: number): Promi
     .select()
     .from(jobEvidence)
     .where(and(eq(jobEvidence.job_key, key), eq(jobEvidence.attempt, attempt), sql`exists (select 1 from ${jobs} where ${jobs.key} = ${jobEvidence.job_key} and ${visible(me)})`));
-
-/** What the current attempt of each of these jobs spent, by its branch. */
-export async function costsOf({ db, me }: Ctx, ids: readonly JobId[], pricing: PricingOverrides | undefined): Promise<Record<string, BranchCost>> {
-  if (ids.length === 0) return {};
-  const rows = await db.select({ key: jobs.key, attempt: jobs.attempt }).from(jobs).where(and(inArray(jobs.id, [...ids]), visible(me)));
-  return branchCosts(db, rows.map((j) => attemptBranch(j.key, j.attempt)), pricing);
-}

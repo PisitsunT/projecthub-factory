@@ -255,7 +255,6 @@ try {
   assert.deepEqual((await ok(A, "intents.open")).filter((o) => o.intent.id.startsWith("key-")).map((o) => o.intent.id), ["key-stop-a"]);
   assert.deepEqual((await ok(A, "runs.recent", {})).filter((r) => r.run.session_id.startsWith("key-")).map((r) => r.run.job_key), ["KEY-3"]);
   assert.deepEqual([await ok(A, "runs.agents", "key-session-b"), await ok(A, "runs.codex", "KEY-1"), await ok(A, "jobs.evidence", { key: "KEY-1", attempt: 1 })], [[], [], []]);
-  assert.deepEqual([await ok(A, "jobs.costs", { ids: [heldB] }), await ok(A, "slack.messages", ["key-slack-b"])], [{}, []]);
   assert.equal((await ok(A, "repos.read")).find((r) => r.repo === REPO_B)!.updated_by, "", "of a repository in another project it learns what routes a label, and no more");
   assert.deepEqual((await ok(A, "issues.repos")).filter((r) => r.startsWith("key-")), [REPO_A]);
 
@@ -276,15 +275,17 @@ try {
     assert.equal((await call(A, "board.writeBack", { id, reported, stage: "merged", eventId: "key-x" })).status, 409, `report on ${key}`);
     assert.equal((await call(A, "board.replies", { id, reported })).status, 409, `read the answers to ${key}`);
     assert.equal((await call(A, "linear.state", { id, state: "Done" })).status, 409, `move the issue of ${key}`);
-    assert.equal((await call(A, "slack.claim", { id: `key-slack-${key}`, job: id, kind: "question" as never, at })).status, 409, `message about ${key}`);
   }
   assert.equal((await call(A, "jobs.patch", { key: "KEY-3", set: { machine_id: M.ben } })).status, 409, "it can't push work on another machine either");
   assert.notEqual((await call(A, "jobs.patch", { key: "KEY-3", set: { target_machine_id: M.ann } as never })).status, 200, "nor change whose a job is");
   assert.notEqual((await call(A, "jobs.patch", { key: "KEY-3", set: { person: BEN } as never })).status, 200);
   for (const id of before.intents.map((i) => i.id)) assert.equal(await ok(A, "intents.lease", id), false, `take ${id}`);
   await ok(A, "intents.finish", { id: "key-merge-b", attempts: 1, handled_at: at, retry_at: null, result: "x", keep: true });
-  await ok(A, "slack.save", { id: "key-slack-b", set: { state: "resolved", updated_at: at } });
-  await ok(A, "slack.drop", "key-slack-b");
+  // The panel sends Slack's messages itself, so no key reads or writes one, a runner's from before that included.
+  for (const gone of ["slack.jobs", "slack.messages", "slack.claim", "slack.save", "slack.drop", "slack.dropStale", "settings.notifications", "jobs.costs"]) {
+    assert.equal((await call(A, gone as never, "key-slack-b" as never)).status, 404, gone);
+    asked.delete(gone);
+  }
   assert.equal(await ok(A, "repos.onboarding", { repo: REPO_B, from: { state: null, detail: null }, to: { state: "ready", detail: {} as never }, at }), false);
   assert.equal((await call(A, "repos.secretsSet", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "repos.secretsUnset", { repo: REPO_B, names: ["X"] })).status, 409);
@@ -302,8 +303,6 @@ try {
   assert.equal(await ok(A, "intents.reviewedJob", { id: "key-merge-b", job_id: heldB, pr_url: null }), "elsewhere");
   assert.equal((await call(A, "linear.comment", { id: heldB, comment: "c" })).status, 409);
   await ok(A, "jobs.releaseFeedback", { id: heldB, feedback: "f" });
-  await ok(A, "slack.dropStale", { before: new Date(Date.now() + 1000) });
-  assert.deepEqual((await ok(A, "slack.jobs", { since: new Date(0) })).map((j) => j.key).sort(), ["KEY-3", "KEY-4"]);
   assert.deepEqual(await ok(A, "prefs.of", [BEN]), []);
   assert.deepEqual((await ok(A, "runs.unclaimed")).filter((r) => r.session_id === "key-session-b"), []);
   assert.deepEqual(
@@ -312,7 +311,7 @@ try {
       // About the asking machine only, or a broadcast every machine closes.
       "intents.closeBroadcast", "intents.expirePairings", "intents.receipt", "intents.recordReceipt", "jobs.inFlight", "live.queries", "machine.heartbeat", "machine.inventory",
       // The factory's settings, and which logins and sandboxes are in use, by names the machine already has.
-      "machines.harnesses", "repos.register", "sandboxes.owned", "settings.notifications", "settings.read", "slots.leased", "slots.releaseOrphans",
+      "machines.harnesses", "repos.register", "sandboxes.owned", "settings.read", "slots.leased", "slots.releaseOrphans",
     ],
     "a new operation needs a case above for what another machine's key can't do with it",
   );

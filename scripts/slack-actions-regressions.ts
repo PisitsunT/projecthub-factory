@@ -1,8 +1,9 @@
 import "./test-guard";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, like } from "drizzle-orm";
 import type { JobRow } from "../db/schema";
+import type { SessionUser } from "../lib/auth/owner";
 import type { MergeDecision } from "../lib/merge-decision";
 import type { Job } from "../lib/sources/types";
 
@@ -16,13 +17,15 @@ const SIGNING = "regression-signing-secret-abcdef";
 const OWNER_SLACK = "U0OWNER";
 
 const { db } = await import("../db/client");
-const { auditLog, intents, jobs, slackMessages } = await import("../db/schema");
+const { auditLog, intents, jobs, projectMembers, projects, repoSettings, slackAccounts, slackMessages } = await import("../db/schema");
 const { linearJob } = await import("./fixtures");
+const { REFUSED } = await import("../lib/auth/roles");
 const { approveDetailSchema, feedbackDetailSchema } = await import("../lib/inbox");
 const inbox = await import("../lib/inbox-actions");
-const { notifyEvents, renderMessage, SLACK_ACTION_IDS, SLACK_LINK_ACTION_IDS } = await import("../lib/slack");
+const { messageId, notifyEvents, renderMessage, SLACK_ACTION_IDS, SLACK_LINK_ACTION_IDS } = await import("../lib/slack");
+const { personOfSlack } = await import("../lib/slack-accounts");
 const { postResponse, slackClient } = await import("../lib/slack-api");
-const { ALREADY_RESOLVED, handleInteraction, LOADING, MAX_SKEW_SECONDS, NOT_OWNER, ownerFromAllowlist, slackRequestId, TEXT_BLOCK } = await import("../lib/slack-interactions");
+const { ALREADY_RESOLVED, ALREADY_SENT, handleInteraction, LOADING, MAX_SKEW_SECONDS, NOT_CONNECTED, NOT_YOURS, slackRequestId, TEXT_BLOCK } = await import("../lib/slack-interactions");
 const { serve } = await import("./serve");
 
 // --- the fake Slack: Web API calls under /api/, response_url posts under /response/
@@ -64,21 +67,21 @@ const tasks: Promise<void>[] = [];
 const drain = async () => {
   while (tasks.length > 0) await Promise.all(tasks.splice(0));
 };
-const owner = async () => ownerFromAllowlist();
 const deps = {
   signingSecret: SIGNING,
-  ownerSlackId: OWNER_SLACK,
   slack: slackClient({ token: TOKEN, baseUrl: `${base}/api/`, minGapMs: 0 }),
   respond: postResponse,
-  inbox: {
+  db: trackedDb,
+  personOf: (slackId: string) => personOfSlack(trackedDb, slackId, { email: OWNER, slackId: OWNER_SLACK }),
+  inboxAs: (user: () => Promise<SessionUser | null | undefined>) => ({
     db: trackedDb,
-    user: owner,
+    user,
     reply: async (job: Job, requestId: string, body: string) => {
       if (replyFails) throw new Error(replyFails);
       replies.push({ job, requestId, body });
     },
     newJob: {
-      user: owner,
+      user,
       file: async (draft: { title: string }) => {
         filed.push(draft.title);
         return { id: "issue-1", identifier: "FAC-999", url: "https://linear.app/x/issue/FAC-999" };
@@ -86,7 +89,7 @@ const deps = {
       harnesses: async () => null,
       registry: async () => [],
     },
-  },
+  }),
   panelUrl: "https://panel.test",
   secrets: [TOKEN, SIGNING],
   after: (task: () => Promise<void>) => void tasks.push(task()),
@@ -128,8 +131,8 @@ const decision = (over: Partial<MergeDecision> = {}): MergeDecision => ({
   ...over,
 });
 
-/** A job with its open Slack message, as the notifier leaves it. */
-async function item(n: string, over: Partial<typeof jobs.$inferInsert>) {
+/** A job with its open Slack message, as the notifier leaves it: in a channel, or to each of `readers` directly. */
+async function item(n: string, over: Partial<typeof jobs.$inferInsert>, readers: { email: string; slackId: string }[] = []) {
   const row = linearJob(`${prefix}-${n}`, `${prefix}-${n}`, { title: `Job ${n}`, url: `https://linear.app/x/issue/${prefix}-${n}`, stage_at: new Date(), ...over });
   await db.insert(jobs).values(row);
   created.push(row.id!);
@@ -137,7 +140,9 @@ async function item(n: string, over: Partial<typeof jobs.$inferInsert>) {
   const [event] = notifyEvents([job!]).filter((e) => e.open);
   assert.ok(event, `job ${n} is an inbox item`);
   const now = new Date();
-  await db.insert(slackMessages).values({ id: event.id, job_id: job!.id, kind: event.kind, state: "open", channel: "DU0OWNER", ts: `${n}.0001`, created_at: now, updated_at: now });
+  const message = { job_id: job!.id, kind: event.kind, state: "open" as const, created_at: now, updated_at: now };
+  if (readers.length === 0) await db.insert(slackMessages).values({ ...message, id: event.id, channel: "C0FACTORY", ts: `${n}.0001` });
+  for (const { email, slackId } of readers) await db.insert(slackMessages).values({ ...message, id: messageId(event.id, slackId), person: email, channel: `D${slackId}`, ts: `${n}.${slackId}` });
   return { id: job!.id, eventId: event.id, ts: `${n}.0001` };
 }
 const intentsFor = (id: string) => db.select().from(intents).where(eq(intents.job_id, id as JobRow["id"]));
@@ -183,19 +188,20 @@ try {
   );
   assert.equal((await handleInteraction(new Request("http://localhost/", { method: "POST", headers: sign(body), body }), { ...deps, signingSecret: undefined })).status, 401, "no signing secret, no actions");
 
-  // --- only the owner acts
+  // --- only someone who connected their account acts
   const stranger = click(hand.eventId, SLACK_ACTION_IDS.approve, "U0STRANGER");
   assert.equal((await stranger.sent).status, 200, "acked");
   await drain();
-  assert.deepEqual(repliesTo(stranger.response_url), [NOT_OWNER]);
+  assert.deepEqual(repliesTo(stranger.response_url), [NOT_CONNECTED]);
   assert.equal(responses.at(-1)!.body.response_type, "ephemeral");
   assert.equal((await intentsFor(hand.id)).length, 0, "nothing recorded for a stranger");
   assert.equal(updatesOf(hand.ts).length, 0);
   const strangerModal = click(hand.eventId, SLACK_ACTION_IDS.request_changes, "U0STRANGER");
   await strangerModal.sent;
   await drain();
-  assert.deepEqual(repliesTo(strangerModal.response_url), [NOT_OWNER]);
-  assert.equal(calls.filter((c) => c.method === "views.open").length, 0, "no modal for a stranger");
+  const strangerView = modalView();
+  assert.match(JSON.stringify(strangerView), new RegExp(NOT_CONNECTED), "the modal that opened says why there is nothing in it");
+  assert.ok(!strangerView.submit && !JSON.stringify(strangerView).includes(prefix), "and nothing of the job");
 
   // --- link buttons are acked and ignored
   const mark = calls.length;
@@ -213,7 +219,7 @@ try {
   const requestId = slackRequestId(hand.eventId, "approve");
   assert.equal(approvals[0]!.id, `panel:approve_merge:${requestId}`);
   assert.deepEqual(approveDetailSchema.parse(JSON.parse(approvals[0]!.detail!)), { actor: OWNER, headSha: "h1", via: "inbox" }, "the head the decision read, as the inbox's approval");
-  assert.deepEqual(await inbox.approveMerge(deps.inbox, hand.id, requestId, "h1"), { ok: true, intentId: approvals[0]!.id }, "the panel's own action finds the same intent");
+  assert.deepEqual(await inbox.approveMerge(deps.inboxAs(async () => ({ email: OWNER, emailVerified: true })), hand.id, requestId, "h1"), { ok: true, intentId: approvals[0]!.id }, "the panel's own action finds the same intent");
   const pendingUpdate = updatesOf(hand.ts)[0]!;
   assert.match(pendingUpdate.params.text!, /⏳ Merging…/, "the message turns pending at once");
   assert.deepEqual(actionIds(pendingUpdate.params.blocks!).filter((id) => INBOX_IDS.includes(id)), [], "with no buttons to click again");
@@ -285,7 +291,7 @@ try {
   assert.equal(view.callback_id, SLACK_ACTION_IDS.request_changes);
   assert.equal(view.blocks.find((b) => b.type === "input")!.optional, false, "feedback is required");
   assert.equal((await intentsFor(changes.id)).length, 0, "opening the modal records nothing");
-  assert.match(JSON.stringify(await (await submit(view, "Rename the flag.", "U0STRANGER")).json()), new RegExp(NOT_OWNER), "a stranger's submission is refused in the modal");
+  assert.match(JSON.stringify(await (await submit(view, "Rename the flag.", "U0STRANGER")).json()), new RegExp(NOT_CONNECTED), "a stranger's submission is refused in the modal");
   const accepted = await submit(view, "Rename the flag.");
   assert.equal(accepted.status, 200);
   assert.equal(await accepted.text(), "", "an empty ack closes the modal");
@@ -368,11 +374,80 @@ try {
   assert.match(JSON.stringify(resolvedView), new RegExp(ALREADY_RESOLVED), "a resolved message's modal button says so in the modal");
   assert.equal(resolvedView.submit, undefined, "with nothing to submit");
   assert.deepEqual(repliesTo(stale.response_url), []);
-  const staleSubmit = await submit({ callback_id: SLACK_ACTION_IDS.request_changes, private_metadata: JSON.stringify({ event: hand.eventId, responseUrl: `${base}/response/stale` }) }, "Too late.");
+  const staleSubmit = await submit({ callback_id: SLACK_ACTION_IDS.request_changes, private_metadata: JSON.stringify({ message: hand.eventId, responseUrl: `${base}/response/stale` }) }, "Too late.");
   assert.match(JSON.stringify(await staleSubmit.json()), /already resolved/, "a modal left open on a resolved item");
   await drain();
   assert.equal((await intentsFor(hand.id)).length, 1, "still only the one approval");
   assert.equal(filed.length, 0);
+
+  // --- each person acts with the rights they have in the panel
+  const someone = (name: string) => ({ email: `${prefix.toLowerCase()}-${name}@example.com`, slackId: `U0${name.toUpperCase()}` });
+  const [ann, ben, lead, viewer, outsider] = ["ann", "ben", "lead", "viewer", "outsider"].map(someone) as [ReturnType<typeof someone>, ReturnType<typeof someone>, ReturnType<typeof someone>, ReturnType<typeof someone>, ReturnType<typeof someone>];
+  const project = `${prefix}-project`;
+  await db.insert(projects).values({ id: project, name: project, updated_by: OWNER });
+  // A job's project is its repository's, which a trigger keeps.
+  const repo = `slack-regress/${prefix}`;
+  await db.insert(repoSettings).values({ repo, project_id: project, updated_at: new Date(), updated_by: OWNER });
+  await db.insert(projectMembers).values(
+    ([[ann, "member"], [ben, "member"], [lead, "owner"], [viewer, "viewer"]] as const).map(([{ email }, role]) => ({ project_id: project, email, role, updated_by: OWNER })),
+  );
+  await db.insert(slackAccounts).values([ann, ben, lead, viewer, outsider].map(({ email, slackId }) => ({ email, slack_user_id: slackId, connected_at: new Date() })));
+  const pr = { stage: "pr" as const, pr_url: "https://github.com/o/r/pull/9", merge_decision: decision(), repo, person: ann.email };
+  const theirs = await item("P", pr, [ann, lead]);
+  const press = async (row: string, action: string, slackId: string) => {
+    const clicked = click(row, action, slackId);
+    await clicked.sent;
+    await drain();
+    return repliesTo(clicked.response_url);
+  };
+  const annRow = messageId(theirs.eventId, ann.slackId);
+  assert.deepEqual(await press(annRow, SLACK_ACTION_IDS.approve, ann.slackId), [REFUSED.merge], "a member who may not merge is refused even with a button to click");
+  assert.deepEqual(await press(annRow, SLACK_ACTION_IDS.approve, ben.slackId), [NOT_YOURS], "someone else's job is out of reach");
+  assert.deepEqual(await press(annRow, SLACK_ACTION_IDS.approve, viewer.slackId), [NOT_YOURS]);
+  assert.deepEqual(await press(annRow, SLACK_ACTION_IDS.approve, outsider.slackId), [NOT_YOURS], "nor does an account whose person is on no project reach it");
+  assert.equal((await intentsFor(theirs.id)).length, 0);
+
+  // --- a member's action, seen by everyone who has the message
+  await press(annRow, SLACK_ACTION_IDS.request_changes, ann.slackId);
+  const annView = modalView();
+  await press(messageId(theirs.eventId, lead.slackId), SLACK_ACTION_IDS.request_changes, lead.slackId);
+  const leadView = modalView();
+  await submit(annView, "Ann's changes.", ann.slackId);
+  await drain();
+  const [annIntent] = await intentsFor(theirs.id);
+  assert.deepEqual([annIntent!.kind, (JSON.parse(annIntent!.detail!) as { actor: string }).actor], ["request_changes", ann.email], "recorded under their own name");
+  for (const { slackId } of [ann, lead]) assert.match(updatesOf(`P.${slackId}`).at(-1)!.params.text!, /Sending your changes/, "both messages turn pending");
+  await submit(leadView, "Lead's changes.", lead.slackId);
+  await drain();
+  assert.equal((await intentsFor(theirs.id)).length, 1, "two people can't both send it");
+  const leadUrl = (JSON.parse(leadView.private_metadata) as { responseUrl: string }).responseUrl;
+  assert.deepEqual(repliesTo(leadUrl), [ALREADY_SENT], "and the second hears that theirs went nowhere");
+
+  // --- refused by the runner: each message gets back the buttons its reader may use
+  const both = await item("B", pr, [ann, lead]);
+  const approved = click(messageId(both.eventId, lead.slackId), SLACK_ACTION_IDS.approve, lead.slackId);
+  await approved.sent;
+  const refuser = (async () => {
+    for (let i = 0; i < 100; i++) {
+      const [intent] = await intentsFor(both.id);
+      if (intent) return void (await db.update(intents).set({ handled_at: new Date(), result: JSON.stringify({ approval: { blocked: "red" } }) }).where(eq(intents.id, intent.id)));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  })();
+  await drain();
+  await refuser;
+  assert.deepEqual(repliesTo(approved.response_url), ["Not merged: red"]);
+  const offered = (slackId: string) => actionIds(updatesOf(`B.${slackId}`).at(-1)!.params.blocks!).filter((id) => INBOX_IDS.includes(id));
+  assert.deepEqual(offered(lead.slackId), [SLACK_ACTION_IDS.approve, SLACK_ACTION_IDS.request_changes, SLACK_ACTION_IDS.close]);
+  assert.deepEqual(offered(ann.slackId), [SLACK_ACTION_IDS.request_changes, SLACK_ACTION_IDS.close], "no Approve for who can't merge");
+
+  // --- rights are read at the time: a modal left open by someone taken off the project
+  await press(messageId(both.eventId, ann.slackId), SLACK_ACTION_IDS.close, ann.slackId);
+  const leftOpen = modalView();
+  await db.delete(projectMembers).where(eq(projectMembers.email, ann.email));
+  assert.match(JSON.stringify(await (await submit(leftOpen, "Bye.", ann.slackId)).json()), new RegExp(NOT_YOURS));
+  await drain();
+  assert.equal((await intentsFor(both.id)).length, 1);
 
   console.log("slack actions regressions passed");
 } finally {
@@ -383,6 +458,9 @@ try {
     await db.delete(slackMessages).where(inArray(slackMessages.job_id, ids));
     await db.delete(jobs).where(inArray(jobs.id, ids));
   }
+  await db.delete(slackAccounts).where(like(slackAccounts.email, `${prefix.toLowerCase()}-%`));
+  await db.delete(repoSettings).where(eq(repoSettings.repo, `slack-regress/${prefix}`));
+  await db.delete(projects).where(eq(projects.id, `${prefix}-project`));
   await server.close();
 }
 process.exit(0);

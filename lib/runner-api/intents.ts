@@ -13,7 +13,6 @@ import { intentInReach, type Ctx } from "./scope";
 //   any        one machine, whichever leases it first; a claim ends in claimLaunch's compare-and-set
 //   owner      the job's machine; a job no machine holds yet goes to any machine
 //   broadcast  every machine once, each recording its own intent_receipts row
-//   slack      one machine with a Slack token; the others leave it alone
 export const INTENT_ROUTES = {
   claim: "any",
   stop: "owner",
@@ -29,8 +28,8 @@ export const INTENT_ROUTES = {
   repo_push: "any",
   retry_stop: "owner",
   retry_job: "any",
-  slack_test: "slack",
-} as const satisfies Record<IntentKind, "any" | "owner" | "broadcast" | "slack">;
+  slack_test: "any",
+} as const satisfies Record<IntentKind, "any" | "owner" | "broadcast">;
 
 const OWNERS = (Object.keys(INTENT_ROUTES) as IntentKind[]).filter((kind) => INTENT_ROUTES[kind] === "owner");
 /** Not one for the machine that holds its job, when that is another. */

@@ -13,7 +13,7 @@ import { toastManager } from "@/components/ui/toast";
 import type { MachineRow, NotificationSettingsRow, PersonSettingsRow, SettingsRow } from "@/db/schema";
 import { DEFAULT_EXECUTION, EXECUTIONS, type Execution } from "@/lib/execution";
 import { harnessLabel, trackingOf, type Harness } from "@/lib/harness";
-import { reportedHarnesses, reportedSandbox, reportedSlack } from "@/lib/machine";
+import { reportedHarnesses, reportedSandbox } from "@/lib/machine";
 import { parseNotificationConfig, type SlackTarget } from "@/lib/notifications";
 import { cn } from "@/lib/utils";
 import { useCan, useMe } from "./access";
@@ -23,7 +23,7 @@ import { Failure, orNull, TEAM, type Item } from "./pick";
 import { useFeed, type Feed } from "./sealed";
 import { CloudSection, sandboxChecks } from "./settings-cloud";
 import { Heading, LINK, Note, Row, Rows, useEdits, When } from "./settings-parts";
-import { slackConfig, slackProblem, SlackSection, slackShows, slackValues, useSlackTest } from "./settings-slack";
+import { MySlackBlock, slackConfig, slackProblem, SlackSection, slackShows, slackValues, type SlackState } from "./settings-slack";
 import { useAfterHydration, useNow } from "./time";
 import { useUnsaved } from "./unsaved";
 
@@ -152,18 +152,20 @@ function TrackingNote({ harnesses, value }: { harnesses: readonly Harness[]; val
 /** What Save would do in the open section. */
 type Form = { changes: number; problem: string | null; discard: () => void; save: () => Promise<{ ok: true; message: string; settle: () => void } | { ok: false; message: string }> };
 
-/** Everyone who works sets what their own jobs start on; an admin also sets what everyone's do, and sees to the cloud sandboxes and Slack. */
+/** Everyone who works sets what their own jobs start on and connects their Slack account; an admin also sets what everyone's do, and sees to the cloud sandboxes and Slack. */
 export function Settings({
   machines,
   saved,
   mine,
   notifications,
+  slack,
   section,
 }: {
   machines: Feed<MachineRow>;
   saved: SettingsRow | null;
   mine: PersonSettingsRow | null;
   notifications: NotificationSettingsRow | null;
+  slack: SlackState;
   section: string | undefined;
 }) {
   const admin = useCan("admin");
@@ -194,7 +196,6 @@ export function Settings({
   const teamEdits = useEdits(savedTeam);
   const slackEdits = useEdits(slackValues(parseNotificationConfig(notifications?.config), browserZone), slackShows);
   useUnsaved("Settings", () => myEdits.changes + teamEdits.changes + slackEdits.changes > 0);
-  const { testing, test } = useSlackTest();
 
   const teamProblem = () => {
     const { model } = teamEdits.values;
@@ -297,6 +298,7 @@ export function Settings({
             .
           </p>
         </div>
+        <MySlackBlock slack={slack} admin={admin} />
       </>
     ),
     team: () => (
@@ -329,9 +331,7 @@ export function Settings({
       </>
     ),
     cloud: () => <CloudSection checks={checks} maxParallel={sandbox?.maxParallel} isDefault={savedTeam.execution === "modal"} teamHref={sectionHref("team")} />,
-    slack: () => (
-      <SlackSection values={slackEdits.values} set={slackEdits.set} unsaved={slackEdits.changes > 0} slack={reportedSlack(rows, now)} testing={testing} onTest={() => void test()} />
-    ),
+    slack: () => <SlackSection values={slackEdits.values} set={slackEdits.set} unsaved={slackEdits.changes > 0} slack={slack} />,
   };
 
   const lines: Record<SectionKey, string> = {

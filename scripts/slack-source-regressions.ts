@@ -1,6 +1,7 @@
 import "./test-guard";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import type { SessionUser } from "../lib/auth/owner";
 import type { FileDraft } from "../lib/sources/types";
 
 // Filing jobs from Slack: signed requests straight into the commands and interactivity handlers, a
@@ -15,10 +16,11 @@ const OWNER_SLACK = "U0OWNER";
 
 const { db } = await import("../db/client");
 const { postResponse, slackClient } = await import("../lib/slack-api");
-const { handleInteraction, MAX_SKEW_SECONDS, NOT_OWNER, ownerFromAllowlist } = await import("../lib/slack-interactions");
+const { handleInteraction, MAX_SKEW_SECONDS, NOT_CONNECTED } = await import("../lib/slack-interactions");
 const { handleCommand, LOADING, NEW_JOB_BLOCKS, NEW_JOB_CALLBACK_ID, newJobRequestId, SETTINGS_DEFAULT, USAGE } = await import("../lib/slack-new-job");
 const { HARNESS_GROUP, RUNS_ON_GROUP } = await import("../lib/ticket-overrides");
 const { REPOSITORY_GROUP } = await import("../lib/repositories");
+const { REFUSED } = await import("../lib/auth/roles");
 const { serve } = await import("./serve");
 
 // --- the fake Slack: Web API calls under /api/, response_url posts under /response/
@@ -61,14 +63,24 @@ const base = `http://localhost:${server.port}`;
 
 // --- the panel's createJob with a fake source: one issue per request id, as Linear's issue id
 const issues = new Map<string, FileDraft & { key: string }>();
+const filedBy = new Map<string, string>();
 let filings = 0;
 const tasks: Promise<void>[] = [];
 const drain = async () => {
   while (tasks.length > 0) await Promise.all(tasks.splice(0));
 };
-const owner = async () => ownerFromAllowlist();
+/** Who the fake panel knows by Slack account: the admin, a member and someone who only views. */
+const MEMBER = "member@example.com";
+const onProject = (email: string, role: "member" | "viewer"): SessionUser => ({ email, emailVerified: true, access: { admin: false, projects: [{ id: "p", name: "P", role, canMerge: false }] } });
+const people: Record<string, SessionUser> = {
+  [OWNER_SLACK]: { email: OWNER, emailVerified: true },
+  U0MEMBER: onProject(MEMBER, "member"),
+  U0VIEWER: onProject("viewer@example.com", "viewer"),
+};
+const connected: { slackId: string; name: string | null; code: string }[] = [];
+const askedBy: (string | undefined)[] = [];
 const registry = [
-  { repo: "acme/shop", display_name: "Shop", enabled: true, is_default: true },
+  { repo: "acme/shop", display_name: "Shop", enabled: true, is_default: true, project_id: "p" },
   { repo: "acme/api", display_name: null, enabled: true, is_default: false },
   { repo: "acme/old", display_name: null, enabled: false, is_default: false },
 ];
@@ -78,25 +90,28 @@ const harnesses = [
 ];
 const deps = {
   signingSecret: SIGNING,
-  ownerSlackId: OWNER_SLACK,
   slack: slackClient({ token: TOKEN, baseUrl: `${base}/api/`, minGapMs: 0 }),
   respond: postResponse,
-  inbox: {
+  db,
+  personOf: async (slackId: string) => (timeline.push("person"), people[slackId] ?? null),
+  connect: async (slackId: string, name: string | null, code: string) => (connected.push({ slackId, name, code }), "Connected."),
+  inboxAs: (user: () => Promise<SessionUser | null | undefined>) => ({
     db,
-    user: owner,
+    user,
     reply: async () => undefined,
     newJob: {
-      user: owner,
-      file: async (draft: FileDraft) => {
+      user,
+      file: async (draft: FileDraft, by: string) => {
         filings++;
+        filedBy.set(draft.requestId, by);
         const issue = issues.get(draft.requestId) ?? { ...draft, key: `FAC-${700 + issues.size}` };
         issues.set(draft.requestId, issue);
         return { key: issue.key, url: `https://linear.app/x/issue/${issue.key}` };
       },
       harnesses: async () => (timeline.push("harnesses"), harnesses),
-      registry: async () => (timeline.push("registry"), registry),
+      registry: async (user: SessionUser | null | undefined) => (timeline.push("registry"), askedBy.push(user?.email), registry),
     },
-  },
+  }),
   panelUrl: "https://panel.test",
   secrets: [TOKEN, SIGNING],
   after: (task: () => Promise<void>) => void tasks.push(task()),
@@ -109,7 +124,7 @@ const sign = (body: string, ts = Math.floor(Date.now() / 1000), secret = SIGNING
 let urls = 0;
 const command = (text: string, user = OWNER_SLACK, headers?: (body: string) => Record<string, string>) => {
   const response_url = `${base}/response/${++urls}`;
-  const body = new URLSearchParams({ command: "/factory", text, user_id: user, channel_id: "C0GENERAL", trigger_id: `trigger-${urls}`, response_url }).toString();
+  const body = new URLSearchParams({ command: "/factory", text, user_id: user, user_name: "someone", channel_id: "C0GENERAL", trigger_id: `trigger-${urls}`, response_url }).toString();
   const sent = handleCommand(
     new Request("http://localhost/api/slack/commands", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...(headers ?? sign)(body) }, body }),
     deps,
@@ -194,19 +209,32 @@ try {
   await drain();
   assert.equal(opens(), 0, "nothing opened for a bad signature");
 
-  // --- only the owner, with an ephemeral refusal
-  const stranger = await command("Fix it", "U0STRANGER").sent;
-  assert.equal(stranger.status, 200);
-  assert.deepEqual(await stranger.json(), { response_type: "ephemeral", replace_original: false, text: NOT_OWNER });
+  // --- /factory connect: the code goes on with the account that typed it, and needs no connection yet
+  const connecting = await command("connect BCDF-GHJK", "U0STRANGER").sent;
+  assert.deepEqual(await connecting.json(), { response_type: "ephemeral", replace_original: false, text: "Connected." }, "only they see the answer");
+  assert.deepEqual(connected, [{ slackId: "U0STRANGER", name: "someone", code: "BCDF-GHJK" }]);
+  assert.equal(((await (await command("connect", "U0STRANGER").sent).json()) as { text: string }).text, USAGE);
   await drain();
-  assert.equal(opens(), 0, "a stranger gets no modal");
+  assert.equal(opens(), 0);
 
-  // --- /factory help answers at once
-  const help = await command("help").sent;
+  // --- /factory help answers at once, connected or not
+  const help = await command("help", "U0STRANGER").sent;
   assert.equal(((await help.json()) as { text: string }).text, USAGE);
   assert.match(USAGE, /Send to factory/);
   await drain();
   assert.equal(opens(), 0);
+
+  // --- the form is for who may file a job; the modal that opened tells the others why not
+  for (const [slackId, why] of [["U0STRANGER", NOT_CONNECTED], ["U0VIEWER", REFUSED.work]] as const) {
+    const from = timeline.length;
+    const refused = command("Fix it", slackId);
+    assert.equal((await refused.sent).status, 200);
+    openedFirst(from);
+    await drain();
+    const note = lastView(refused.trigger) as View & { submit?: unknown };
+    assert.ok(JSON.stringify(note).includes(why) && !note.submit, why);
+    assert.ok(!timeline.slice(from).includes("registry"), "with nothing read for them");
+  }
 
   // --- /factory opens the empty modal, the panel's defaults preselected
   const emptyFrom = timeline.length;
@@ -252,13 +280,12 @@ try {
   assert.equal(block(rawView, NEW_JOB_BLOCKS.title)!.element!.initial_value, "Wrap it in a <div>", "the command's text is not read as Slack markup");
   assert.equal(block(rawView, NEW_JOB_BLOCKS.description)!.element!.initial_value, "Wrap it in a <div>\nOnly when a < b && c > d.");
 
-  // --- the shortcut: a stranger is refused, the owner gets the message and a link back to it
-  const opened = opens();
+  // --- the shortcut: a stranger is refused, anyone else gets the message and a link back to it
   const strangerShortcut = shortcut({ ts: "1700000000.000100", text: "Do a thing" }, "U0STRANGER");
   assert.equal((await strangerShortcut.sent).status, 200);
   await drain();
-  assert.deepEqual(repliesTo(strangerShortcut.response_url), [NOT_OWNER]);
-  assert.equal(opens(), opened, "no modal for a stranger's shortcut");
+  assert.ok(JSON.stringify(lastView(strangerShortcut.trigger)).includes(NOT_CONNECTED));
+  assert.equal(calls.filter((c) => c.method === "chat.getPermalink").length, 0, "and nothing is asked of Slack for them");
 
   const sharedFrom = timeline.length;
   const shared = shortcut({ ts: "1700000000.000200", thread_ts: "1700000000.000100", text: "Cart total is wrong &amp; <https://shop.test/cart|the cart page> shows NaN\nSteps: add two items." });
@@ -294,7 +321,7 @@ try {
   const tooShort = await submit("V0SHORT", sharedView, { title: "ab" });
   assert.deepEqual(await tooShort.json(), { response_action: "errors", errors: { [NEW_JOB_BLOCKS.title]: "Give the job a title of at least 3 characters." } });
   const strangerSubmit = await submit("V0SHORT", sharedView, { title: "A fine title" }, "U0STRANGER");
-  assert.deepEqual(await strangerSubmit.json(), { response_action: "errors", errors: { [NEW_JOB_BLOCKS.title]: NOT_OWNER } });
+  assert.deepEqual(await strangerSubmit.json(), { response_action: "errors", errors: { [NEW_JOB_BLOCKS.title]: NOT_CONNECTED } });
   await drain();
   assert.equal(filings, 0, "nothing filed for a refused form");
 
@@ -361,6 +388,17 @@ try {
   await drain();
   assert.deepEqual(repliesTo(disabled.response_url), ["acme/old is not an enabled repository."]);
   assert.ok(!issues.has(newJobRequestId("V0OLD")));
+
+  // --- a member files as themselves, and hears by direct message when the form's own reply fails
+  const byMember = command("Member's job", "U0MEMBER");
+  await byMember.sent;
+  await drain();
+  assert.equal(askedBy.at(-1), MEMBER, "the form offers what they may file in");
+  const memberView = lastView(byMember.trigger);
+  await submit("V0MEMBER", { ...memberView, private_metadata: "{}" }, { title: "Member's job", repo: "acme/shop" }, "U0MEMBER");
+  await drain();
+  assert.equal(filedBy.get(newJobRequestId("V0MEMBER")), MEMBER);
+  assert.equal(calls.findLast((c) => c.method === "conversations.open")!.params.users, "U0MEMBER");
 
   assert.ok(!JSON.stringify(responses).includes(TOKEN) && !JSON.stringify(calls).includes(SIGNING), "no secret reaches Slack");
   console.log("slack source regressions passed");

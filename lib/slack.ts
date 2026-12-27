@@ -6,12 +6,13 @@ import { sourceLink } from "./sources/shapes";
 import { isStopPending, parseStop, stopNeedsOwner } from "./stop";
 
 // Slack notifications: which events send a message, what it says and what it says once resolved.
-// Pure, so the runner's notifier (runner/slack.ts) and the regressions share the rules.
+// Pure, so the notifier (lib/slack-notifier.ts), the buttons (lib/slack-interactions.ts) and the
+// regressions share the rules.
 //
 // An event is an inbox item (lib/inbox.ts), which stays open until it leaves the inbox, or an
-// update the owner only hears about: a merge the factory did on its own, or a revert of one.
-// Each event has a stable id, the key of its slack_messages row: one message per event, posted
-// once and edited from then on, so the message a level 2 button sits on always finds its item.
+// update people only hear about: a merge the factory did on its own, or a revert of one.
+// Each event has a stable id. Its message to one person, or in the channel, is a slack_messages
+// row keyed by `messageId`, posted once and edited from then on, so a button always finds its item.
 
 export const NOTIFY_KINDS = ["question", "revert_failed", "stop_unconfirmed", "handover", "failed", "merged", "reverted"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
@@ -130,6 +131,10 @@ function occurrence(kind: InboxKind, job: NotifyJob) {
 }
 
 export const eventId = (job: Pick<NotifyJob, "id" | "attempt">, kind: NotifyKind, occurs: string) => `${job.id}:${job.attempt}:${kind}:${occurs}`;
+
+/** The key of an event's message to one Slack account; in a channel it is the event's id alone. */
+export const messageId = (event: string, slackId: string | null) => (slackId ? `${event}|${slackId}` : event);
+export const eventOfMessage = (id: string) => id.split("|")[0]!;
 
 export function notifyEvents<J extends NotifyJob>(jobs: readonly J[]): NotifyEvent<J>[] {
   const events: NotifyEvent<J>[] = inboxItems(jobs).map((item) => ({
@@ -254,6 +259,8 @@ export type MessageFacts = {
   spend: { usd: number; known: boolean } | null;
   /** Values that must never show, such as the runner's tokens. */
   secrets: readonly string[];
+  /** False leaves out the merge button, for someone whose approval would be refused. */
+  canMerge?: boolean;
 };
 
 const usd = (spend: NonNullable<MessageFacts["spend"]>) => `$${spend.usd.toFixed(2)}${spend.known ? "" : "+"}`;
@@ -283,8 +290,8 @@ function actionButton(action: InboxAction, job: NotifyJob): ActionButton {
 }
 
 /**
- * The message for an event: open with the actions its inbox kind offers, pending (an action is on
- * its way, no action buttons) or with what resolved it.
+ * The message for an event, whose `id` is the message's (`messageId`): open with the actions its
+ * inbox kind offers, pending (an action is on its way, no action buttons) or with what resolved it.
  */
 export function renderMessage(
   event: Pick<NotifyEvent, "id" | "kind" | "job" | "reason">,
@@ -298,7 +305,8 @@ export function renderMessage(
   const reason = clip(clean(event.reason), REASON_MAX);
   const status = resolved ?? pending;
   const line = status ? `*${escape(status)}* · ${LABELS[kind]}` : `*${LABELS[kind]}:* ${escape(reason)}`;
-  const actions: readonly InboxAction[] = !status && isInboxKind(kind) ? INBOX_ACTIONS[kind] : [];
+  const offered: readonly InboxAction[] = !status && isInboxKind(kind) ? INBOX_ACTIONS[kind] : [];
+  const actions = facts.canMerge === false ? offered.filter((a) => a !== "approve") : offered;
   const meta = [job.repo, ...(job.provider ? [harnessLabel(job.provider)] : []), ...(facts.spend ? [usd(facts.spend)] : [])];
   const source = sourceLink(job);
   const links: LinkButton[] = [
@@ -317,6 +325,12 @@ export function renderMessage(
       { type: "actions", block_id: `${ITEM_BLOCK_PREFIX}${event.id}`.slice(0, 255), elements: [...actions.map((a) => actionButton(a, job)), ...links] },
     ],
   };
+}
+
+/** What a direct message becomes when its job is someone else's now: nothing of the job but the key they already saw. */
+export function renderGone(key: string): SlackMessage {
+  const text = `${key} is no longer waiting on you.`;
+  return { text, blocks: [{ type: "section", text: { type: "mrkdwn", text: escape(text) } }] };
 }
 
 /** The message Settings' "Send test message" posts. */
