@@ -386,6 +386,13 @@
       "when": 1798370647855,
       "tag": "0054_playbook_version",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798382077949,
+      "tag": "0055_agent_team",
+      "breakpoints": true
     }
   ]
 }

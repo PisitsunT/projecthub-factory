@@ -102,6 +102,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
         machineId: t.machine_id,
         person: t.assignee,
         kind: t.kind,
+        agentTeam: t.agent_team,
         writeback: { kind: "board" as const, taskId: t.id },
         sourceState: { announced: false, overrides: t.overrides, issue_url: t.issue_url },
       }));
@@ -227,6 +228,7 @@ export function createBoardAdapter(load: () => Db | Promise<Db>, closeIssue = (r
             status: draft.backlog ? "backlog" : "ready",
             kind: draft.kind ?? null,
             done_when: draft.doneWhen || null,
+            agent_team: draft.agentTeam ?? null,
             overrides: overridesOf(draft.labels),
             tags: draft.tags ?? [],
             assignee,

@@ -15,6 +15,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { AgentTeam } from "../lib/agent-team";
 import { STAGES } from "../lib/events";
 import type { AssessmentInput } from "../lib/assessment";
 import type { ProjectRole } from "../lib/auth/roles";
@@ -188,6 +189,8 @@ export const jobs = pgTable(
     project: text("project"),
     /** What kind of work it is, which picks its playbook; null when its source doesn't say. */
     kind: text("kind").$type<TaskKind>(),
+    /** The agents its Board task asked for, one per role; null for one agent. See lib/agent-team.ts. */
+    agent_team: jsonb("agent_team").$type<AgentTeam>(),
     /** The T3 provider instance and model this attempt's thread was launched with; null before a launch. */
     provider: text("provider"),
     model: text("model"),
@@ -245,6 +248,8 @@ export const tasks = pgTable(
     /** What a task needs before it can start; see lib/task-kinds.ts. Null until someone says. */
     kind: text("kind").$type<TaskKind>(),
     done_when: text("done_when"),
+    /** A writer, reviewer and tester instead of one agent; null for one. */
+    agent_team: jsonb("agent_team").$type<AgentTeam>(),
     /** The harness, place and repository asked for, by the names lib/ticket-overrides.ts matches. */
     overrides: jsonb("overrides").$type<SourceOverrides>().notNull(),
     tags: jsonb("tags").$type<string[]>().notNull().default([]),

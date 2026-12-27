@@ -1,4 +1,5 @@
 import type { JobRow } from "../../db/schema";
+import type { AgentTeam } from "../agent-team";
 import type { Stage } from "../events";
 import type { TaskKind } from "../task-kinds";
 import type { SourceOverrides } from "../ticket-overrides";
@@ -27,6 +28,7 @@ export type JobDraft<S extends JobSource = JobSource> = {
   person?: string | null;
   /** Unset leaves it to the agent's triage. */
   kind?: TaskKind | null;
+  agentTeam?: AgentTeam | null;
   writeback: WritebackOf<S>;
   /** Merged over the stored state on a reclaim, so state the adapter accumulated survives. */
   sourceState: SourceStateDraftOf<S>;
@@ -114,6 +116,7 @@ export type FileDraft = {
   /** Board only: what kind of work it is and when it is done, who is responsible for it, the one machine that may run it, and whether it waits in the backlog. */
   kind?: TaskKind;
   doneWhen?: string;
+  agentTeam?: AgentTeam;
   assignee?: string;
   machineId?: string;
   backlog?: boolean;
