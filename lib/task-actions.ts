@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type * as schema from "@/db/schema";
 import { intents, jobs, taskComments, tasks, type TaskRow } from "@/db/schema";
+import { sameTeam, teamProblems } from "@/lib/agent-team";
 import { can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import { jobLabels, jobPeople, type NewJobDeps } from "@/lib/new-job";
@@ -196,13 +197,19 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
   const parsed = taskEditSchema.safeParse(input);
   if (!parsed.success) return refuse(parsed.error.issues[0]?.message ?? "The task is not valid.");
   // Before anything that says more, so someone else's task answers as a missing one does.
-  const [kept] = await deps.db.select({ assignee: tasks.assignee, created_by: tasks.created_by, machine_id: tasks.machine_id, project: tasks.project }).from(tasks).where(and(eq(tasks.id, id), scoped(me.scope, TASK_WHOSE)));
+  const [kept] = await deps.db.select({ assignee: tasks.assignee, created_by: tasks.created_by, machine_id: tasks.machine_id, project: tasks.project, agent_team: tasks.agent_team }).from(tasks).where(and(eq(tasks.id, id), scoped(me.scope, TASK_WHOSE)));
   if (!kept) return refuse(STALE);
   if (!canIn(me.user, "work", kept.project)) return refuse(REFUSED.work);
   const editor = me.user.email.trim().toLowerCase();
   const labels = await jobLabels(deps.newJob, me.user, parsed.data);
   if (!labels.ok) return refuse(labels.message);
   const { project } = labels;
+  // The team the task already has may name a machine that is off now.
+  const team = parsed.data.agentTeam;
+  if (team && !sameTeam(team, kept.agent_team)) {
+    const problems = teamProblems(team, await deps.newJob.harnesses(me.user));
+    if (problems.length > 0) return refuse(problems.join(" "));
+  }
   const owns = canIn(me.user, "manage", kept.project) || ownsTask(editor, kept.created_by);
   const asked = parsed.data.assignee?.trim().toLowerCase() ?? null;
   if (!owns && asked && asked !== kept.assignee) return refuse("Only whoever filed the task or an owner of its project can change who has it.");
@@ -227,7 +234,7 @@ export async function editTask(deps: TaskDeps, id: string, input: unknown): Prom
     if (missing.length > 0) return refuse(`It is waiting for a runner, so it has to say enough to start. ${missing.join(" ")}`);
     const [task] = await tx
       .update(tasks)
-      .set({ title: parsed.data.title, description: parsed.data.description, kind: parsed.data.kind ?? null, done_when: parsed.data.doneWhen || null, overrides: overridesOf(labels.labels), assignee, machine_id: target, updated_at: sql`now()` })
+      .set({ title: parsed.data.title, description: parsed.data.description, kind: parsed.data.kind ?? null, done_when: parsed.data.doneWhen || null, agent_team: team ?? null, overrides: overridesOf(labels.labels), assignee, machine_id: target, updated_at: sql`now()` })
       .where(and(eq(tasks.id, id), inArray(tasks.status, [...EDITABLE])))
       .returning();
     if (!task) return refuse(STALE);

@@ -51,7 +51,7 @@ for (const execution of ["modal", "local"] as const) {
 // Follow-ups name the same path the launch did.
 for (const path of [factoryPlaybook("modal"), factoryPlaybook("local")]) {
   for (const [name, text] of [
-    ["conflict", conflictMessage("FAC-1", "https://github.com/o/r/pull/1", path, "main")],
+    ["conflict", conflictMessage("FAC-1", "https://github.com/o/r/pull/1", path, "main", false)],
     ["resume", resumeMessage("FAC-1", "Which one?", "The first.", path)],
     ["nudge", nudgeMessage("FAC-1", "implementing", 30, path)],
   ] as const) {

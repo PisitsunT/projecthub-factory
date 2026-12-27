@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentTeamSchema } from "./agent-team";
 import { executionSchema } from "./execution";
 import { TASK_KINDS } from "./task-kinds";
 
@@ -11,6 +12,8 @@ export const newJobSchema = z.object({
   /** What the work is and how to tell it is done; Start needs them (lib/task-kinds.ts), the backlog doesn't. */
   kind: z.enum(TASK_KINDS).optional(),
   doneWhen: z.string().trim().max(5_000, "Keep Done when under 5,000 characters.").optional(),
+  /** A writer, reviewer and tester instead of one agent. */
+  agentTeam: agentTeamSchema.optional(),
   /** Chosen when the form opens, so a double submit or a retried request creates one issue. */
   requestId: z.uuid(),
   /** A harness's provider instance id; unset files the issue without a Harness label, so Settings decide. */

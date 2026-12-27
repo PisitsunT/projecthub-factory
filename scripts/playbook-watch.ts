@@ -36,8 +36,9 @@ function commitVersions(): Commit[] {
       for (const kind of [null, ...TASK_KINDS]) {
         try {
           versions.set(launchVersion(factory, kind, read), kind);
+          versions.set(launchVersion(factory, kind, read, true), kind);
         } catch {
-          // The kind's playbook did not exist at this commit.
+          // The kind's playbook, or the agent team's, did not exist at this commit.
         }
       }
     } catch {
@@ -56,13 +57,15 @@ const commitOf = (version: string) => commits.find((c) => c.versions.has(version
 console.log(`Jobs claimed in the last ${days} days: ${claimed.length}; ${rows.length} recorded the playbook version they ran under.`);
 if (rows.length === 0) console.log("Jobs launched before the version was recorded have none, so there is nothing to compare yet.");
 
-for (const kind of [null, ...TASK_KINDS]) {
-  const ofKind = rows.filter((job) => (job.kind ?? null) === kind);
+// A team's version hashes another playbook too, so it is only compared with another team's.
+const groups = [null, ...TASK_KINDS].flatMap((kind) => [false, true].map((team) => ({ kind, team })));
+for (const { kind, team } of groups) {
+  const ofKind = rows.filter((job) => (job.kind ?? null) === kind && Boolean(job.agent_team) === team);
   const versions = [...new Set(ofKind.map((job) => job.playbook_version!))].sort(
     (a, b) => Math.min(...ofKind.filter((j) => j.playbook_version === a).map((j) => +j.claimed_at)) - Math.min(...ofKind.filter((j) => j.playbook_version === b).map((j) => +j.claimed_at)),
   );
   if (versions.length === 0) continue;
-  console.log(`\nKind: ${kind ?? "none"}`);
+  console.log(`\nKind: ${kind ?? "none"}${team ? ", agent team" : ""}`);
   let previous: ReturnType<typeof summarize> | null = null;
   let previousVersion = "";
   for (const version of versions) {

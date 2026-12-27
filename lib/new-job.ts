@@ -1,3 +1,4 @@
+import { teamProblems } from "@/lib/agent-team";
 import { adminEmails, can, canIn, type SessionUser } from "@/lib/auth/owner";
 import { REFUSED } from "@/lib/auth/roles";
 import type { Harness } from "@/lib/harness";
@@ -71,6 +72,10 @@ export async function createJob(deps: NewJobDeps, input: unknown): Promise<NewJo
   const { provider, execution, repo, ...draft } = parsed.data;
   const asked = await jobLabels(deps, user, { provider, execution, repo });
   if (!asked.ok) return { ...asked, status: 400 };
+  if (draft.agentTeam) {
+    const problems = teamProblems(draft.agentTeam, await deps.harnesses(user));
+    if (problems.length > 0) return { ok: false, status: 400, message: problems.join(" ") };
+  }
   const people = await jobPeople(deps, user, draft, asked.project);
   if (!people.ok) return { ...people, status: 400 };
   const { labels } = asked;

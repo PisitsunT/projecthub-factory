@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ROLE_LABELS, TEAM_ROLES, type AgentTeam, type TeamRole } from "./agent-team";
 import { DEFAULT_BASE } from "./base-branch";
 import type { Execution } from "./execution";
 import type { JobHost } from "./host";
 import { slashed } from "./platform";
+import { teamPlaybook } from "./playbook-version";
 import { checkoutPlaybooks, SANDBOX_PLAYBOOKS } from "./sandbox";
 import { KIND_LABELS, type TaskKind } from "./task-kinds";
 
@@ -68,6 +70,20 @@ export function kindSection(kind: TaskKind) {
     "The owner chose this kind, so triage doesn't decide it again. It adds to the factory playbook, whose standing rules still hold. When the issue plainly asks for another kind of work, do what the issue says and name that in your assumptions.",
     "",
     readFileSync(join(checkoutPlaybooks(), "kinds", `${kind}.md`), "utf8").trim(),
+  ].join("\n");
+}
+
+/** Who the owner picked for each role, and playbooks/agent-team.md, which says how they work together. */
+export function agentTeamSection(team: AgentTeam) {
+  const agent = (role: TeamRole) => `\`${team[role].model}\` (providerInstanceId \`${team[role].provider}\`)`;
+  return [
+    "## Agent team",
+    "",
+    "The owner picked these agents for this task. This adds to the factory playbook, whose standing rules still hold.",
+    "",
+    ...TEAM_ROLES.map((role) => `- ${ROLE_LABELS[role]}: ${role === "writer" ? `you, asked for on ${agent(role)}` : agent(role)}`),
+    "",
+    teamPlaybook(),
   ].join("\n");
 }
 

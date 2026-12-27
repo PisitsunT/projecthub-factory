@@ -11,7 +11,7 @@ import { conflictMessage } from "../lib/conflicts";
 import { attemptBranch, isJobKey, isMcpSession } from "../lib/factory";
 import { ownerNoteSection } from "../lib/inbox";
 import { nudgeMessage, watch } from "../lib/watchdog";
-import { factoryPlaybook, jobExecution, kindSection } from "../lib/playbook";
+import { agentTeamSection, factoryPlaybook, jobExecution, kindSection } from "../lib/playbook";
 import { isTracked } from "../lib/harness";
 import { readHarnesses } from "../lib/t3-state";
 import { resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
@@ -124,7 +124,7 @@ async function sendBackForConflict(job: Job, head: string, base: string) {
       });
       return true;
     }
-    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job)), base), host);
+    await threads.send(job.t3_thread_id!, conflictMessage(job.key, job.pr_url!, factoryPlaybook(jobExecution(job)), base, Boolean(job.agent_team)), host);
   } catch (error) {
     await release();
     throw error;
@@ -489,6 +489,7 @@ export function launchMessage(job: Job) {
     "",
     job.description?.trim() || "(The issue has no description.)",
     ...(job.kind ? ["", kindSection(job.kind)] : []),
+    ...(job.agent_team ? ["", agentTeamSection(job.agent_team)] : []),
     ...(job.previous_failure
       ? [
           "",
@@ -533,6 +534,7 @@ export async function toLaunch(machineId: string) {
     threadTitle: `${job.key} ${job.title}`,
     message: launchMessage(job),
     kind: job.kind ?? null,
+    team: Boolean(job.agent_team),
   }));
 }
 

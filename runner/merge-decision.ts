@@ -105,6 +105,7 @@ async function evaluate(job: Job, policy: RepoPolicy, previous: MergeDecision | 
   const decision = decideMerge({
     policy,
     assessment: parseAssessment(job.merge_assessment),
+    team: job.agent_team,
     labels,
     pr,
     headSeenAt,

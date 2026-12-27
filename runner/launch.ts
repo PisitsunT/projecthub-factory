@@ -178,6 +178,8 @@ export type LaunchEntry = {
   base?: string;
   /** The kind of work, whose playbook the message carries; the playbook version records it. */
   kind?: TaskKind | null;
+  /** The message carries the agent team's playbook too; the playbook version records it. */
+  team?: boolean;
 };
 
 /** Runs once a launch holds the job, before its thread starts. */
@@ -262,7 +264,7 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
     if (fresh.length > 0) repoDefaults.push({ repo: job.repo, problems: fresh });
     const image = repoImage(row, null);
     const modal = can.modal ?? (image.kind === "blocked" ? image.reason : null);
-    const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, checkout: checkouts.has(job.repo) });
+    const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, checkout: checkouts.has(job.repo) }, job.agent_team?.writer);
     switch (plan.kind) {
       case "launch": {
         // The claim routed the job already; a Repository label that could not apply is told like any other fallback.
@@ -325,7 +327,7 @@ async function launchLocal(
   const launched = await launchEntries(pending, {
     async claim(key, marker) {
       const entry = byKey.get(key)!;
-      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind) }))) return false;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind, undefined, entry.team) }))) return false;
       await claimed(entry);
       return true;
     },
@@ -450,7 +452,7 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
       }
       if (start.outdated) runtime.log("sandbox:warm-image-outdated", { key, repo: entry.repo, reason: start.outdated });
       const { choice, fallback } = sandboxHarness(entry.harness, runtime.driverOf(entry.harness.provider), Boolean(claudeToken), limits.codexModel);
-      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(base.versions.playbooks, entry.kind) }))) return false;
+      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(base.versions.playbooks, entry.kind, undefined, entry.team) }))) return false;
       const codexSlot = needsCodexSlot(choice.provider) ? await leaseCodexSlot(key, marker, usableSlots(limits)) : null;
       if (codexSlot === undefined) {
         await releaseLaunch(key, marker);

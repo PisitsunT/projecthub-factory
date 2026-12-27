@@ -1,3 +1,4 @@
+import { reportsModel } from "../lib/agent-team";
 import type { Execution } from "../lib/execution";
 import { harnessLabel, type Harness } from "../lib/harness";
 import { imageProblem } from "../lib/sandbox";
@@ -43,14 +44,20 @@ export type LaunchPlan =
  * and a checkout of the repo. A ticket asking for Modal where it cannot launch runs locally if it
  * can, and one asking for Local where it cannot runs on Modal if Modal can launch; otherwise it
  * waits queued. Without a Runs on label, a repo with no checkout here runs on Modal, or waits.
+ * `writer` is an agent team's: it beats the Harness label and the default while a harness reports
+ * its model; otherwise the usual choice runs, with a note.
  */
 export function planLaunch(
   overrides: SourceOverrides,
   settings: { harness: EffectiveHarness; execution: Execution },
   harnesses: readonly Harness[] | null,
   can: Capabilities,
+  writer: HarnessChoice | undefined,
 ): LaunchPlan {
-  const asked = ticketOverrides(overrides, harnesses);
+  // Launching a model T3 lacks would fail every tick.
+  const fits = writer && reportsModel(harnesses, writer) ? writer : null;
+  // A writer that fits replaces the Harness label, so nothing about the label is worth telling.
+  const asked = ticketOverrides(fits ? { ...overrides, harness: [] } : overrides, harnesses);
   const nameOf = (provider: string) => harnesses?.find((h) => h.id === provider)?.name ?? harnessLabel(provider);
   const notes = [...asked.problems];
 
@@ -60,6 +67,8 @@ export function planLaunch(
     if (model) harness = { provider: asked.provider, model };
     else notes.push(`${nameOf(asked.provider)} reports no current model, so it runs on the Settings harness ${nameOf(harness.provider)}.`);
   }
+  if (fits) harness = fits;
+  else if (writer) notes.push(`No machine reports the writer's model ${writer.model} on ${nameOf(writer.provider)}, so it runs on ${harness.model} on ${nameOf(harness.provider)}.`);
 
   const inSandbox = sandboxHarness(harness, can.driverOf(harness.provider), can.claude, can.codexModel);
   const modal = can.modal ?? (needsCodexSlot(inSandbox.choice.provider) && !can.codexSlot ? "no Codex login slot is usable" : null);
@@ -80,7 +89,7 @@ export function planLaunch(
     if (modal) return { kind: "wait", reason: `this runner has no checkout of the repo and cloud sandboxes cannot launch here (${modal})` };
     execution = "modal";
   }
-  if (execution === "modal" && (asked.provider || asked.execution)) {
+  if (execution === "modal" && (writer || asked.provider || asked.execution)) {
     if (inSandbox.fallback) notes.push(`In a cloud sandbox, ${inSandbox.fallback}.`);
   }
 

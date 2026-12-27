@@ -36,15 +36,15 @@ export function unclaimedRunsWithPr(db: NodePgDatabase<typeof schema>, within?: 
     );
 }
 
-/** `base` is the branch the pull request targets on GitHub. */
-export function conflictMessage(key: string, prUrl: string, playbook: string, base: string) {
+/** `base` is the branch the pull request targets on GitHub; `team` says the job has an agent team, whose verdicts the merge commit outdates. */
+export function conflictMessage(key: string, prUrl: string, playbook: string, base: string, team: boolean) {
   return [
     `Factory run ${key}: your pull request ${prUrl} now conflicts with ${base}.`,
     "",
     `Bring the branch up to date and get the PR green again. Follow the merge-conflict section of the factory playbook (${playbook}):`,
     `1. \`git fetch origin\` and \`git merge origin/${base}\` into this branch. Do not rebase and do not force-push.`,
     `2. Resolve every conflict so that both ${base}'s change and yours keep working. Then run lint, typecheck, tests and build.`,
-    "3. Commit the merge, push, wait for CI and review bots, and call report_stage with stage pr and the PR URL again.",
+    `3. Commit the merge, ${team ? "take that commit through Review and Test again as the agent team's playbook says, " : ""}push, wait for CI and review bots, and call report_stage with stage pr and the PR URL again.`,
     "If you cannot tell how the two changes should combine, report waiting with a concrete question instead of guessing.",
   ].join("\n");
 }

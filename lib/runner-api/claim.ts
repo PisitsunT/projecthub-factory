@@ -77,6 +77,7 @@ export async function claimDrafts(ctx: Ctx, { ready, targets, maxInFlight }: z.o
         repo: target,
         target_machine_id: draft.machineId ?? null,
         kind: draft.kind ?? null,
+        agent_team: draft.agentTeam ?? null,
         writeback: draft.writeback,
         claimed_at: now,
         updated_at: now,

@@ -22,6 +22,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import type { JobRow, MachineRow, TaskCommentRow, TaskRow } from "@/db/schema";
+import { sameTeam, type AgentTeam } from "@/lib/agent-team";
 import type { Harness } from "@/lib/harness";
 import { reportedHarnesses } from "@/lib/machine";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
@@ -78,17 +79,21 @@ const FIELDS = {
   execution: "place to run",
   assignee: "assignee",
   machineId: "machine",
+  agentTeam: "agents",
 } as const satisfies Partial<Record<keyof NewJob, string>>;
 type EditField = keyof typeof FIELDS;
 /** Empty when cleared; the others are left out. */
 const TEXTS: readonly EditField[] = ["title", "description", "doneWhen"];
 /** The fields someone changed, each with what it said before; null is left out. Only those, so the rest shows what the task says by then. */
-type EditDraft = { field: EditField; from: string | null; to: string | null }[];
+type EditDraft = { field: EditField; from: FieldValue; to: FieldValue }[];
+type FieldValue = string | AgentTeam | null;
+
+const sameValue = (a: FieldValue, b: FieldValue) => a === b || (typeof a === "object" && typeof b === "object" && sameTeam(a, b));
 
 function changesIn(saved: NewJob, now: NewJob): EditDraft {
   return (Object.keys(FIELDS) as EditField[]).flatMap((field) => {
     const [from, to] = [saved[field] || null, now[field] || null];
-    return from === to ? [] : [{ field, from, to }];
+    return sameValue(from, to) ? [] : [{ field, from, to }];
   });
 }
 
@@ -110,10 +115,11 @@ function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choice
     execution,
     assignee: task.assignee ?? undefined,
     machineId: task.machine_id ?? undefined,
+    agentTeam: task.agent_team ?? undefined,
   }));
   const [kept] = useState(() => readDraft<EditDraft>(me, draft) ?? []);
   /** What someone else changed under the kept edit, which Save would replace. */
-  const overtaken = kept.filter(({ field, from, to }) => (saved[field] || null) !== from && (saved[field] || null) !== to).map(({ field }) => FIELDS[field]);
+  const overtaken = kept.filter(({ field, from, to }) => !sameValue(saved[field] || null, from) && !sameValue(saved[field] || null, to)).map(({ field }) => FIELDS[field]);
   const form = useForm<NewJob>({
     resolver: zodResolver(newJobSchema),
     defaultValues: { ...saved, ...Object.fromEntries(kept.map(({ field, to }) => [field, to ?? (TEXTS.includes(field) ? "" : undefined)])) },
@@ -451,6 +457,9 @@ function TaskView({ task, comments, editing, onEditing, jobView, controls, notic
           <Fact label="Assignee">{task.assignee ?? "Nobody"}</Fact>
           <Fact label="Machine">{machine ?? "Any"}</Fact>
           <Fact label="Harness and place">{asked || "Settings default"}</Fact>
+          <Fact label="Agents">
+            {task.agent_team ? `${task.agent_team.writer.model} writes · ${task.agent_team.reviewer.model} reviews · ${task.agent_team.tester.model} tests` : "One agent"}
+          </Fact>
         </dl>
         {task.issue_edit && task.status !== "done" && <IssueChanged task={task} edit={task.issue_edit} running={isRunning(job)} />}
         <section aria-label="Description" className="flex flex-col gap-2">

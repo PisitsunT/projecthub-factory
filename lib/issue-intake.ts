@@ -200,7 +200,7 @@ export async function applyIssueChange(db: Db, change: IssueChange): Promise<Iss
   // Two deliveries at once both pick this round, and one of them files it.
   const next = await db
     .insert(tasks)
-    .values({ id, kind: latest.kind, done_when: latest.done_when, ...filed, issue_round: latest.issue_round + 1 })
+    .values({ id, kind: latest.kind, done_when: latest.done_when, agent_team: latest.agent_team, ...filed, issue_round: latest.issue_round + 1 })
     .onConflictDoNothing()
     .returning({ id: tasks.id });
   if (next.length === 0) return null;

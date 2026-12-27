@@ -10,8 +10,10 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/c
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { RepoSettingsRow } from "@/db/schema";
+import { defaultTeam, ROLE_LABELS, TEAM_ROLES, type AgentTeam, type TeamRole } from "@/lib/agent-team";
 import { EXECUTIONS, executionSchema } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
+import type { HarnessChoice } from "@/lib/settings";
 import { machineChoices, type PickableMachine } from "@/lib/machine-choices";
 import { assigneeChoices, type Person } from "@/lib/people";
 import { displayName } from "@/lib/repo-name";
@@ -142,6 +144,48 @@ function Choice({
   );
 }
 
+const teamItems: readonly Item[] = [{ value: UNSET, label: "One agent" }, { value: "team", label: "Writer, reviewer and tester" }];
+
+const modelValue = ({ provider, model }: HarnessChoice) => JSON.stringify([provider, model]);
+
+/** One agent, or which harness and model writes, reviews and tests. */
+function AgentFields({ team, harnesses, onChange }: { team: AgentTeam | undefined; harnesses: readonly Harness[]; onChange: (team: AgentTeam | undefined) => void }) {
+  const offering = harnesses.filter((h) => h.enabled && h.models.length > 0);
+  const models = offering.flatMap((h) => h.models.map((m) => ({ value: modelValue({ provider: h.id, model: m.slug }), label: m.name, ...(offering.length > 1 && { detail: h.name }) })));
+  const pick = (role: TeamRole, value: string | undefined) => {
+    if (!team || !value) return;
+    const [provider, model] = JSON.parse(value) as [string, string];
+    onChange({ ...team, [role]: { provider, model } });
+  };
+  return (
+    <>
+      <Choice
+        id="new-job-agents"
+        label="Agents"
+        items={teamItems}
+        value={team ? "team" : UNSET}
+        onChange={(v) => onChange(v ? (team ?? defaultTeam(harnesses) ?? undefined) : undefined)}
+        // A team the task already has can still be taken off.
+        disabled={!team && offering.length === 0}
+        description={
+          team
+            ? "The writer hands its commit to the reviewer, then to the tester. Either can send it back."
+            : offering.length === 0
+              ? "No machine reports a model yet."
+              : undefined
+        }
+      />
+      {team &&
+        TEAM_ROLES.map((role) => {
+          const value = modelValue(team[role]);
+          // One the task already names stays in the list, or saving would show another.
+          const items = models.some((m) => m.value === value) ? models : [...models, { value, label: team[role].model, detail: team[role].provider }];
+          return <Choice key={role} id={`new-job-${role}`} label={ROLE_LABELS[role]} items={items} value={value} onChange={(v) => pick(role, v)} />;
+        })}
+    </>
+  );
+}
+
 const kindItems: readonly Item[] = TASK_KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }));
 const runsOnItems: readonly Item[] = [{ value: UNSET, label: "Settings default" }, ...EXECUTIONS.map((e) => ({ value: e, label: RUNS_ON_LABELS[e] }))];
 
@@ -170,6 +214,8 @@ export function TaskFields({
   const now = useNow(CLOCK_TICK_MS);
   const assignee = useWatch({ control: form.control, name: "assignee" });
   const pinned = useWatch({ control: form.control, name: "machineId" });
+  // Not a Controller: its value falls back to the one it mounted with once the team is taken off.
+  const team = useWatch({ control: form.control, name: "agentTeam" });
   // The machines follow from who has the task, so there is none to pick while nobody has.
   const unheld = !assignee && unassigned === "nobody";
   const { any, options } = machineChoices(machines, me, assignee ?? null, project);
@@ -286,7 +332,17 @@ export function TaskFields({
         <Controller
           name="provider"
           control={form.control}
-          render={({ field }) => <Choice id="new-job-harness" label="Harness" items={harnessItems} value={field.value ?? UNSET} onChange={field.onChange} />}
+          render={({ field }) => (
+            <Choice
+              id="new-job-harness"
+              label="Harness"
+              items={harnessItems}
+              value={field.value ?? UNSET}
+              onChange={field.onChange}
+              disabled={Boolean(team)}
+              description={team ? "The writer's harness applies." : undefined}
+            />
+          )}
         />
         <Controller
           name="execution"
@@ -326,6 +382,7 @@ export function TaskFields({
           )}
         />
       </div>
+      <AgentFields team={team} harnesses={harnesses} onChange={(next) => form.setValue("agentTeam", next, { shouldDirty: true })} />
       <div className="flex flex-wrap items-start gap-2">
         {images.map((image) => (
           <div key={image.id} className="flex flex-col gap-1">

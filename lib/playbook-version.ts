@@ -17,8 +17,12 @@ export type ReadPlaybook = (path: string) => string;
 
 export const readCheckout: ReadPlaybook = (path) => readFileSync(join(checkoutPlaybooks(), path), "utf8");
 
+/** What a job with an agent team gets on top, from this checkout like the kind's playbook. */
+export const teamPlaybook = (read: ReadPlaybook = readCheckout) => read("agent-team.md").trim();
+
 /** `factory` is the version of the factory playbook the thread reads; undefined when the image records none. */
-export function launchVersion(factory: string | undefined, kind: TaskKind | null | undefined, read: ReadPlaybook = readCheckout) {
+export function launchVersion(factory: string | undefined, kind: TaskKind | null | undefined, read: ReadPlaybook = readCheckout, team = false) {
   const text = kind ? read(`kinds/${kind}.md`).trim() : "";
-  return createHash("sha256").update(`${factory ?? ""}\0${kind ?? ""}\0${text}`).digest("hex").slice(0, VERSION_LENGTH);
+  const extra = team ? `\0team\0${teamPlaybook(read)}` : "";
+  return createHash("sha256").update(`${factory ?? ""}\0${kind ?? ""}\0${text}${extra}`).digest("hex").slice(0, VERSION_LENGTH);
 }

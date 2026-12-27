@@ -362,6 +362,18 @@ try {
   assert.deepEqual((await decision(WRONG)).reasons, [wrong]);
   assert.deepEqual(await approveMerge((await row(WRONG)).id as JobId, { actor: "owner@example.com", headSha: "h20", via: "inbox" }, at(33)), { blocked: wrong });
 
+  // --- nor is an agent team's, until its reviewer and its tester both passed the head
+  const teamHead = "c".repeat(40);
+  const TEAM = await job("TEAM", AUTO, 24, { heads: [teamHead] });
+  const on = (model: string) => ({ provider: "claudeAgent", model });
+  await db.update(jobs).set({ agent_team: { writer: on("writer"), reviewer: on("reviewer"), tester: on("tester") } }).where(eq(jobs.key, TEAM));
+  assert.deepEqual(await decideMerges({ only: [TEAM], now: at(32) }), [`${TEAM}:handover`]);
+  assert.deepEqual((await decision(TEAM)).reasons, ["The agent reported no verdict from the reviewer.", "The agent reported no verdict from the tester."]);
+  assert.equal(putsTo(AUTO, 24).length, 0);
+  const verdict = (role: "reviewer" | "tester") => ({ role, model: role, sha: teamHead, passed: true, summary: "Looked." });
+  await db.update(jobs).set({ merge_assessment: { ...assessment, team: [verdict("reviewer"), verdict("tester")] }, stage_event_id: `auto-merge-regress-team-${stamp}` }).where(eq(jobs.key, TEAM));
+  assert.deepEqual(await decideMerges({ only: [TEAM], now: at(33) }), [`${TEAM}:merge`, `${TEAM}:merged`]);
+
   // --- nor is one that adds a secret, and what is written about it anywhere doesn't repeat the secret
   const token = `ghp_${"Zq8Lw3Rt6Yp1Vn5Kc9Hd2Mj7Xb4Fs0Ga"}7TuE`;
   const LEAK = await job("LEAK", AUTO, 23, { files: [{ filename: "src/api.ts", additions: 1, deletions: 0, patch: `@@ -2,0 +3 @@\n+const key = "${token}";` }] });
