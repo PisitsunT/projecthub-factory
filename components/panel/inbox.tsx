@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { JobRow } from "@/db/schema";
-import { CHECKING_ROLES } from "@/lib/agent-team";
+import { teamReasons } from "@/lib/agent-team";
 import { parseAssessment } from "@/lib/assessment";
 import { branchTitle } from "@/lib/base-branch";
 import { INBOX_LABELS, inboxReason, type InboxItem, type InboxKind } from "@/lib/inbox";
@@ -281,12 +281,14 @@ function ReviewFolds({ loaded, prUrl }: { loaded: Loaded; prUrl: string }) {
 }
 
 /** What to check before deciding, a line each. */
-function Facts({ item: { job, kind }, loaded }: { item: Item; loaded: Loaded | null }) {
+function Facts({ item: { job, kind, decision }, loaded }: { item: Item; loaded: Loaded | null }) {
   const evidence = kind === "handover" ? jobEvidenceLine(job) : null;
   const checks = evidence && currentEvidence(job);
   const assessment = parseAssessment(job.merge_assessment);
   const assumptions = assessment?.assumptions ?? [];
-  const teamPassed = CHECKING_ROLES.every((role) => assessment?.team?.findLast((v) => v.role === role)?.passed);
+  // With merging off and the PR not read yet no head is known, so the two are held to one commit.
+  const head = (loaded?.kind === "ready" && loaded.review?.headSha) || decision?.headSha || assessment?.team?.at(-1)?.sha;
+  const teamPassed = teamReasons(job.agent_team, assessment?.team, head ?? "").length === 0;
   if (!evidence && !assessment && !(loaded && job.pr_url)) return null;
   return (
     <div className="divide-y rounded-lg border">
@@ -303,7 +305,7 @@ function Facts({ item: { job, kind }, loaded }: { item: Item; loaded: Loaded | n
         </Fold>
       )}
       {assessment && job.agent_team && (
-        <Fold label="Team" tone={teamPassed ? "success" : "destructive"} summary={teamPassed ? "The reviewer and the tester passed it" : "Not passed by both the reviewer and the tester"}>
+        <Fold label="Team" tone={teamPassed ? "success" : "destructive"} summary={teamPassed ? "The reviewer and the tester passed it" : "The reviewer and the tester haven't both passed the latest commit on the models picked"}>
           <TeamVerdicts verdicts={assessment.team} />
         </Fold>
       )}

@@ -145,6 +145,11 @@ try {
   const start = (sessionId: string, t3ThreadId: string) =>
     ingest(db, [eventSchema.parse({ kind: "session_start", eventId: `${sessionId}-start`, sessionId, at: Date.now(), cwd: "/tmp/x", branch: attemptBranch(key, first.attempt), t3ThreadId })]);
   sessions.push(`${id}-writer`, `${id}-reviewer`);
+  // Nor when the writer's harness opens no session: the runner bound its thread.
+  await db.update(jobs).set({ t3_thread_id: "thread-writer" }).where(eq(jobs.id, first.id));
+  await start(`${id}-reviewer`, "thread-reviewer");
+  const unopened = await jobOf();
+  assert.deepEqual([unopened.session_id, unopened.t3_thread_id], [null, "thread-writer"]);
   await start(`${id}-writer`, "thread-writer");
   await start(`${id}-reviewer`, "thread-reviewer");
   const linked = await jobOf();

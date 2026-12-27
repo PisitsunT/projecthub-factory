@@ -1,10 +1,11 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "../db/schema";
 import { agents, events, jobEvidence, jobs, jobScreenshots, runs } from "../db/schema";
 import type { FactoryEvent, Usage } from "./events";
 import { summarize } from "./evidence";
 import { normalizeAssessment } from "./assessment";
+import { PENDING } from "./binding";
 import { attemptBranchSql } from "./branch-sql";
 import { parseBranch } from "./factory";
 import { foreignReport } from "./runner-api/reports";
@@ -323,6 +324,17 @@ async function applyStage(tx: Tx, e: Extract<FactoryEvent, { kind: "stage" }>) {
     });
 }
 
+/**
+ * Whether a session on a team job's branch can be the writer's: a reviewer or tester started as a T3
+ * thread is one there too. The first session stays, and a job already bound to a thread takes none
+ * from another, since not every writer opens a session.
+ */
+const writersSession = ({ sessionId, t3ThreadId }: Extract<FactoryEvent, { kind: "session_start" }>) =>
+  and(
+    or(isNull(jobs.session_id), eq(jobs.session_id, sessionId)),
+    t3ThreadId ? or(isNull(jobs.t3_thread_id), like(jobs.t3_thread_id, `${PENDING}%`), eq(jobs.t3_thread_id, t3ThreadId)) : undefined,
+  );
+
 async function linkSession(tx: Tx, event: Extract<FactoryEvent, { kind: "session_start" }>) {
   const key = parseBranch(event.branch)?.key;
   if (!key) return;
@@ -334,8 +346,7 @@ async function linkSession(tx: Tx, event: Extract<FactoryEvent, { kind: "session
       updated_at: when(event.at),
     })
     // Only the job's current attempt branch, so an older attempt's thread cannot move a retry.
-    // A team's reviewer or tester started as a T3 thread is a session on that branch too, so the writer's, which came first, stays.
-    .where(and(eq(jobs.key, key), eq(attemptBranchSql, event.branch!), or(isNull(jobs.agent_team), isNull(jobs.session_id), eq(jobs.session_id, event.sessionId))));
+    .where(and(eq(jobs.key, key), eq(attemptBranchSql, event.branch!), or(isNull(jobs.agent_team), writersSession(event))));
 }
 
 /** Moves the claimed job the event names; undefined when it names none. */
