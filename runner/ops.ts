@@ -532,6 +532,7 @@ export async function toLaunch(machineId: string) {
     branch: attemptBranch(job.key, job.attempt),
     threadTitle: `${job.key} ${job.title}`,
     message: launchMessage(job),
+    kind: job.kind ?? null,
   }));
 }
 
@@ -686,7 +687,7 @@ export const claimLaunch = (
   marker: string,
   { id, repos, maxInFlight }: LaunchSlot,
   harness?: HarnessChoice,
-  where?: { execution: Execution; ticket: TicketRecord | null; base?: string },
+  where?: { execution: Execution; ticket: TicketRecord | null; base?: string; playbooks?: string },
 ) => api("jobs.claimLaunch", { key, marker, repos, maxInFlight, harness: harness && { provider: harness.provider, model: harness.model }, where }, id);
 
 /** Clears a launch that made no thread, with any sandbox and login slot it held; the caller ends the sandbox first. */

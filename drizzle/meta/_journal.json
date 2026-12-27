@@ -379,6 +379,13 @@
       "when": 1798362427885,
       "tag": "0053_slack_per_person",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798370647855,
+      "tag": "0054_playbook_version",
+      "breakpoints": true
     }
   ]
 }

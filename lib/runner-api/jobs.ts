@@ -217,7 +217,7 @@ export const claimLaunchInput = z.strictObject({
   repos: strings,
   maxInFlight: z.number().int(),
   harness: z.strictObject({ provider: z.string(), model: z.string() }).optional(),
-  where: z.strictObject({ execution: z.custom<Execution>((v) => v === "local" || v === "modal"), ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional() }).optional(),
+  where: z.strictObject({ execution: z.custom<Execution>((v) => v === "local" || v === "modal"), ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional(), playbooks: z.string().optional() }).optional(),
 });
 
 /**
@@ -234,7 +234,7 @@ export async function claimLaunch({ db, me }: Ctx, { key, marker, repos, maxInFl
       t3_thread_id: marker,
       machine_id: me,
       ...(harness && { provider: harness.provider, model: harness.model }),
-      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null }),
+      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null, playbook_version: where.playbooks ?? null }),
     })
     .where(
       and(

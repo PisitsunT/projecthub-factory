@@ -6,8 +6,10 @@ import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, localHost, type JobHost } from "../lib/host";
 import { terminateSandbox } from "../lib/modal-host";
 import { withPlaybook } from "../lib/playbook";
+import { launchVersion } from "../lib/playbook-version";
 import { checkPushes, localScanner } from "../lib/push-check";
-import { builtVersions, imageProblem, REPO_DIR } from "../lib/sandbox";
+import { builtVersions, imageProblem, playbooksVersion, REPO_DIR } from "../lib/sandbox";
+import type { TaskKind } from "../lib/task-kinds";
 import { baseImageBuild } from "./base-image";
 import { modalSecretName, parseDetail, repoImage } from "../lib/onboarding";
 import { RECIPE_PATH, UNMERGED_RECIPE_PATH, type Recipe } from "../lib/recipe";
@@ -174,6 +176,8 @@ export type LaunchEntry = {
   ticket: TicketRecord | null;
   /** The repo's base branch at this launch; main when left out. */
   base?: string;
+  /** The kind of work, whose playbook the message carries; the playbook version records it. */
+  kind?: TaskKind | null;
 };
 
 /** Runs once a launch holds the job, before its thread starts. */
@@ -321,7 +325,7 @@ async function launchLocal(
   const launched = await launchEntries(pending, {
     async claim(key, marker) {
       const entry = byKey.get(key)!;
-      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base }))) return false;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind) }))) return false;
       await claimed(entry);
       return true;
     },
@@ -446,7 +450,7 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
       }
       if (start.outdated) runtime.log("sandbox:warm-image-outdated", { key, repo: entry.repo, reason: start.outdated });
       const { choice, fallback } = sandboxHarness(entry.harness, runtime.driverOf(entry.harness.provider), Boolean(claudeToken), limits.codexModel);
-      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base }))) return false;
+      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(base.versions.playbooks, entry.kind) }))) return false;
       const codexSlot = needsCodexSlot(choice.provider) ? await leaseCodexSlot(key, marker, usableSlots(limits)) : null;
       if (codexSlot === undefined) {
         await releaseLaunch(key, marker);

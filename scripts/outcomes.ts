@@ -64,13 +64,14 @@ const total = summarize(rows);
 const byWeek = groupSummaries(rows, (row) => weekOf(row.claimed_at));
 const byKind = groupSummaries(rows, (row) => row.kind ?? "none");
 const byModel = groupSummaries(rows, (row) => row.model ?? "none");
+const byVersion = groupSummaries(rows, (row) => row.playbook_version ?? "not recorded");
 
 if (json) {
-  console.log(JSON.stringify({ days, total, byWeek, byKind, byModel }, null, 2));
+  console.log(JSON.stringify({ days, total, byWeek, byKind, byModel, byVersion }, null, 2));
 } else {
   console.log(`Jobs claimed in the last ${days} days: ${total.jobs}\n`);
   console.table(OUTCOMES.map((o) => ({ outcome: OUTCOME_LABELS[o], jobs: total.counts[o] })));
-  for (const [title, groups] of [["By week (claimed)", byWeek], ["By kind", byKind], ["By model", byModel]] as const) {
+  for (const [title, groups] of [["By week (claimed)", byWeek], ["By kind", byKind], ["By model", byModel], ["By playbook version (bun scripts/playbook-watch.ts compares them)", byVersion]] as const) {
     console.log(`\n${title}`);
     console.table([...groups.map(([name, s]) => line(name, s)), line("all", total)]);
   }

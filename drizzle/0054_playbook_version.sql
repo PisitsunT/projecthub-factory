@@ -1,0 +1,1 @@
+ALTER TABLE "jobs" ADD COLUMN "playbook_version" text;
