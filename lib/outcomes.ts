@@ -23,7 +23,7 @@ export const OUTCOME_LABELS: Record<Outcome, string> = {
 /** Outcomes a job does not leave on its own. */
 export const FINISHED_OUTCOMES = ["merged_auto", "merged_owner", "reverted", "failed"] as const satisfies readonly Outcome[];
 
-export type OutcomeJob = Pick<JobRow, "stage" | "attempt" | "kind" | "model" | "claimed_at" | "merge_decision" | "merge_assessment">;
+export type OutcomeJob = Pick<JobRow, "stage" | "attempt" | "kind" | "model" | "claimed_at" | "merge_decision" | "merge_assessment" | "playbook_version">;
 
 /** A job and what its runs spent, in USD; null when some run's model has no known price. */
 export type OutcomeRow = OutcomeJob & { cost: number | null };

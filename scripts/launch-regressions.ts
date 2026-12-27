@@ -36,6 +36,12 @@ try {
   await releaseLaunch(id, "pending:2");
   assert.equal((await db.select().from(jobs).where(eq(jobs.key, id)))[0]!.t3_thread_id, "pending:1", "only the holder's marker is released");
   await releaseLaunch(id, "pending:1");
+  assert.equal(await claimLaunch(id, "pending:v1", slot, undefined, { execution: "local", ticket: null, playbooks: "abc123def456" }), true);
+  assert.equal((await db.select().from(jobs).where(eq(jobs.key, id)))[0]!.playbook_version, "abc123def456", "a launch records the playbook version it ran under");
+  await releaseLaunch(id, "pending:v1");
+  assert.equal(await claimLaunch(id, "pending:v2", slot, undefined, { execution: "local", ticket: null }), true);
+  assert.equal((await db.select().from(jobs).where(eq(jobs.key, id)))[0]!.playbook_version, null, "a runner that sends no version records none, not the last attempt's");
+  await releaseLaunch(id, "pending:v2");
   assert.equal(await claimLaunch(id, "pending:3", slot), true, "a released job can launch again");
   // The binding × stop state space (lib/binding.ts). Each cell checks the predicate, its SQL
   // twin, what deliverStops does, and whether a retry claim may start a new attempt.

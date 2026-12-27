@@ -193,6 +193,8 @@ export const jobs = pgTable(
     model: text("model"),
     /** Where this attempt's thread was launched; null before a launch and for launches recorded before it was kept. */
     execution: text("execution").$type<Execution>(),
+    /** Which playbooks this attempt's thread was told to follow, as lib/playbook-version.ts hashes them; null before a launch and for launches recorded before it was kept. */
+    playbook_version: text("playbook_version"),
     /** What the ticket's override labels asked for at launch and each fallback the runner took instead; see lib/ticket-overrides.ts. */
     ticket_overrides: jsonb("ticket_overrides").$type<TicketRecord>(),
     session_id: text("session_id"),
