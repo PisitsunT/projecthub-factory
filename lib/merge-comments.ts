@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ROLE_LABELS, type TeamVerdict } from "./agent-team";
 import type { MergeAssessment } from "./assessment";
 import { branchTitle, DEFAULT_BASE } from "./base-branch";
 import { PRODUCER_LABELS, shortSha } from "./evidence";
@@ -17,12 +18,15 @@ const failedList = (failed: readonly string[]) => (failed.length > 0 ? failed.jo
 const confidenceLine = ({ confidence }: MergeAssessment) =>
   confidence.confident ? "Confident it built what the issue asked for and that it works." : `Not confident: ${confidence.reason ?? "no reason given."}`;
 
+const verdictLine = ({ role, model, sha, passed, summary }: TeamVerdict) => `${ROLE_LABELS[role]} (\`${model}\`, ${shortSha(sha)}) ${passed ? "passed" : "didn't pass"}: ${summary}`;
+
 function assessmentBlock(assessment: MergeAssessment | null) {
   if (!assessment) return [];
   return [
     `**How I read the issue**\n\n${assessment.interpretation}`,
     assessment.assumptions.length > 0 ? `**Assumptions I made**\n\n${bullets(assessment.assumptions)}` : "",
     `**Confidence**\n\n${confidenceLine(assessment)}`,
+    assessment.team ? `**Reviewed and tested by**\n\n${bullets(assessment.team.map(verdictLine))}` : "",
     assessment.notes ? `**Notes**\n\n${assessment.notes}` : "",
   ];
 }

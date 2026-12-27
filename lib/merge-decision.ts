@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { teamReasons, type AgentTeam } from "./agent-team";
 import type { MergeAssessment } from "./assessment";
 import { headEvidenceSchema, notVerifiedWhy, shortSha, type HeadEvidence } from "./evidence";
 import { uiFiles } from "./screenshots";
@@ -148,6 +149,8 @@ export type PrFacts = {
 export type DecisionInput = {
   policy: RepoPolicy;
   assessment: MergeAssessment | null;
+  /** The job's agent team, whose reviewer and tester must both have passed the head. */
+  team?: AgentTeam | null;
   labels: readonly string[];
   /** Null only when autonomy is off, which never asks GitHub. */
   pr: PrFacts | null;
@@ -265,7 +268,7 @@ export const OFF_DECISION: Decision = { outcome: "handover", reasons: [] };
 export function decideMerge(input: DecisionInput): Decision {
   if (input.policy.autonomy === "off") return OFF_DECISION;
   if (!input.pr) throw new Error("decideMerge needs the PR's facts unless autonomy is off");
-  const reasons = [...(input.wrongBase ? [input.wrongBase] : []), ...agentReasons(input), ...hardLimits(input, input.pr), ...screenshotReasons(input, input.pr), ...input.trustEdits, ...evidenceReasons(input, input.pr)];
+  const reasons = [...(input.wrongBase ? [input.wrongBase] : []), ...agentReasons(input), ...(input.assessment ? teamReasons(input.team, input.assessment.team, input.pr.headSha) : []), ...hardLimits(input, input.pr), ...screenshotReasons(input, input.pr), ...input.trustEdits, ...evidenceReasons(input, input.pr)];
   if (reasons.length > 0) return { outcome: "handover", reasons };
   const waiting = waitingOn(input, input.pr);
   if (waiting.length > 0) {

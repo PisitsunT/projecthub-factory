@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { teamVerdictSchema, type TeamVerdict } from "./agent-team";
 import { screenshotsInputSchema, type ScreenshotRef } from "./screenshots";
 
 // The agent's merge assessment, sent with stage pr. The agent recommends merge when it is confident
@@ -46,6 +47,7 @@ export const assessmentInputSchema = z
     screenshots: screenshotsInputSchema
       .optional()
       .describe("Browser screenshots of every page or screen you changed, as the playwright server saved them, each with a caption. Required when the change shows on a page."),
+    team: z.array(teamVerdictSchema).max(2).optional().describe("Only when the task has an agent team: the last verdict of its reviewer and its tester."),
   })
   .refine((a) => a.confidence !== undefined || legacyFieldsSchema.safeParse(a).success, { message: "the assessment needs confidence", path: ["confidence"] })
   .refine((a) => a.confidence?.confident !== false || a.confidence.reason, { message: "say why you aren't confident in confidence.reason", path: ["confidence", "reason"] })
@@ -62,6 +64,7 @@ export type MergeAssessment = {
   confidence: { confident: boolean; reason?: string };
   notes?: string;
   screenshots?: ScreenshotRef[];
+  team?: TeamVerdict[];
 };
 
 /** A six-check report: merge meant confident; a handover's failed checks, or else its review focus, are the reason. */
@@ -75,7 +78,7 @@ function fromLegacy(a: AssessmentInput, { checks, reviewFocus }: z.infer<typeof 
 
 /** A validated report in either shape, in the current one. */
 export function normalizeAssessment(a: AssessmentInput): MergeAssessment {
-  const base = { recommendation: a.recommendation, interpretation: a.interpretation, assumptions: a.assumptions, ...(a.screenshots?.length && { screenshots: a.screenshots }) };
+  const base = { recommendation: a.recommendation, interpretation: a.interpretation, assumptions: a.assumptions, ...(a.screenshots?.length && { screenshots: a.screenshots }), ...(a.team?.length && { team: a.team }) };
   if (a.confidence) return { ...base, confidence: a.confidence, ...(a.notes && { notes: a.notes }) };
   return { ...base, ...fromLegacy(a, legacyFieldsSchema.parse(a)) };
 }
