@@ -1,7 +1,9 @@
 import { CheckIcon, XIcon } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import type { JobRow } from "@/db/schema";
+import { ROLE_LABELS, type TeamVerdict } from "@/lib/agent-team";
 import { parseAssessment, type MergeAssessment } from "@/lib/assessment";
+import { shortSha } from "@/lib/evidence";
 import { AUTONOMY_LABELS, mergeDecisionSchema, type FactoryMerge, type MergeDecision, type MergeWatch } from "@/lib/merge-decision";
 import { cn } from "@/lib/utils";
 import { shownDecision } from "./cards";
@@ -68,6 +70,26 @@ export function Confidence({ assessment: { confidence } }: { assessment: MergeAs
   );
 }
 
+/** What the reviewer and the tester of an agent team last said. */
+function Team({ verdicts }: { verdicts: readonly TeamVerdict[] }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <h4 className="text-xs font-medium text-muted-foreground">Team</h4>
+      {verdicts.map((v, i) => (
+        <div key={i} className="flex gap-2">
+          {v.passed ? <CheckIcon aria-label="Passed" className="mt-0.5 size-4 shrink-0 text-success" /> : <XIcon aria-label="Didn't pass" className="mt-0.5 size-4 shrink-0 text-destructive" />}
+          <div className="flex min-w-0 flex-col">
+            <span className="font-medium wrap-anywhere">
+              {ROLE_LABELS[v.role]} <span className="font-mono text-xs font-normal text-muted-foreground">{v.model} · {shortSha(v.sha)}</span>
+            </span>
+            <span className="whitespace-pre-wrap text-muted-foreground">{v.summary}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Assessment({ job, assessment }: { job: JobRow; assessment: MergeAssessment }) {
   return (
     <div className="flex flex-col gap-2.5">
@@ -89,6 +111,7 @@ function Assessment({ job, assessment }: { job: JobRow; assessment: MergeAssessm
         </div>
       )}
       <Confidence assessment={assessment} />
+      {assessment.team && <Team verdicts={assessment.team} />}
       {assessment.screenshots?.length ? (
         <div className="flex flex-col gap-1">
           <h4 className="text-xs font-medium text-muted-foreground">Screenshots</h4>
