@@ -343,7 +343,7 @@ export function LivePanel({
     pickWhose("all");
     if (repo) pickRepo(null);
   };
-  const newJob = useNewJob(creating, (key, job) => {
+  const newJob = useNewJob(creating, taskRows, (key, job) => {
     // Nothing the page is narrowed to may hide the job just added.
     if (!matches(search, { title: job.title, key })) setSearch("");
     if (job.assignee && job.assignee !== me) pickWhose("all");

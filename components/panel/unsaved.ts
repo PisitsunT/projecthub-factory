@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { draftNames } from "./drafts";
 
 type Check = () => boolean;
 
@@ -22,5 +23,5 @@ export function useUnsaved(name: string, changed: Check) {
   }, [name]);
 }
 
-/** The names of the forms with something not saved. */
-export const unsavedForms = () => [...new Set([...forms.values()].filter((f) => f.changed()).map((f) => f.name))];
+/** The names of the forms with something not saved, and of the drafts `me` left, which may be from another page. */
+export const unsavedForms = (me: string) => [...new Set([...[...forms.values()].filter((f) => f.changed()).map((f) => f.name), ...draftNames(me)])];

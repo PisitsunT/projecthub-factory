@@ -32,6 +32,7 @@ import { ticketOverrides } from "@/lib/ticket-overrides";
 import { cn } from "@/lib/utils";
 import { useCanIn, useMe } from "./access";
 import { HIDDEN_MACHINE } from "./cards";
+import { dropDraft, keepDraft, readDraft, useHasDraft } from "./drafts";
 import { FullViewToggle, leaveOnEscape, type FullView } from "./full-view";
 import { jobsHref, type JobView } from "./job-view";
 import { PANE_BODY } from "./list-page";
@@ -43,7 +44,6 @@ import { STAGE_META } from "./stages";
 import { StartButton, useTaskAction, waitingFor } from "./task-card";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
 import { ShortTime } from "./time";
-import { useUnsaved } from "./unsaved";
 
 /** The text as written, with the images stored beside the task shown in place. */
 function TaskText({ text }: { text: string }) {
@@ -66,39 +66,81 @@ function TaskText({ text }: { text: string }) {
   );
 }
 
-/** The task's own form, filled in with what it says as it opens. */
+const editDraft = (task: TaskRow) => `edit ${task.id}`;
+
+const FIELDS = {
+  title: "title",
+  description: "description",
+  kind: "kind of work",
+  doneWhen: "Done when",
+  repo: "repository",
+  provider: "harness",
+  execution: "place to run",
+  assignee: "assignee",
+  machineId: "machine",
+} as const satisfies Partial<Record<keyof NewJob, string>>;
+type EditField = keyof typeof FIELDS;
+/** Empty when cleared; the others are left out. */
+const TEXTS: readonly EditField[] = ["title", "description", "doneWhen"];
+/** The fields someone changed, each with what it said before; null is left out. Only those, so the rest shows what the task says by then. */
+type EditDraft = { field: EditField; from: string | null; to: string | null }[];
+
+function changesIn(saved: NewJob, now: NewJob): EditDraft {
+  return (Object.keys(FIELDS) as EditField[]).flatMap((field) => {
+    const [from, to] = [saved[field] || null, now[field] || null];
+    return from === to ? [] : [{ field, from, to }];
+  });
+}
+
+/** The task's own form, filled in with what it says as it opens and what was changed and not saved before. */
 function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choices: TaskChoices; controls: ReactNode; onDone: () => void }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const { provider, execution } = ticketOverrides(task.overrides, choices.harnesses);
+  const me = useMe();
+  const draft = editDraft(task);
+  const [saved] = useState<NewJob>(() => ({
+    requestId: task.id,
+    title: task.title,
+    description: task.description,
+    kind: task.kind ?? undefined,
+    doneWhen: task.done_when ?? "",
+    repo: taskRepo(task, choices.repos),
+    provider,
+    execution,
+    assignee: task.assignee ?? undefined,
+    machineId: task.machine_id ?? undefined,
+  }));
+  const [kept] = useState(() => readDraft<EditDraft>(me, draft) ?? []);
+  /** What someone else changed under the kept edit, which Save would replace. */
+  const overtaken = kept.filter(({ field, from, to }) => (saved[field] || null) !== from && (saved[field] || null) !== to).map(({ field }) => FIELDS[field]);
   const form = useForm<NewJob>({
     resolver: zodResolver(newJobSchema),
-    defaultValues: {
-      requestId: task.id,
-      title: task.title,
-      description: task.description,
-      kind: task.kind ?? undefined,
-      doneWhen: task.done_when ?? "",
-      repo: taskRepo(task, choices.repos),
-      provider,
-      execution,
-      assignee: task.assignee ?? undefined,
-      machineId: task.machine_id ?? undefined,
-    },
+    defaultValues: { ...saved, ...Object.fromEntries(kept.map(({ field, to }) => [field, to ?? (TEXTS.includes(field) ? "" : undefined)])) },
   });
   const images = useTaskImages(form);
-  const { defaultValues } = form.formState;
-  // Compared by value: an added image changes the description without marking the form dirty.
-  useUnsaved(`Edit ${task.key}`, () => {
-    const now = form.getValues();
-    return (Object.keys(now) as (keyof NewJob)[]).some((field) => (now[field] ?? "") !== (defaultValues?.[field] ?? ""));
-  });
+  const changed = useHasDraft(me, draft);
+  useEffect(
+    () =>
+      form.subscribe({
+        formState: { values: true },
+        callback: ({ values }) => {
+          const changes = changesIn(saved, values);
+          if (changes.length > 0) keepDraft(me, draft, `Edit ${task.key}`, changes);
+          else dropDraft(me, draft);
+        },
+      }),
+    [form, saved, me, draft, task.key],
+  );
   const busy = pending || images.uploading;
   const submit = form.handleSubmit((values) => {
     setFailure(null);
+    const sent = readDraft(me, draft);
     startTransition(async () => {
       const outcome = await editTask(task.id, values).catch((e: unknown) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
       if (!outcome.ok) return setFailure(outcome.message);
+      // Unless it was closed while saving, opened again and changed further.
+      if (readDraft(me, draft) === sent) dropDraft(me, draft);
       toastManager.add({ type: "success", title: outcome.message });
       onDone();
     });
@@ -118,12 +160,26 @@ function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choice
             <h2 className="min-w-0 text-base font-semibold">Edit {task.key}</h2>
             {controls}
           </div>
+          {overtaken.length > 0 && (
+            <p role="status" className="text-sm text-warning">
+              Someone changed the {new Intl.ListFormat("en").format(overtaken)} after you started this edit. Save replaces that with yours.
+            </p>
+          )}
           <TaskFields form={form} images={images} choices={choices} unassigned="nobody" />
         </div>
       </div>
       <FormBar failure={failure}>
-        <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>
-          Cancel
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={pending}
+          onClick={() => {
+            dropDraft(me, draft);
+            onDone();
+          }}
+        >
+          {changed ? "Discard" : "Cancel"}
         </Button>
         <Button type="submit" size="sm" disabled={busy}>
           {busy && <Spinner data-icon="inline-start" />}
@@ -131,6 +187,29 @@ function TaskEditor({ task, choices, controls, onDone }: { task: TaskRow; choice
         </Button>
       </FormBar>
     </form>
+  );
+}
+
+/** Says that an edit was left without saving, and offers to go on with it. */
+function KeptEdit({ task, running, onEdit }: { task: TaskRow; running: boolean; onEdit: () => void }) {
+  const me = useMe();
+  const work = useCanIn("work", task.project);
+  if (!useHasDraft(me, editDraft(task)) || !work) return null;
+  const held = running || !EDITABLE.includes(task.status);
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm">
+      <p className="min-w-40 flex-1">Your changes to this task are not saved.{held && " It can't be edited now."}</p>
+      <div className="ms-auto flex gap-2">
+        <Button size="sm" variant="ghost" onClick={() => dropDraft(me, editDraft(task))}>
+          Discard
+        </Button>
+        {!held && (
+          <Button size="sm" variant="outline" onClick={onEdit}>
+            Continue editing
+          </Button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -325,6 +404,7 @@ function TaskView({ task, comments, editing, onEditing, jobView, controls, notic
           </div>
           <h2 className="text-base font-semibold text-pretty wrap-anywhere">{task.title}</h2>
           {notice}
+          <KeptEdit task={task} running={isRunning(job)} onEdit={() => onEditing(true)} />
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="rounded-md font-normal">
               {task.status === "ready" ? waitingFor(machine) : TASK_LABELS[task.status]}

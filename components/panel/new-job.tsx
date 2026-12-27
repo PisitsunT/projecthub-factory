@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { XIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { createJob } from "@/app/actions/new-job";
 import { Button } from "@/components/ui/button";
@@ -12,41 +12,83 @@ import { Spinner } from "@/components/ui/spinner";
 import { toastManager } from "@/components/ui/toast";
 import { newJobSchema, type NewJob } from "@/lib/new-job-schema";
 import { missingToStart } from "@/lib/task-kinds";
+import { useMe } from "./access";
+import { dropDraft, keepDraft, readDraft, useHasDraft } from "./drafts";
 import { leaveOnEscape } from "./full-view";
 import { newJobHref, type JobView } from "./job-view";
 import { PANE_BODY } from "./list-page";
 import { TaskFields, useTaskImages, type TaskChoices } from "./task-fields";
-import { useUnsaved } from "./unsaved";
 
 const blank = (): NewJob => ({ title: "", description: "", requestId: crypto.randomUUID() });
 
 /** Read from the address, since filing can finish after the page has moved on. */
 const formIsOpen = () => window.location.pathname === "/" && new URLSearchParams(window.location.search).get("new") === "1";
 
+const DRAFT = "new-job";
+
+/** The request of the draft that was filed last. Outside the page, which can be left and come back to while it files. */
+let filed: string | null = null;
+const filedListeners = new Set<() => void>();
+const onFiledChange = (notify: () => void) => {
+  filedListeners.add(notify);
+  return () => {
+    filedListeners.delete(notify);
+  };
+};
+function markFiled(requestId: string) {
+  filed = requestId;
+  filedListeners.forEach((l) => l());
+}
+
 /**
- * The New job draft. Held by the page, so what was typed is still there after the form closes or
- * another job opens; it goes once it is filed. `onFiled` runs only while the form is still open.
+ * The New job draft. Held by the page and kept in the tab (drafts.ts), so what was typed is still there
+ * after the form closes, another job opens, or the page is left or reloaded; it goes once it is filed or
+ * discarded. `tasks` are the ones on the Board. `onFiled` runs only while the form is still open.
  */
-export function useNewJob(open: boolean, onFiled: (key: string, job: NewJob) => void) {
+export function useNewJob(open: boolean, tasks: readonly { id: string }[], onFiled: (key: string, job: NewJob) => void) {
+  const me = useMe();
   const form = useForm<NewJob>({ resolver: zodResolver(newJobSchema), defaultValues: blank() });
   const images = useTaskImages(form);
   const [failure, setFailure] = useState<string | null>(null);
   // Not a transition: closing the form must not wait for the filing.
   const [filing, setFiling] = useState(false);
   const [opening, startOpening] = useTransition();
-  /** The request of the draft that was filed last. */
-  const [filed, setFiled] = useState<string | null>(null);
-  useUnsaved("New job", () => {
-    const { title, description, doneWhen, requestId } = form.getValues();
-    return requestId !== filed && Boolean(title.trim() || description.trim() || doneWhen?.trim());
+  const lastFiled = useSyncExternalStore(onFiledChange, () => filed, () => null);
+  const changed = useHasDraft(me, DRAFT);
+
+  const restore = useEffectEvent(() => {
+    const kept = readDraft<NewJob>(me, DRAFT);
+    if (!kept) return;
+    // Filed just before the page went away. Filing it again would answer with that task and lose what is typed since.
+    if (kept.requestId === filed || tasks.some((t) => t.id === kept.requestId)) return dropDraft(me, DRAFT);
+    form.reset(kept);
+    images.restore(kept.description);
   });
+  // After hydration, since the server doesn't know the draft.
+  useEffect(() => {
+    restore();
+    return form.subscribe({
+      formState: { values: true },
+      callback: ({ values }) => {
+        const { title, description, doneWhen, requestId } = values;
+        if (requestId !== filed && (title.trim() || description.trim() || doneWhen?.trim())) keepDraft(me, DRAFT, "New job", values);
+        else dropDraft(me, DRAFT);
+      },
+    });
+  }, [me, form]);
 
   // After the form is gone, so it never shows empty while the new task opens.
   useEffect(() => {
-    if (open || filed === null || form.getValues("requestId") !== filed) return;
+    if (open || lastFiled === null || form.getValues("requestId") !== lastFiled) return;
     form.reset(blank());
     images.clear();
-  }, [open, filed, form, images]);
+  }, [open, lastFiled, form, images]);
+
+  const discard = () => {
+    form.reset(blank());
+    images.clear();
+    setFailure(null);
+  };
 
   const submit = (backlog: boolean) =>
     form.handleSubmit(async (values) => {
@@ -57,12 +99,13 @@ export function useNewJob(open: boolean, onFiled: (key: string, job: NewJob) => 
       const outcome = await createJob({ ...values, ...(backlog && { backlog }) }).catch((e: unknown) => ({ ok: false as const, message: e instanceof Error ? e.message : String(e) }));
       setFiling(false);
       if (!outcome.ok) return setFailure(outcome.message);
-      setFiled(values.requestId);
+      markFiled(values.requestId);
+      dropDraft(me, DRAFT);
       if (formIsOpen()) startOpening(() => onFiled(outcome.identifier, values));
       else toastManager.add({ type: "success", title: `${outcome.identifier} is ${backlog || outcome.missing ? "in the backlog" : "waiting for a runner"}` });
     });
 
-  return { form, images, failure, submit, busy: filing || opening || images.uploading };
+  return { form, images, failure, submit, changed, discard, busy: filing || opening || images.uploading };
 }
 
 /** Opens the New job form beside the jobs. */
@@ -92,7 +135,7 @@ export function NewJobLink({ view, variant, children }: { view: JobView; variant
 /** Writes a task on the Board: started right away, or kept in the backlog until someone starts it. */
 export function NewJobPane({ job, choices, closeHref }: { job: ReturnType<typeof useNewJob>; choices: TaskChoices; closeHref: string }) {
   const router = useRouter();
-  const { form, images, failure, submit, busy } = job;
+  const { form, images, failure, submit, changed, discard, busy } = job;
   return (
     <aside aria-label="New job" className="flex min-h-0 min-w-0 flex-col bg-card lg:border-l">
       <form onSubmit={submit(false)} onKeyDown={leaveOnEscape(() => router.push(closeHref, { scroll: false }))} className="flex min-h-0 flex-1 flex-col">
@@ -111,9 +154,24 @@ export function NewJobPane({ job, choices, closeHref }: { job: ReturnType<typeof
           </div>
         </div>
         <FormBar failure={failure}>
-          <Button size="sm" variant="ghost" render={<Link href={closeHref} scroll={false} />}>
-            Cancel
-          </Button>
+          {changed ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                discard();
+                router.push(closeHref, { scroll: false });
+              }}
+            >
+              Discard
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost" render={<Link href={closeHref} scroll={false} />}>
+              Cancel
+            </Button>
+          )}
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={submit(true)}>
             Add to backlog
           </Button>

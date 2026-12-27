@@ -21,6 +21,7 @@ import { SIGN_IN } from "@/lib/auth/return-to";
 import { ROLE_LABELS, type Access, type ProjectAccess } from "@/lib/auth/roles";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan, useMe } from "./access";
+import { dropAllDrafts } from "./drafts";
 import { unsavedForms } from "./unsaved";
 
 const THEMES = [
@@ -59,14 +60,17 @@ export function UserMenu({ collapsed, onNavigate }: { collapsed: boolean; onNavi
   async function signOut() {
     setLeaving(true);
     const failed = await attempt(() => authClient.signOut(), "Sign-out failed");
-    // A full load ends the page's live connections and forgets what it showed.
-    if (!failed) return window.location.replace(SIGN_IN);
+    if (!failed) {
+      dropAllDrafts();
+      // A full load ends the page's live connections and forgets what it showed.
+      return window.location.replace(SIGN_IN);
+    }
     setLeaving(false);
     toastManager.add({ type: "error", title: "Could not sign out", description: "You are still signed in. Check your connection and try again." });
   }
 
   function askOrSignOut() {
-    const names = unsavedForms();
+    const names = unsavedForms(me);
     if (names.length === 0) return void signOut();
     setUnsaved(names);
     setOpen(false);
