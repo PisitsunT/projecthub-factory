@@ -12,27 +12,7 @@ import { outcomeOf, OUTCOME_LABELS, type Outcome } from "./outcomes";
 /** Proposals the agent may make need at least this many jobs behind them; fewer is an observation. */
 export const MIN_JOBS_PER_PROPOSAL = 2;
 
-/**
- * Files a proposal never edits. They are what holds the agent to account (the checks it must pass,
- * the secret scan, the merge decision, its budget and its reports), so an agent that could rewrite
- * them could excuse itself. A change to one of these needs the owner's own commit.
- */
-export const PROTECTED_PATHS = [
-  "hooks/budget.ts",
-  "hooks/report.ts",
-  "hooks/secrets.ts",
-  "hooks/verify.ts",
-  "lib/base-branch.ts",
-  "lib/evidence.ts",
-  "lib/merge-decision.ts",
-  "lib/secret-scan.ts",
-  "lib/trusted-checks.ts",
-  "runner/merge-decision.ts",
-  "runner/merge-service.ts",
-  "runner/verify.ts",
-] as const;
-
-export const isProtectedPath = (path: string) => (PROTECTED_PATHS as readonly string[]).includes(path.replaceAll("\\", "/").replace(/^\.\//, ""));
+export { isProtectedPath, PROTECTED_PATHS } from "./protected-paths";
 
 export const PROBLEMS = ["reverted", "failed", "waiting", "retried", "merge_recommended_but_bad"] as const;
 export type Problem = (typeof PROBLEMS)[number];
