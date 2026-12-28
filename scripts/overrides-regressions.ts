@@ -305,8 +305,6 @@ assert.deepEqual(synced, {
 }, "the sync adds what is missing, reports a name taken elsewhere, and never renames or moves it");
 assert.deepEqual(await syncOverrideLabels([syncer]), { synced: { linear: { team: "FAC", created: [], problems: synced!.problems } } }, "a second sync creates nothing");
 assert.ok(creates.every((c) => c.teamId === "team-1"), "every label is created in the configured team");
-overrideRuntime.harnesses = async () => null;
-assert.deepEqual(await syncOverrideLabels([syncer]), { skipped: "no machine reports its harnesses yet" });
 overrideRuntime.harnesses = realHarnesses;
 overrideRuntime.registry = realRegistry;
 

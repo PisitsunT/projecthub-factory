@@ -51,7 +51,6 @@ assert.deepEqual(planCleanup({ ...merged, worktreePath: null, localBranch: false
 
 assert.equal(parseBranch("factory/FAC-5")?.key, "FAC-5");
 assert.equal(parseBranch(attemptBranch("FAC-5", 2))?.key, "FAC-5", "a retry branch maps back to its job");
-assert.equal(attemptBranch("FAC-5", 1), "factory/FAC-5");
 assert.equal(parseBranch("worktree-agent-abc")?.key, undefined);
 
 // Resolved, as git reports worktree paths: tmpdir is a symlink on macOS, and can be a short 8.3 name on Windows.

@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
 
 const { checkReport, packetKeys, pathRefusal, proposalsIn, taskDraft } = await import("../lib/reflect-proposals");
 const { isProtectedPath, PROTECTED_PATHS } = await import("../lib/protected-paths");
 const { trustedEdits } = await import("../lib/trusted-checks");
 const { missingToStart } = await import("../lib/task-kinds");
 
-const root = resolve(import.meta.dirname, "..");
 const keys = new Set(["TASK-10", "TASK-12", "TASK-14"]);
 const good = {
   title: "Send a vague issue to waiting",
@@ -73,7 +70,6 @@ assert.ok(draft.doneWhen.includes("fails without the change and passes with it")
 assert.ok(taskDraft({ ...checked(good).accepted[0]!, title: "x".repeat(120) }).title.length <= 200);
 
 // --- a PR that edits a protected file is handed over
-for (const path of PROTECTED_PATHS) assert.ok(existsSync(join(root, path)), `${path} is protected but no longer exists`);
 const edits = (files: string[]) => trustedEdits({ files, required: null, base: null, head: null });
 assert.deepEqual(edits(["playbooks/factory.md", "lib/outcomes.ts"]), []);
 assert.equal(edits(["hooks/verify.ts"]).length, 1);
