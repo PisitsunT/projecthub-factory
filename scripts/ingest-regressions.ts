@@ -115,11 +115,12 @@ try {
   await db.update(jobs).set({ attempt: 1, stage: "failed" }).where(eq(jobs.key, jobKey));
   const failed = await jobRow();
   const runBefore = await runRow();
-  const refused = await ingest(db, [
+  const refusedBatch = () => [
     ev(18, { kind: "stage", at: t0 + 64_000, stage: "pr", summary: "late", jobKey, branch: `factory/${jobKey}` }),
     { ...ev(19, { kind: "stage", at: t0 + 65_000, stage: "queued", summary: "resumed", jobKey }), eventId: `resume:${run}:c-1` },
     { ...ev(23, { kind: "stage", at: t0 + 66_000, stage: "implementing", summary: "conflict", jobKey }), eventId: `conflict:${run}:h1` },
-  ]);
+  ];
+  const refused = await ingest(db, refusedBatch());
   assert.deepEqual(await jobRow(), failed, "a stage after failed, without a reclaim, leaves the row unchanged");
   assert.deepEqual(await runRow(), runBefore, "a refused stage event leaves the run's stage unchanged too");
   assert.deepEqual(
@@ -133,6 +134,10 @@ try {
   );
   assert.equal((await eventRow(18)).refusal, "failed -> pr (report) is not in STAGE_TRANSITIONS", "the stored event is marked refused");
   assert.equal((await eventRow(`resume:${run}:c-1`)).refusal, "failed -> queued (resume) is not in STAGE_TRANSITIONS");
+  // The refused events arrive again, as an outbox flushed twice or a hook wired twice would send them: stored, so not judged again.
+  const redelivered = await ingest(db, refusedBatch());
+  assert.deepEqual([redelivered.inserted, redelivered.refused], [0, []], "a redelivered refused event is neither stored nor refused a second time");
+  assert.deepEqual(await jobRow(), failed, "and the job is unchanged");
   await ingest(db, [
     { ...ev(24, { kind: "stage", at: t0 + 67_000, stage: "merged", summary: "Merged", prUrl: "https://github.com/x/y/pull/2", jobKey }), eventId: `merged:https://github.com/x/y/pull/2:${run}` },
   ]);
@@ -145,6 +150,29 @@ try {
   assert.equal(i.pr_url, "https://github.com/x/y/pull/2");
   assert.equal(i.t3_thread_id, "thread-1", "session_start on the job branch links the T3 thread");
   assert.equal(i.session_id, run);
+
+  // The same eventId arrives more than once: a retried batch, an outbox flushed twice, or a hook wired by both
+  // the repo and the user (a Box job reports each event twice). Only the first copy is stored and projected.
+  const stored = async () => (await db.select({ id: events.event_id }).from(events).where(eq(events.session_id, run))).length;
+  const jobAtEnd = await jobRow();
+  const runAtEnd = await runRow();
+  const countBefore = await stored();
+  const again = await ingest(db, [
+    ev(13, { kind: "stage", at: t0 + 62_000, stage: "pr", summary: "opened", prUrl: "https://github.com/x/y/pull/2", jobKey }),
+    ev(18, { kind: "stage", at: t0 + 64_000, stage: "pr", summary: "late", jobKey, branch: `factory/${jobKey}` }),
+    ev(21, { kind: "usage", at: t0 + 43_000, usage: bigUsage, agents: [{ agentId: `${run}-sub`, toolUseId: `${run}-tu-sub`, usage: subUsage }] }),
+  ]);
+  assert.equal(again.inserted, 0, "a redelivered batch stores nothing");
+  assert.deepEqual(again.refused, [], "and is not projected again, so a stage the job has moved past is not refused a second time");
+  assert.equal(await stored(), countBefore, "one row per eventId");
+  assert.deepEqual(await jobRow(), jobAtEnd, "the job is unchanged");
+  assert.deepEqual(await runRow(), runAtEnd, "and so is the run");
+
+  const twin = (at: number) => ev(26, { kind: "usage", at, usage: { ...usage, input: 3_000_000 } });
+  const doubled = await ingest(db, [twin(t0 + 70_000), twin(t0 + 70_000)]);
+  assert.equal(doubled.inserted, 1, "two copies in one batch store one");
+  assert.equal(await stored(), countBefore + 1);
+  assert.equal((await runRow()).input_tokens, 3_000_000, "and project once");
 
   const old = eventSchema.safeParse({ sessionId: run, eventId: `${run}-old`, kind: "stage", at: t0, stage: "triage", summary: "s", issueKey: jobKey });
   assert.equal(old.success, false, "a stage event with the old issueKey field is refused");
