@@ -21,6 +21,8 @@ import { NO_PREFS } from "../lib/personal-registry";
 import { routeRepo, type Registry } from "../lib/repositories";
 import { ensureAwake, HostGoneError, hosts, isHibernated, WakeDeferredError, type JobHost } from "../lib/host";
 import { modalHost } from "../lib/modal-host";
+import { isBoxRef } from "../lib/box-job";
+import { boxHostFor } from "./box";
 import { requestedStop } from "../lib/stop";
 import { isStopped } from "../lib/binding";
 import "./sources";
@@ -43,7 +45,7 @@ import { qaBlock, resumeMessage } from "../lib/resume";
 
 export { config, IN_FLIGHT, threads };
 
-hosts.sandbox = modalHost;
+hosts.sandbox = (sandboxId) => (isBoxRef(sandboxId) ? boxHostFor(sandboxId) : modalHost(sandboxId));
 
 const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"));
 
@@ -323,6 +325,8 @@ export async function reconcileUsage({ only }: { only?: string[] } = {}) {
   for (const { run, sandbox_id, sandbox_snapshot, stage } of recent) {
     // A hibernated job's transcripts are in its snapshot; its thread is settled, so nothing is behind.
     if (isHibernated({ key: run.job_key!, sandbox_id, sandbox_snapshot })) continue;
+    // A box's transcripts sit under its own home, not where reconcile looks; its hooks report usage as the run goes.
+    if (isBoxRef(sandbox_id)) continue;
     try {
       const host = hosts.forJob({ key: run.job_key!, sandbox_id });
       // A merged or failed job's thread is done, so its subagents are settled.
@@ -755,11 +759,14 @@ export async function deliverStops(id?: JobId) {
     const host = hosts.forJob(job);
     try {
       if ((await threads.state(threadId, host)) !== "gone") {
-        await threads.send(
-          threadId,
-          `Stop working on ${job.key}. ${job.stage === "failed" ? job.stage_summary : "The factory stopped this run."} Do not push, do not open or update a PR. End the turn now.`,
-          host,
-        );
+        // A box's run takes no message while it works, so the stop ends the run itself.
+        if (isBoxRef(threadId)) await threads.interrupt(threadId, `projecthub-factory:stop:${job.id}`, "The factory stopped this run.", host);
+        else
+          await threads.send(
+            threadId,
+            `Stop working on ${job.key}. ${job.stage === "failed" ? job.stage_summary : "The factory stopped this run."} Do not push, do not open or update a PR. End the turn now.`,
+            host,
+          );
       }
     } catch (error) {
       await api("jobs.patch", { id: job.id, expect: { stop_sent_to: threadId }, set: { stop_sent_to: job.stop_sent_to } });

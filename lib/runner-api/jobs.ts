@@ -4,7 +4,7 @@ import { z } from "zod";
 import { auditLog, codexSlotLeases, jobs, repoSettings, runs, type AuditRow, type JobRow } from "../../db/schema";
 import { heldStoppingSql, PENDING, stopDeliverableSql, stoppingSql } from "../binding";
 import { attemptBranchSql } from "../branch-sql";
-import type { Execution } from "../execution";
+import { executionSchema } from "../execution";
 import { jobLimit } from "../machine-jobs";
 import { IN_FLIGHT } from "../stages";
 import type { JobId } from "../sources/shapes";
@@ -218,7 +218,7 @@ export const claimLaunchInput = z.strictObject({
   repos: strings,
   maxInFlight: z.number().int(),
   harness: z.strictObject({ provider: z.string(), model: z.string() }).optional(),
-  where: z.strictObject({ execution: z.custom<Execution>((v) => v === "local" || v === "modal"), ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional(), playbooks: z.string().optional() }).optional(),
+  where: z.strictObject({ execution: executionSchema, ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional(), playbooks: z.string().optional() }).optional(),
 });
 
 /**

@@ -63,6 +63,20 @@ export const sandboxSchema = z
   .prefault({});
 export type SandboxLimits = z.infer<typeof sandboxSchema>;
 
+/** Upstash Boxes, used when a job runs on a Box; the API key is UPSTASH_BOX_API_KEY in the runner's environment. */
+export const boxSchema = z
+  .object({
+    size: z.enum(["small", "medium", "large"]).default("medium"),
+    /** Most boxes this runner holds at once. */
+    maxParallel: z.number().int().positive().default(4),
+    /** claude --max-budget-usd for a run; a run that reaches it ends. */
+    maxUsd: z.number().positive().default(5),
+    /** How long a job's run may go without finishing before the box is torn down as gone. */
+    timeoutMs: z.number().int().positive().default(2 * 3_600_000),
+  })
+  .prefault({});
+export type BoxLimits = z.infer<typeof boxSchema>;
+
 /** Every factory limit lives here, with defaults; the config file overrides any of them. */
 export const factorySchema = z
   .object({
@@ -120,6 +134,7 @@ export const factorySchema = z
       })
       .prefault({}),
     sandbox: sandboxSchema,
+    box: boxSchema,
   })
   .prefault({});
 export type FactoryLimits = z.infer<typeof factorySchema>;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bindingOf } from "../lib/binding";
+import { interruptJobRun, isBoxRef, readJobRun, sendToJobRun } from "../lib/box-job";
 import { HostGoneError, type JobHost } from "../lib/host";
 import type { ThreadState } from "../lib/watchdog";
 import { interruptThread, listSubagents, sendMessage, showThread as showCli, type InterruptOutcome, type SubagentThread } from "../lib/t3-client";
@@ -34,6 +35,7 @@ async function showThread(threadId: string | null, host: JobHost): Promise<{ rea
   if (!threadId) return gone;
   // A launch in progress; the runner records the real id or clears the marker.
   if (bindingOf(threadId) === "pending") return { read: { state: "running", status: null, lastMessage: null }, activity: { state: "running", activeRunId: null, projectId: null } };
+  if (isBoxRef(threadId)) return showBoxRun(host);
   let raw: unknown;
   try {
     raw = await showCli(host, threadId);
@@ -57,12 +59,34 @@ async function showThread(threadId: string | null, host: JobHost): Promise<{ rea
   return { read: { state, status: thread.status ?? null, lastMessage }, activity };
 }
 
-/** How the runner reads and talks to a T3 thread; regressions replace any of them. */
+/** A Box job's thread is its one background run; a box that is gone is a gone thread. */
+async function showBoxRun(host: JobHost): Promise<{ read: ThreadRead; activity: ThreadActivity }> {
+  let run: Awaited<ReturnType<typeof readJobRun>>;
+  try {
+    run = await readJobRun(host);
+  } catch (error) {
+    if (error instanceof HostGoneError) return { read: GONE, activity: { state: "gone", activeRunId: null, projectId: null } };
+    throw error;
+  }
+  // No subagent threads to list, so the project is a placeholder that is never looked up.
+  return {
+    read: run,
+    activity: { state: run.state, activeRunId: run.state === "running" ? "box" : null, projectId: "box" },
+  };
+}
+
+/** How the runner reads and talks to a job's thread, a T3 thread or a Box's run; regressions replace any of them. */
 export const threads = {
   read: async (threadId: string | null, host: JobHost) => (await showThread(threadId, host)).read,
   activity: async (threadId: string | null, host: JobHost) => (await showThread(threadId, host)).activity,
   state: async (threadId: string | null, host: JobHost) => (await threads.read(threadId, host)).state,
-  send: (threadId: string, message: string, host: JobHost) => sendMessage(host, threadId, message),
-  subagents: (threadId: string, projectId: string, host: JobHost) => listSubagents(host, threadId, projectId),
-  interrupt: (threadId: string, requestId: string, reason: string, host: JobHost) => interruptThread(host, threadId, requestId, reason),
+  send: (threadId: string, message: string, host: JobHost) => (isBoxRef(threadId) ? sendToJobRun(host, message) : sendMessage(host, threadId, message)),
+  subagents: async (threadId: string, projectId: string, host: JobHost): Promise<SubagentThread[]> => (isBoxRef(threadId) ? [] : listSubagents(host, threadId, projectId)),
+  interrupt: async (threadId: string, requestId: string, reason: string, host: JobHost): Promise<InterruptOutcome> => {
+    if (!isBoxRef(threadId)) return interruptThread(host, threadId, requestId, reason);
+    const { state } = await readJobRun(host);
+    if (state !== "running") return { kind: "idle" };
+    await interruptJobRun(host);
+    return { kind: "requested" };
+  },
 };

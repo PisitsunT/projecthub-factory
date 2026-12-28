@@ -119,7 +119,7 @@ function CardCost({ card, agents }: { card: BoardCard; agents: readonly AgentRow
 function Where({ card, machineName }: { card: BoardCard; machineName: string | null }) {
   if (!card.runsOn) return null;
   const local = card.runsOn.kind === "local";
-  const sandbox = card.runsOn.kind === "modal" ? card.runsOn.sandbox : null;
+  const sandbox = card.runsOn.kind !== "local" ? card.runsOn.sandbox : null;
   const Icon = local ? MonitorIcon : CloudIcon;
   return (
     <span className="flex min-w-0 items-center gap-1">

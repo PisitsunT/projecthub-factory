@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { isBoxRef } from "../lib/box-job";
 import type { ExecError } from "../lib/exec";
 import { eventSchema, type FactoryEvent } from "../lib/events";
 import { combined, failedSecretCheck, MAX_EVIDENCE_CHECKS, planChecks, runChecks, type CheckRunner } from "../lib/evidence";
@@ -39,6 +40,7 @@ export const forgetVerifications = () => flights.clear();
 /** Whether the runner can run the checks at `sha` for this job: may start, running, tried and couldn't, or can't. */
 export function runnerVerification(job: VerifyJob, sha: string, policy: RepoPolicy, previous: MergeDecision | null, now: number): RunnerVerification {
   if (policy.autonomy !== "auto") return { kind: "unavailable", reason: "the factory runs the checks itself only when the repo merges on its own" };
+  if (isBoxRef(job.sandbox_id)) return { kind: "unavailable", reason: "the job runs in a Box, where the factory does not run the checks itself" };
   if (!job.sandbox_id && !job.sandbox_snapshot) {
     return { kind: "unavailable", reason: job.execution === "modal" ? "the job has no sandbox left to run them in" : "the run isn't in a cloud sandbox, so the factory can't run them itself" };
   }

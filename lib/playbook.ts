@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROLE_LABELS, TEAM_ROLES, type AgentTeam, type TeamRole } from "./agent-team";
 import { DEFAULT_BASE } from "./base-branch";
+import { BOX_HOME, boxPaths } from "./box-setup";
 import type { Execution } from "./execution";
 import type { JobHost } from "./host";
 import { slashed } from "./platform";
@@ -20,6 +21,8 @@ export function factoryPlaybook(execution: Execution) {
   switch (execution) {
     case "modal":
       return `${SANDBOX_PLAYBOOKS}/factory.md`;
+    case "box":
+      return `${boxPaths(BOX_HOME).playbooks}/factory.md`;
     case "local":
       return slashed(join(checkoutPlaybooks(), "factory.md"));
     default: {

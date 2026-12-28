@@ -153,7 +153,7 @@ async function step(row: JobRow, me: string, timings: StopTimings, now: number) 
   if (stop.how === "terminate") return (await settle(row, stop, "confirmed", stop.step ?? "Ended the job's sandbox.", now)) && "confirmed";
   if (binding === "none") return (await settle(row, stop, "confirmed", "No thread was started, so nothing ran.", now)) && "confirmed";
   if (binding === "pending") return undefined; // the launch binds it, and bindThread delivers the stop
-  if (row.execution === "modal") return (await settle(row, stop, "confirmed", "The job's sandbox is gone, and its thread with it.", now)) && "confirmed";
+  if (row.execution === "modal" || row.execution === "box") return (await settle(row, stop, "confirmed", "The job's sandbox is gone, and its thread with it.", now)) && "confirmed";
   const threadId = row.t3_thread_id!;
   if (row.stop_sent_to !== threadId) return undefined; // still owed; deliverStops sends it
   if (stop.checkedAt && now - ms(stop.checkedAt) < timings.checkMs) return undefined;

@@ -70,7 +70,7 @@ function JobCells({ card, machineName, repo, agentsBySession }: { card: BoardCar
   const said = group === "working" ? cardStatus(card) : outcomeStatus(card);
   const status = said && said.label !== "Working" ? said : { label: STAGE_META[card.stage].label, tone: "outline" as const };
   const why = card.needs?.why ?? (card.stop ? stopLine(card.stop.view) : showsDecision(card) ? decisionLine(card.mergeDecision).text : undefined);
-  const where = card.runsOn && (card.runsOn.kind === "modal" ? ["Cloud sandbox", card.runsOn.sandbox].filter(Boolean).join(" · ") : (machineName ?? HIDDEN_MACHINE));
+  const where = card.runsOn && (card.runsOn.kind !== "local" ? [whereLine(card.runsOn, null), card.runsOn.sandbox].filter(Boolean).join(" · ") : (machineName ?? HIDDEN_MACHINE));
   return (
     <>
       <Lead
