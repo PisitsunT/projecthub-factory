@@ -116,6 +116,14 @@ try {
   assert.equal((await row(FRESH)).sandbox_id, sbFresh.sandboxId, "a job inside hibernateAfterMinutes keeps its sandbox");
   assert.deepEqual(await hibernateIdle(), [], "a second pass changes nothing");
 
+  // The quiet minutes a launch took from the repo's file hold for their own stage only.
+  const quietJob = { t3_thread_id: "thread-RUN", sandbox_id: sbRun.sandboxId, updated_at: new Date(Date.now() - 45 * 60_000), quiet_minutes: { verifying: 90 } };
+  const QV = await insert("QV", { stage: "verifying", ...quietJob });
+  const QI = await insert("QI", { stage: "implementing", ...quietJob });
+  const watched = (await watchdog()).filter((a) => a.startsWith(QV) || a.startsWith(QI));
+  assert.deepEqual(watched, [`${QI}:nudged`], "45 quiet minutes are fine where the repo gives 90");
+  await db.delete(jobs).where(inArray(jobs.key, [QV, QI]));
+
   // A hibernated job has no host until something wakes it, and looking never wakes it.
   await assert.rejects(hosts.forJob(h).run("echo", []), HostAsleepError);
   const createdBefore = fake.created;

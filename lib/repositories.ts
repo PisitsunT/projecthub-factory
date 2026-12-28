@@ -12,6 +12,8 @@ import type { Harness } from "@/lib/harness";
 import { lockClaims, unpinStrays } from "@/lib/machine-owner";
 import { ciIntakeSchema } from "@/lib/ci-intake";
 import { autonomySchema } from "@/lib/merge-decision";
+import { fixRoundsSchema } from "@/lib/pr-fixes";
+import { testPruneSchema } from "@/lib/test-prune";
 import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import { scoped, type Scope } from "@/lib/scope";
 import type { EffectiveHarness, SettingsOutcome } from "@/lib/settings";
@@ -181,6 +183,10 @@ export const repositoryInputSchema = z.object({
   autonomy: autonomySchema,
   /** What a failing base branch becomes (lib/ci-intake.ts); left out, it stays as it was. */
   ciIntake: ciIntakeSchema.optional(),
+  /** Whether it gets test-pruning tasks (lib/test-prune.ts); left out, it stays as it was. */
+  testPrune: testPruneSchema.optional(),
+  /** How many times a PR goes back to its agent to get green (lib/pr-fixes.ts); left out, it stays as it was. */
+  fixRounds: fixRoundsSchema.optional(),
   requireBugbot: z.boolean({ error: "Say whether pull requests wait for Bugbot." }),
   /** The branch jobs start from and pull requests target; empty means main. */
   baseBranch: baseBranchSchema,
@@ -217,6 +223,8 @@ export async function writeRepository(database: Db, choice: RepositoryChoice, by
         base_branch: choice.baseBranch,
         autonomy: choice.autonomy,
         ...(choice.ciIntake && { ci_intake: choice.ciIntake }),
+        ...(choice.testPrune && { test_prune: choice.testPrune }),
+        ...(choice.fixRounds !== undefined && { fix_rounds: choice.fixRounds }),
         require_bugbot: choice.requireBugbot,
         updated_at: at,
         updated_by: by,

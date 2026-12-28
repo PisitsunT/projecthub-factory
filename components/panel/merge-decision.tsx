@@ -1,8 +1,10 @@
 import { CheckIcon, XIcon } from "lucide-react";
+import { Fragment } from "react";
 import { Separator } from "@/components/ui/separator";
 import type { JobRow } from "@/db/schema";
 import { CHECKING_ROLES, ROLE_LABELS, type TeamVerdict } from "@/lib/agent-team";
 import { parseAssessment, type MergeAssessment } from "@/lib/assessment";
+import { DIMENSION_LABELS, DIMENSIONS, RATING_LABELS, type Dimensions, type Rating } from "@/lib/confidence";
 import { shortSha } from "@/lib/evidence";
 import { AUTONOMY_LABELS, mergeDecisionSchema, type FactoryMerge, type MergeDecision, type MergeWatch } from "@/lib/merge-decision";
 import { cn } from "@/lib/utils";
@@ -70,6 +72,25 @@ export function Confidence({ assessment: { confidence } }: { assessment: MergeAs
   );
 }
 
+const RATING_TONES: Record<Rating, string> = { good: "text-success", check: "text-warning", concern: "text-destructive" };
+
+/** The agent's rating of each dimension of the change, with what to look at. */
+export function DimensionRatings({ dimensions }: { dimensions: Dimensions }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+      {DIMENSIONS.map((d) => (
+        <Fragment key={d}>
+          <dt className="font-medium text-foreground">{DIMENSION_LABELS[d]}</dt>
+          <dd className="min-w-0 wrap-anywhere text-muted-foreground">
+            <span className={RATING_TONES[dimensions[d].rating]}>{RATING_LABELS[dimensions[d].rating]}</span>
+            {dimensions[d].note && ` · ${dimensions[d].note}`}
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
 /** What the reviewer and the tester of the job's agent team last said, or that they said nothing. */
 export function TeamVerdicts({ verdicts }: { verdicts: readonly TeamVerdict[] | undefined }) {
   return (
@@ -113,6 +134,7 @@ function Assessment({ job, assessment }: { job: JobRow; assessment: MergeAssessm
         </div>
       )}
       <Confidence assessment={assessment} />
+      {assessment.dimensions && <DimensionRatings dimensions={assessment.dimensions} />}
       {job.agent_team && (
         <div className="flex flex-col gap-1">
           <h4 className="text-xs font-medium text-muted-foreground">Team</h4>

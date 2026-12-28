@@ -17,7 +17,9 @@ const { hosts } = await import("../lib/host");
 const { modal } = await import("../lib/modal-host");
 const { config, deliverStops, threads } = await import("../runner/ops");
 const { boxesInFlight, hibernateIdle, reapBoxStrays, retireSandbox, sandboxesInFlight, teardownFinished } = await import("../runner/lifecycle");
-const { launchInBoxes, recoverPending } = await import("../runner/launch");
+const { launchInBoxes, launchQueued, recoverPending } = await import("../runner/launch");
+const { overrideRuntime } = await import("../runner/overrides");
+const { GitHubError } = await import("../lib/github/app");
 const { boxRuntime } = await import("../runner/box");
 const { sandboxRuntime } = await import("../runner/sandbox");
 
@@ -164,6 +166,78 @@ try {
     assert.equal(made, madeBefore);
   } finally {
     config.factory.box.maxParallel = limit;
+  }
+
+  // A whole launch pass over repos with a .factory/factory.yaml: what the file says reaches the run and the job.
+  const files: Record<string, string | Error> = {
+    [`bx/full-${stamp}`]: "version: 1\nmodel: claude-only-here\ninstructions: Use pnpm.\nstages:\n  verifying:\n    quietMinutes: 90\n",
+    [`bx/bad-${stamp}`]: "version: 1\nautonomy: auto\n",
+    [`bx/down-${stamp}`]: new GitHubError("GitHub is down", 503),
+    [`bx/model-${stamp}`]: "version: 1\nmodel: claude-gone\n",
+  };
+  const [full, bad, down, gone] = Object.keys(files) as [string, string, string, string];
+  const reads: string[] = [];
+  const notes: { key: string; body: string }[] = [];
+  const realOverrides = { ...overrideRuntime };
+  const realSandbox = { modalToken: sandboxRuntime.modalToken, driverOf: sandboxRuntime.driverOf };
+  const realLimits = { maxInFlight: config.factory.maxInFlight, box: config.factory.box.maxParallel, repos: config.factory.repos };
+  Object.assign(overrideRuntime, {
+    registry: async () => Object.keys(files).map((repo) => ({ repo, enabled: true, base_branch: "develop", execution: "box", provider: null, model: null, onboarding_detail: null })),
+    harnesses: async () => [{ id: "claudeAgent", name: "Claude", driver: "claudeAgent", enabled: true, models: [{ slug: "claude-sonnet-5-6", name: "Sonnet" }, { slug: "claude-only-here", name: "Named" }] }],
+    definition: async (repo: string, base: string) => {
+      reads.push(`${repo}@${base}`);
+      const file = files[repo]!;
+      if (file instanceof Error) throw file;
+      return file;
+    },
+    localT3: () => false,
+    note: async (job: { key: string }, _key: string, body: string) => void notes.push({ key: job.key, body }),
+  });
+  Object.assign(sandboxRuntime, { modalToken: () => null, driverOf: () => "claudeAgent" });
+  Object.assign(config.factory, { maxInFlight: 1000, repos: [] });
+  config.factory.box.maxParallel = 1000;
+  const eventsBefore = events.length;
+  try {
+    const F1 = await insert("F1", { stage: "queued", machine_id: null, repo: full });
+    const F2 = await insert("F2", { stage: "queued", machine_id: null, repo: full });
+    const BAD = await insert("BAD", { stage: "queued", machine_id: null, repo: bad });
+    const DOWN = await insert("DOWN", { stage: "queued", machine_id: null, repo: down });
+    const GONE = await insert("GONE", { stage: "queued", machine_id: null, repo: gone });
+    await launchQueued();
+    const promptOf = async (k: string) => boxes.get((await row(k)).sandbox_id!.slice("box:".length))!.files.get(`${BOX_RUN_DIR}/prompt.txt`)!;
+    const noted = (k: string) => notes.filter((n) => n.key === k).map((n) => n.body).join("\n");
+
+    const f1 = await row(F1);
+    assert.deepEqual([f1.execution, f1.model, f1.quiet_minutes, f1.base_branch], ["box", "claude-only-here", { verifying: 90 }, "develop"], "the file's model and quiet minutes are on the job");
+    assert.match(await promptOf(F1), /## This repository's instructions[\s\S]*Use pnpm\./, "its instructions are in the launch message");
+    assert.deepEqual((await row(F2)).quiet_minutes, { verifying: 90 });
+    assert.deepEqual(reads.filter((r) => r.startsWith(full)), [`${full}@develop`], "read once a pass, from the base branch");
+    assert.equal(noted(F1), "", "nothing to tell about a file that applied");
+
+    const badRow = await row(BAD);
+    assert.equal(badRow.execution, "box", "an invalid file does not hold the job");
+    assert.equal(badRow.quiet_minutes, null);
+    assert.ok(!(await promptOf(BAD)).includes("This repository's instructions"));
+    assert.match(noted(BAD), /autonomy[\s\S]*without the file/, "but the issue is told");
+    assert.match(noted(GONE), /asks for model claude-gone/, "and so is a model nobody reports");
+
+    const downRow = await row(DOWN);
+    assert.deepEqual([downRow.stage, downRow.t3_thread_id], ["queued", null], "a file that can't be read now holds the job for the next pass");
+    assert.ok(events.slice(eventsBefore).some((e) => e.event === "override:waiting" && JSON.stringify(e.detail).includes("GitHub is down")), "and the log says why");
+
+    // A launch that fails takes its quiet minutes off the job again.
+    files[down] = files[full]!;
+    failClone = true;
+    await launchQueued();
+    failClone = false;
+    const released = await row(DOWN);
+    assert.deepEqual([released.stage, released.t3_thread_id, released.quiet_minutes], ["queued", null, null]);
+  } finally {
+    failClone = false;
+    Object.assign(overrideRuntime, realOverrides);
+    Object.assign(sandboxRuntime, realSandbox);
+    Object.assign(config.factory, { maxInFlight: realLimits.maxInFlight, repos: realLimits.repos });
+    config.factory.box.maxParallel = realLimits.box;
   }
 
   // A box never hibernates, whatever its stage.

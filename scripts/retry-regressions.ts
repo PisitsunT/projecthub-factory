@@ -67,7 +67,7 @@ try {
   assert.ok(INTENT_ATTEMPTS.retry_job > 0);
 
   // --- the panel's action: owner checks, validation, one intent per request
-  const A = await failed("a");
+  const A = await failed("a", { fix_rounds: [{ head: "h1", at: new Date().toISOString(), why: ["build"] }] });
   const aId = (await row(A)).id;
   assert.equal(inboxKind(await row(A)), "failed");
   assert.deepEqual(inboxItems([await row(A)]).map((i) => i.kind), ["failed"]);
@@ -93,6 +93,7 @@ try {
   assert.deepEqual([one, two], [{ started: 2 }, { started: 2 }], "two deliveries at once start one attempt");
   const after = await row(A);
   assert.deepEqual([after.attempt, after.stage, after.previous_failure], [2, "queued", "The tests never passed."]);
+  assert.deepEqual(after.fix_rounds, [], "a new attempt has all its fix rounds");
   assert.deepEqual(after.attempt_note, { attempt: 2, text: "Use the staging key." });
   assert.ok(comments.every((c) => c.noteKey === "retry-2" && c.key === A), "the source's comment is keyed by attempt, so it posts once");
   assert.match(comments[0]!.body, /Use the staging key\./);

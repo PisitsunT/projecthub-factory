@@ -17,6 +17,7 @@ import type { TaskKind } from "../lib/task-kinds";
 import { baseImageBuild } from "./base-image";
 import { modalSecretName, parseDetail, repoImage } from "../lib/onboarding";
 import { RECIPE_PATH, UNMERGED_RECIPE_PATH, type Recipe } from "../lib/recipe";
+import { DEFINITION_PATH, definedHarness, definitionSection, parseDefinition, quietOf, type QuietMinutes, type RepoDefinition } from "../lib/repo-definition";
 import { listThreads, showThread, startThread as t3Start } from "../lib/t3-client";
 import { PENDING } from "../lib/binding";
 import { thisMachine } from "./heartbeat";
@@ -188,6 +189,8 @@ export type LaunchEntry = {
   kind?: TaskKind | null;
   /** The message carries the agent team's playbook too; the playbook version records it. */
   team?: boolean;
+  /** How long the repo's file lets a stage stay quiet; the runner's config decides without it. */
+  quiet?: QuietMinutes | null;
 };
 
 /** Runs once a launch holds the job, before its thread starts. */
@@ -242,6 +245,45 @@ export async function launchEntries(entries: readonly LaunchEntry[], deps: Launc
 }
 
 /**
+ * What the repo's file on its base branch says (lib/repo-definition.ts). A file that isn't valid
+ * counts as none and is told on the issue. An outage makes the repo's jobs wait for the next pass,
+ * since a run without its repo's instructions can't be given them later. A read that waiting won't
+ * mend, such as a repo the App isn't installed on, counts as none, so its jobs still launch.
+ */
+export async function readDefinition(repo: string, base: string): Promise<{ definition: RepoDefinition; problem?: string } | { unread: string }> {
+  const none: RepoDefinition = { version: 1 };
+  let text: string | null;
+  try {
+    text = await overrideRuntime.definition(repo, base);
+  } catch (error) {
+    const reason = `could not read ${DEFINITION_PATH} of ${repo}: ${failureReason(error)}`;
+    if (mayPass(error)) return { unread: reason };
+    overrideRuntime.log("definition:unreadable", { repo, reason });
+    return { definition: none };
+  }
+  if (text === null) return { definition: none };
+  const parsed = parseDefinition(text);
+  return parsed.ok ? parsed : { definition: none, problem: `${parsed.error} The run goes on without the file.` };
+}
+
+/** Whether a failed read of GitHub, direct or through the panel, is an outage or a rate limit. */
+function mayPass(error: unknown) {
+  const { status, code, name, message } = error as { status?: unknown; code?: unknown; name?: unknown; message?: unknown };
+  if (typeof status === "number") return status >= 500 || status === 408 || status === 429 || /rate limit/i.test(String(message));
+  // fetch's own failures: a timeout by name, a connection that failed by code.
+  return name === "TimeoutError" || typeof code === "string";
+}
+
+/** What a claim records about the launch, wherever it runs. */
+const launchedWith = (entry: LaunchEntry, execution: Execution, playbooks: string | undefined) => ({
+  execution,
+  ticket: entry.ticket,
+  base: entry.base,
+  playbooks: launchVersion(playbooks, entry.kind, undefined, entry.team),
+  quiet: entry.quiet ?? null,
+});
+
+/**
  * Starts a T3 thread for every queued job no machine holds, each where its plan says: on this
  * machine or in a Modal sandbox, with the ticket's overrides over the settings. Each launch is
  * claimed with a pending marker first, so a crash or timeout after T3 created the thread can never
@@ -264,6 +306,7 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   const planned: (LaunchEntry & { execution: Execution })[] = [];
   const waiting: { key: string; reason: string }[] = [];
   const repoDefaults: { repo: string; problems: string[] }[] = [];
+  const definitions = new Map<string, Awaited<ReturnType<typeof readDefinition>>>();
   for (const { job, ...entry } of queued) {
     const asked = sourceFor(job.source).overrides(job.source_state);
     const row = registry.find((r) => r.repo === job.repo);
@@ -275,13 +318,26 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
     const modal = can.modal ?? (image.kind === "blocked" ? image.reason : null);
     // A box is made fresh for each job, so it cannot hold the secrets a repo's recipe keeps in a Modal secret.
     const box = can.box ?? ((parseDetail(row?.onboarding_detail).secretsSet ?? []).length > 0 ? "this repo keeps secrets only a cloud sandbox can hold" : null);
-    const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, box, checkout: checkouts.has(job.repo) }, job.agent_team?.writer);
+    const base = baseBranch(row);
+    if (!definitions.has(job.repo)) definitions.set(job.repo, await readDefinition(job.repo, base));
+    const read = definitions.get(job.repo)!;
+    if ("unread" in read) {
+      waiting.push({ key: entry.key, reason: read.unread });
+      continue;
+    }
+    const named = definedHarness(read.definition, defaults.harness, harnesses);
+    const plan = planLaunch(asked, { ...defaults, harness: named.harness }, harnesses, { ...can, modal, box, checkout: checkouts.has(job.repo) }, job.agent_team?.writer);
     switch (plan.kind) {
       case "launch": {
         // The claim routed the job already; a Repository label that could not apply is told like any other fallback.
         const routed = routeRepo(asked, registry).problem;
-        const ticket = routed ? { ...plan.ticket, notes: [routed, ...(plan.ticket?.notes ?? [])] } : plan.ticket;
-        planned.push({ ...entry, message: withBaseBranch(entry.message, row?.base_branch), harness: plan.harness, ticket, execution: plan.execution, base: baseBranch(row) });
+        // A harness the file couldn't give is worth telling only where the job didn't get another one anyway.
+        const missed = plan.harness.provider === named.harness.provider && plan.harness.model === named.harness.model ? named.problem : undefined;
+        const told = [routed, read.problem, missed].filter((note) => note !== undefined);
+        const ticket = told.length > 0 ? { ...plan.ticket, notes: [...told, ...(plan.ticket?.notes ?? [])] } : plan.ticket;
+        const section = definitionSection(read.definition);
+        const message = withBaseBranch(entry.message, row?.base_branch);
+        planned.push({ ...entry, message: section ? `${message}\n\n${section}` : message, harness: plan.harness, ticket, execution: plan.execution, base, quiet: quietOf(read.definition) });
         break;
       }
       case "wait":
@@ -339,7 +395,7 @@ async function launchLocal(
   const launched = await launchEntries(pending, {
     async claim(key, marker) {
       const entry = byKey.get(key)!;
-      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "local", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind, undefined, entry.team) }))) return false;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, launchedWith(entry, "local", playbooksVersion())))) return false;
       await claimed(entry);
       return true;
     },
@@ -453,7 +509,7 @@ export async function launchInBoxes(pending: readonly LaunchEntry[], slot: Launc
     async claim(key, marker) {
       if (room <= 0) return false;
       const entry = byKey.get(key)!;
-      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "box", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind, undefined, entry.team) }))) return false;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, launchedWith(entry, "box", playbooksVersion())))) return false;
       room--;
       markers.set(key, marker);
       await claimed(entry);
@@ -534,7 +590,7 @@ export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: L
       }
       if (start.outdated) runtime.log("sandbox:warm-image-outdated", { key, repo: entry.repo, reason: start.outdated });
       const { choice, fallback } = sandboxHarness(entry.harness, runtime.driverOf(entry.harness.provider), Boolean(claudeToken), limits.codexModel);
-      if (!(await claimLaunch(key, marker, slot, choice, { execution: "modal", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(base.versions.playbooks, entry.kind, undefined, entry.team) }))) return false;
+      if (!(await claimLaunch(key, marker, slot, choice, launchedWith(entry, "modal", base.versions.playbooks)))) return false;
       const codexSlot = needsCodexSlot(choice.provider) ? await leaseCodexSlot(key, marker, usableSlots(limits)) : null;
       if (codexSlot === undefined) {
         await releaseLaunch(key, marker);

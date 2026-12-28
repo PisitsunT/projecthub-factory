@@ -36,6 +36,8 @@ const row = (repo: string, over: Partial<RepoRow> = {}): RepoRow => ({
   base_branch: null,
   autonomy: "off",
   ci_intake: "off",
+  test_prune: "off",
+  fix_rounds: 0,
   protected_paths: null,
   max_changed_lines: null,
   require_bugbot: true,
@@ -174,6 +176,12 @@ assert.equal(await refused({ protectedPaths: [" "], maxChangedLines: 0 }), "save
 assert.ok(!("protectedPaths" in (saved.at(-1) as object)) && !("maxChangedLines" in (saved.at(-1) as object)), "without them");
 assert.equal(await refused({ requireBugbot: false }), "saved");
 assert.equal((saved.at(-1) as { requireBugbot: boolean }).requireBugbot, false, "a repo without Bugbot saves as such");
+assert.equal(await refused({ ciIntake: "ready", testPrune: "backlog" }), "saved");
+assert.deepEqual([(saved.at(-1) as { ciIntake?: string }).ciIntake, (saved.at(-1) as { testPrune?: string }).testPrune], ["ready", "backlog"], "the form's filed tasks reach the save");
+assert.match(await refused({ testPrune: "always" }), /^400 /);
+assert.equal(await refused({ fixRounds: 3 }), "saved");
+assert.equal((saved.at(-1) as { fixRounds?: number }).fixRounds, 3);
+for (const fixRounds of [-1, 1.5, 6]) assert.match(await refused({ fixRounds }), /^400 /, `${fixRounds} rounds are refused`);
 assert.equal((await repos.makeDefaultRepo({ ...deps(), save: async () => {} }, { repo: OFF })).ok, false, "a disabled repo cannot become the default");
 assert.equal((await repos.makeDefaultRepo({ ...deps(), save: async () => {} }, { repo: B })).ok, true);
 
@@ -266,6 +274,17 @@ try {
   await repos.writeRepository(db, { repo: B, displayName: "shop", enabled: true, provider: null, execution: "modal", autonomy: "trial", requireBugbot: false, baseBranch: null }, OWNER, new Date());
   const [shopRow] = await db.select().from(repoSettings).where(eq(repoSettings.repo, B));
   assert.deepEqual([shopRow!.display_name, shopRow!.execution, shopRow!.autonomy, shopRow!.require_bugbot], [null, "modal", "trial", false], "a display name equal to the repo name stores as the default");
+
+  // The filed tasks a repo opts in to: off until saved, and left alone by a form that doesn't send them.
+  const shopChoice = { repo: B, displayName: "shop", enabled: true, provider: null, execution: "modal" as const, autonomy: "trial" as const, requireBugbot: false, baseBranch: null };
+  const optIns = async () => (await db.select({ ci: repoSettings.ci_intake, prune: repoSettings.test_prune, rounds: repoSettings.fix_rounds }).from(repoSettings).where(eq(repoSettings.repo, B)))[0];
+  assert.deepEqual(await optIns(), { ci: "off", prune: "off", rounds: 0 });
+  await repos.writeRepository(db, { ...shopChoice, ciIntake: "ready", testPrune: "backlog", fixRounds: 2 }, OWNER, new Date());
+  assert.deepEqual(await optIns(), { ci: "ready", prune: "backlog", rounds: 2 });
+  await repos.writeRepository(db, shopChoice, OWNER, new Date());
+  assert.deepEqual(await optIns(), { ci: "ready", prune: "backlog", rounds: 2 });
+  await repos.writeRepository(db, { ...shopChoice, ciIntake: "off", testPrune: "off", fixRounds: 0 }, OWNER, new Date());
+  assert.deepEqual(await optIns(), { ci: "off", prune: "off", rounds: 0 });
 
   // Claim: each job goes to its labeled repo, else the default; a retry routes again from the labels it has now.
   ops.config.factory.maxInFlight = 1000;

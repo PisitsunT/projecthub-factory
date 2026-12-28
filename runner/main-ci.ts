@@ -79,7 +79,7 @@ export async function mainCiFailed({ repo, sha, branch }: MainCiDetail) {
 const LOGS_READ = 3;
 
 /** The failed checks, the first few with the end of their job's log. A log that can't be read is left out: the task has the check's link. */
-async function withLogs(repo: RepoName, failed: readonly FailedCheck[], behind: readonly WorkflowRun[]): Promise<FailedCheck[]> {
+export async function withLogs(repo: RepoName, failed: readonly FailedCheck[], behind: readonly WorkflowRun[]): Promise<FailedCheck[]> {
   if (!config.factory.ciIntake.logs) return [...failed];
   const runOf = (c: FailedCheck) => (c.suite == null ? undefined : behind.find((r) => r.suite === c.suite));
   const read = distinctChecks(failed).filter(runOf).slice(0, LOGS_READ);

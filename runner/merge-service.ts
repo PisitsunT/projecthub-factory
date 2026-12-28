@@ -1,5 +1,6 @@
 import { parseAssessment } from "../lib/assessment";
 import { wrongBase } from "../lib/base-branch";
+import { confidenceCheck } from "../lib/confidence";
 import type { RepoName } from "../lib/github/app";
 import { github, type MergeCandidate } from "../lib/github/pulls";
 import { DECISION_MARKER, fingerprint, prCommentBody, sourceCommentBody } from "../lib/merge-comments";
@@ -76,6 +77,27 @@ export async function storeDecision(job: Job, previous: MergeDecision | null, ne
 }
 
 /**
+ * Posts the agent's ratings as a check run on the head, once per head and text, and returns what was
+ * posted last. A repo that refuses it isn't asked again for the same one. It is only advice, so a
+ * failure is logged and tried again on the next pass; it never holds back a comment or a merge.
+ */
+async function syncConfidence(job: Job, decision: MergeDecision): Promise<string | undefined> {
+  const last = decision.comments?.check;
+  const assessment = parseAssessment(job.merge_assessment);
+  if (!assessment?.dimensions || !decision.headSha || decision.merged) return last;
+  const output = confidenceCheck(assessment.dimensions, assessment.confidence.confident);
+  const mark = fingerprint(`${decision.headSha}\n${output.title}\n${output.summary}`);
+  if (mark === last) return last;
+  try {
+    await github.postConfidence(job.repo as RepoName, decision.headSha, output);
+    return mark;
+  } catch (error) {
+    console.error(JSON.stringify({ event: "confidence:error", key: job.key, error: error instanceof Error ? error.message : String(error) }));
+    return last;
+  }
+}
+
+/**
  * Posts the decision's PR comment and source comment when their text changed since the last post.
  * The PR comment carries a marker and is edited in place; the source comment's key includes the
  * text, so a replay finds the one already posted.
@@ -92,7 +114,8 @@ export async function syncComments(job: Job, decision: MergeDecision): Promise<M
     await sourceFor(job.source).note(job, `decision:${fingerprint(sourceBody)}:${decision.evaluatedAt}`, sourceBody);
     comments.source = fingerprint(sourceBody);
   }
-  if (comments.pr === decision.comments?.pr && comments.source === decision.comments?.source) return decision;
+  comments.check = await syncConfidence(job, decision);
+  if (comments.pr === decision.comments?.pr && comments.source === decision.comments?.source && comments.check === decision.comments?.check) return decision;
   await api("jobs.patch", { id: job.id, set: {}, decision: { comments } });
   return { ...decision, comments };
 }

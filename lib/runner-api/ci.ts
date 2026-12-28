@@ -3,6 +3,7 @@ import { jobs, repoSettings, tasks } from "../../db/schema";
 import { CI_LOOP_LIMIT, CI_LOOP_WINDOW_MS, CI_TAG, ciFileInput, type CiFileInput, type CiSkip } from "../ci-intake";
 import { checkMark, ciTaskDraft, ciTaskId, distinctChecks } from "../ci-task";
 import { createBoardAdapter } from "../sources";
+import { taggedFor } from "./board";
 import { repoInReach, type Ctx } from "./scope";
 
 export { ciFileInput };
@@ -16,7 +17,7 @@ export type CiFiled = { filed: string; url: string; mode: "backlog" | "ready" } 
 
 const skip = (reason: CiSkip): CiFiled => ({ skipped: reason });
 
-const taggedForRepo = (repo: string) => and(sql`${tasks.tags} @> ${JSON.stringify([CI_TAG])}::jsonb`, sql`${tasks.overrides} -> 'repository' @> ${JSON.stringify([repo])}::jsonb`);
+const taggedForRepo = (repo: string) => taggedFor(repo, CI_TAG);
 
 /** Files the task for a failed base branch, or says why it did not. */
 export async function fileCiFailure(ctx: Ctx, raw: CiFileInput): Promise<CiFiled> {

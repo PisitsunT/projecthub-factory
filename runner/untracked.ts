@@ -14,7 +14,7 @@ import { config, harnessDrivers, IN_FLIGHT, jobTracked, postEvent, postMerged, t
 // through the factory-report MCP server where it has one, so the runner fills the gaps from what it
 // left behind: a PR on the attempt branch moves the job to pr (or merged),
 // and a thread that settled without one moves it to waiting with its last message as the question.
-// A job sent back for a conflict already has its PR; once its thread settles it is back in pr.
+// A job sent back, for a conflict or a red check, already has its PR; once its thread settles it is back in pr.
 // Every event id names the stage it leaves, so a repeated pass posts nothing new.
 
 type Settled = "completed" | "interrupted" | "failed";
@@ -75,7 +75,7 @@ async function inferJob(job: Job, now: number): Promise<string | undefined> {
     case "completed":
     case "interrupted":
       if (job.pr_url) {
-        await post(job, "pr", { summary: `The thread settled after the conflict send-back; ${job.pr_url} is up for review again.`, prUrl: job.pr_url });
+        await post(job, "pr", { summary: `The thread settled after it was sent back; ${job.pr_url} is up for review again.`, prUrl: job.pr_url });
         return "pr";
       }
       await post(job, "waiting", {

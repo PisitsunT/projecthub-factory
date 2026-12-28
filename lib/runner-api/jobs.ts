@@ -4,8 +4,10 @@ import { z } from "zod";
 import { auditLog, codexSlotLeases, jobs, repoSettings, runs, type AuditRow, type JobRow } from "../../db/schema";
 import { heldStoppingSql, PENDING, stopDeliverableSql, stoppingSql } from "../binding";
 import { attemptBranchSql } from "../branch-sql";
+import { STAGES } from "../events";
 import { executionSchema } from "../execution";
 import { jobLimit } from "../machine-jobs";
+import type { FixRound } from "../pr-fixes";
 import { IN_FLIGHT } from "../stages";
 import type { JobId } from "../sources/shapes";
 import { stopSchema, type StopRecord } from "../stop";
@@ -81,7 +83,7 @@ export async function findJobs({ db, me }: Ctx, q: z.output<typeof findInput>): 
 const SETTABLE = [
   "stage", "stage_at", "stage_summary", "question", "stage_event_id", "synced_event_id", "resume_context", "delivered_reply_ids",
   "answered_at", "answer", "conflict_head", "nudged_at", "nudged_stage", "stop_sent_to", "stop_event_id", "stop", "t3_thread_id", "machine_id",
-  "provider", "model", "execution", "ticket_overrides", "base_branch", "sandbox_id", "sandbox_snapshot", "codex_slot", "merge_decision",
+  "provider", "model", "execution", "ticket_overrides", "base_branch", "quiet_minutes", "sandbox_id", "sandbox_snapshot", "codex_slot", "merge_decision",
   "attempt_note", "dismissed_at", "updated_at",
 ] as const satisfies readonly Column[];
 export type JobPatch = Partial<Pick<JobRow, (typeof SETTABLE)[number]>>;
@@ -218,7 +220,7 @@ export const claimLaunchInput = z.strictObject({
   repos: strings,
   maxInFlight: z.number().int(),
   harness: z.strictObject({ provider: z.string(), model: z.string() }).optional(),
-  where: z.strictObject({ execution: executionSchema, ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional(), playbooks: z.string().optional() }).optional(),
+  where: z.strictObject({ execution: executionSchema, ticket: z.custom<TicketRecord | null>((v) => typeof v === "object"), base: z.string().optional(), playbooks: z.string().optional(), quiet: z.partialRecord(z.enum(STAGES), z.number()).nullish() }).optional(),
 });
 
 /**
@@ -235,7 +237,7 @@ export async function claimLaunch({ db, me }: Ctx, { key, marker, repos, maxInFl
       t3_thread_id: marker,
       machine_id: me,
       ...(harness && { provider: harness.provider, model: harness.model }),
-      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null, playbook_version: where.playbooks ?? null }),
+      ...(where && { execution: where.execution, ticket_overrides: where.ticket, base_branch: where.base ?? null, playbook_version: where.playbooks ?? null, quiet_minutes: where.quiet ?? null }),
     })
     .where(
       and(
@@ -344,6 +346,30 @@ export async function claimFeedback({ db, me }: Ctx, { id: jobId, feedback, stag
 
 export const releaseFeedback = async ({ db, me }: Ctx, { id: jobId, feedback }: { id: JobId; feedback: string }): Promise<void> =>
   void (await db.update(jobs).set({ delivered_feedback_ids: sql`${jobs.delivered_feedback_ids} - ${feedback}` }).where(and(eq(jobs.id, jobId), writable(me))));
+
+export const fixInput = z.strictObject({ id, head: z.string().min(1), why: z.array(z.string().max(200)).max(10) });
+
+/**
+ * Records a send-back for a head that isn't green and returns its number, or null when the head had
+ * one, the job left pr or its repo allows no more. One statement, so two passes never both get it.
+ */
+export async function claimFix({ db, me }: Ctx, { id: jobId, head, why }: z.output<typeof fixInput>): Promise<number | null> {
+  const round: FixRound = { head, at: new Date().toISOString(), why };
+  const allowed = sql`(select ${repoSettings.fix_rounds} from ${repoSettings} where ${repoSettings.repo} = ${jobs.repo})`;
+  const [claimed] = await db
+    .update(jobs)
+    .set({ fix_rounds: sql`${jobs.fix_rounds} || ${JSON.stringify([round])}::jsonb`, updated_at: new Date() })
+    .where(and(eq(jobs.id, jobId), writable(me), eq(jobs.stage, "pr"), sql`not ${jobs.fix_rounds} @> ${JSON.stringify([{ head }])}::jsonb`, sql`jsonb_array_length(${jobs.fix_rounds}) < ${allowed}`))
+    .returning({ rounds: jobs.fix_rounds });
+  return claimed ? claimed.rounds.length : null;
+}
+
+/** Takes the round back when the message never reached the thread. */
+export const releaseFix = async ({ db, me }: Ctx, { id: jobId, head }: { id: JobId; head: string }): Promise<void> =>
+  void (await db
+    .update(jobs)
+    .set({ fix_rounds: sql`coalesce((select jsonb_agg(r) from jsonb_array_elements(${jobs.fix_rounds}) r where r->>'head' <> ${head}), '[]'::jsonb)` })
+    .where(and(eq(jobs.id, jobId), writable(me))));
 
 export type JobState = Pick<JobRow, "key" | "attempt" | "stage" | "stage_at" | "claimed_at">;
 

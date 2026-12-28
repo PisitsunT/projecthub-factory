@@ -23,6 +23,9 @@ import type { CheckSource, EvidenceCheck, EvidenceSummary, Producer } from "../l
 import { DEFAULT_EXECUTION, type Execution } from "../lib/execution";
 import type { CiIntake } from "../lib/ci-intake";
 import type { Autonomy, MergeDecision } from "../lib/merge-decision";
+import type { FixRound } from "../lib/pr-fixes";
+import type { QuietMinutes } from "../lib/repo-definition";
+import type { TestPrune } from "../lib/test-prune";
 import type { NotificationConfig } from "../lib/notifications";
 import type { ScreenshotType } from "../lib/screenshots";
 import { ONBOARDING_STATES, type OnboardingDetail } from "../lib/onboarding";
@@ -175,6 +178,8 @@ export const jobs = pgTable(
     base_branch: text("base_branch"),
     /** The PR head the factory last sent back to its thread because it conflicted with its base branch. */
     conflict_head: text("conflict_head"),
+    /** The times this attempt's PR went back to its thread to get green, oldest first; see lib/pr-fixes.ts. */
+    fix_rounds: jsonb("fix_rounds").$type<FixRound[]>().notNull().default([]),
     t3_thread_id: text("t3_thread_id"),
     machine_id: text("machine_id"),
     /** The only machine that may launch the job; null lets any. machine_id says which one holds it. */
@@ -199,6 +204,8 @@ export const jobs = pgTable(
     execution: text("execution").$type<Execution>(),
     /** Which playbooks this attempt's thread was told to follow, as lib/playbook-version.ts hashes them; null before a launch and for launches recorded before it was kept. */
     playbook_version: text("playbook_version"),
+    /** How many minutes a stage of this attempt may stay quiet, where the repo's file set it at launch; see lib/repo-definition.ts. */
+    quiet_minutes: jsonb("quiet_minutes").$type<QuietMinutes>(),
     /** What the ticket's override labels asked for at launch and each fallback the runner took instead; see lib/ticket-overrides.ts. */
     ticket_overrides: jsonb("ticket_overrides").$type<TicketRecord>(),
     session_id: text("session_id"),
@@ -614,12 +621,16 @@ export const repoSettings = pgTable(
     autonomy: text("autonomy").$type<Autonomy>().notNull().default("off"),
     /** What a failing check on the base branch becomes (lib/ci-intake.ts): off files nothing, backlog files a task for a human to pull in, ready files one the factory starts. */
     ci_intake: text("ci_intake").$type<CiIntake>().notNull().default("off"),
+    /** Whether it gets a task now and then to delete stale tests (lib/test-prune.ts); the modes mean the same. */
+    test_prune: text("test_prune").$type<TestPrune>().notNull().default("off"),
     /** Globs a PR may not touch to merge on its own; null means the defaults. */
     protected_paths: jsonb("protected_paths").$type<string[]>(),
     /** Most additions plus deletions a PR may have to merge on its own; null means the default. */
     max_changed_lines: integer("max_changed_lines"),
     /** Whether a PR waits for and is held to Bugbot's review; false for a repo without Bugbot. */
     require_bugbot: boolean("require_bugbot").notNull().default(true),
+    /** How many times an attempt's PR may go back to its thread for failed checks or Bugbot findings before a person gets it; 0 never does. See lib/pr-fixes.ts. */
+    fix_rounds: integer("fix_rounds").notNull().default(0),
     /** Where onboarding stands (lib/onboarding.ts); null for a repo registered before onboarding existed. */
     onboarding_state: onboardingState("onboarding_state"),
     /** The recipe, its PR, check results, secret names (never values), the warm image and any run in flight. */

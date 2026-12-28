@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { JobRow } from "@/db/schema";
 import { teamReasons } from "@/lib/agent-team";
 import { parseAssessment } from "@/lib/assessment";
+import { dimensionsSummary, flagged } from "@/lib/confidence";
 import { branchTitle } from "@/lib/base-branch";
 import { INBOX_LABELS, inboxReason, type InboxItem, type InboxKind } from "@/lib/inbox";
 import { AUTONOMY_LABELS, type ReviewSummary } from "@/lib/merge-decision";
@@ -26,7 +27,7 @@ import { InboxActions } from "./inbox-actions";
 import { draftsOf, hasDraft, itemId, sendFromInbox, useInboxSends, type Sent } from "./inbox-sends";
 import { jobsHref } from "./job-view";
 import { NoMatch } from "./list-page";
-import { TeamVerdicts } from "./merge-decision";
+import { DimensionRatings, TeamVerdicts } from "./merge-decision";
 import { useRowKeys } from "./row-keys";
 import { Screenshots } from "./screenshots";
 import { ShortTime } from "./time";
@@ -303,6 +304,11 @@ function Facts({ item: { job, kind, decision }, loaded }: { item: Item; loaded: 
           <p className="whitespace-pre-wrap wrap-anywhere">
             {assessment.confidence.confident ? "It built what the issue asked for and showed that it works." : (assessment.confidence.reason ?? "No reason given.")}
           </p>
+        </Fold>
+      )}
+      {assessment?.dimensions && (
+        <Fold label="Ratings" tone={flagged(assessment.dimensions).some((d) => d.rating === "concern") ? "destructive" : undefined} summary={dimensionsSummary(assessment.dimensions)}>
+          <DimensionRatings dimensions={assessment.dimensions} />
         </Fold>
       )}
       {assessment && job.agent_team && (

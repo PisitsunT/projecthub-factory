@@ -16,6 +16,7 @@ import { isTracked } from "../lib/harness";
 import { readHarnesses } from "../lib/t3-state";
 import { resolveExecution, resolveHarness, type HarnessChoice } from "../lib/settings";
 import type { Execution } from "../lib/execution";
+import type { QuietMinutes } from "../lib/repo-definition";
 import type { TicketRecord } from "../lib/ticket-overrides";
 import { NO_PREFS } from "../lib/personal-registry";
 import { routeRepo, type Registry } from "../lib/repositories";
@@ -33,6 +34,7 @@ import { leaseSlot, teardownSandbox } from "./lifecycle";
 import { confirmStops, stopDelivered } from "./stops";
 import { postEvent } from "./ingest-client";
 import { recordCodexUsage } from "./codex-usage";
+import { sendBackToFix } from "./pr-fixes";
 
 export { ingestClient, postEvent } from "./ingest-client";
 import { threads } from "./threads";
@@ -51,7 +53,8 @@ const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"
 
 /**
  * Follows every factory PR: a merged one moves its job to merged, and one that conflicts with
- * its base branch while its job sits in pr sends the thread back to merge it in. The conflict is handled
+ * its base branch while its job sits in pr sends the thread back to merge it in. One that doesn't
+ * conflict but isn't green goes back too, as often as its repo allows (runner/pr-fixes.ts). The conflict is handled
  * once per PR head, so a pass never repeats the request while the thread works on it. Each PR is
  * checked on its own: one that fails (an uninstalled repo, a bad URL, a GitHub hiccup) is reported
  * and the next timer pass retries it, while the rest of this pass goes on. A job no machine holds,
@@ -59,7 +62,9 @@ const STOPPABLE = STAGES.filter((stage) => canTransition(stage, "failed", "stop"
  */
 export async function checkPullRequests({ only }: { only?: readonly string[] } = {}) {
   const open = parseJobs(await api("jobs.find", { held: "mine or free", set: ["pr_url"], not_merged_stage: true, keys: only }));
+  const repos = open.some((job) => job.stage === "pr" && job.machine_id !== null) ? await api("repos.read") : [];
   const conflicts: string[] = [];
+  const fixing: string[] = [];
   const errors: { key: string; prUrl: string; error: string }[] = [];
   const each = async (key: string, prUrl: string, step: () => Promise<void>) =>
     step().catch((error: unknown) => void errors.push({ key, prUrl, error: error instanceof Error ? error.message : String(error) }));
@@ -71,6 +76,10 @@ export async function checkPullRequests({ only }: { only?: readonly string[] } =
         if (await sendBackForConflict(job, pr.headSha, pr.baseRef)) conflicts.push(job.key);
         return;
       }
+      if (pr.state === "open" && job.stage === "pr" && job.machine_id !== null) {
+        if (await sendBackToFix(job, pr.headSha, repos.find((r) => r.repo === job.repo))) fixing.push(job.key);
+        return;
+      }
       if (pr.state === "merged") await postMerged(job.key, job.pr_url!, job.session_id ?? runnerEventId("merged", job.external_id));
     });
   }
@@ -80,7 +89,7 @@ export async function checkPullRequests({ only }: { only?: readonly string[] } =
       if ((await github.pullRequest(run.pr_url!)).state === "merged") await postMerged(run.job_key!, run.pr_url!, run.session_id);
     });
   }
-  return { conflicts, errors };
+  return { conflicts, ...(fixing.length > 0 && { fixing }), errors };
 }
 
 /** A merge goes in as a stage event, so the run, the job, the timeline and the write-back all follow it. */
@@ -246,6 +255,7 @@ export async function watchdog() {
         nudgedStage: job.nudged_stage,
         thread: await threads.state(job.t3_thread_id, host),
         tracked: jobTracked(job, drivers),
+        quietMinutes: job.quiet_minutes?.[job.stage],
         now,
       },
       config.factory,
@@ -693,7 +703,7 @@ export const claimLaunch = (
   marker: string,
   { id, repos, maxInFlight }: LaunchSlot,
   harness?: HarnessChoice,
-  where?: { execution: Execution; ticket: TicketRecord | null; base?: string; playbooks?: string },
+  where?: { execution: Execution; ticket: TicketRecord | null; base?: string; playbooks?: string; quiet?: QuietMinutes | null },
 ) => api("jobs.claimLaunch", { key, marker, repos, maxInFlight, harness: harness && { provider: harness.provider, model: harness.model }, where }, id);
 
 /** Clears a launch that made no thread, with any sandbox and login slot it held; the caller ends the sandbox first. */
@@ -701,7 +711,7 @@ export async function releaseLaunch(key: string, marker: string) {
   await api("jobs.patch", {
     key,
     expect: { t3_thread_id: marker },
-    set: { t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, base_branch: null, sandbox_id: null, codex_slot: null },
+    set: { t3_thread_id: null, machine_id: null, provider: null, model: null, execution: null, ticket_overrides: null, base_branch: null, quiet_minutes: null, sandbox_id: null, codex_slot: null },
   });
 }
 

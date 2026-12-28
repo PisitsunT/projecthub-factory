@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ROLE_LABELS, type TeamVerdict } from "./agent-team";
 import type { MergeAssessment } from "./assessment";
 import { branchTitle, DEFAULT_BASE } from "./base-branch";
+import { dimensionsTable } from "./confidence";
 import { PRODUCER_LABELS, shortSha } from "./evidence";
 import type { MergeDecision } from "./merge-decision";
 
@@ -26,6 +27,7 @@ function assessmentBlock(assessment: MergeAssessment | null) {
     `**How I read the issue**\n\n${assessment.interpretation}`,
     assessment.assumptions.length > 0 ? `**Assumptions I made**\n\n${bullets(assessment.assumptions)}` : "",
     `**Confidence**\n\n${confidenceLine(assessment)}`,
+    assessment.dimensions ? dimensionsTable(assessment.dimensions) : "",
     assessment.team ? `**Reviewed and tested by**\n\n${bullets(assessment.team.map(verdictLine))}` : "",
     assessment.notes ? `**Notes**\n\n${assessment.notes}` : "",
   ];
@@ -74,6 +76,7 @@ export function prCommentBody(decision: MergeDecision, assessment: MergeAssessme
         return [
           "Ready for your review",
           bullets(decision.reasons),
+          assessment?.dimensions ? dimensionsTable(assessment.dimensions) : "",
           assessment?.notes ? `**Notes**\n\n${assessment.notes}` : "",
         ];
       default: {
