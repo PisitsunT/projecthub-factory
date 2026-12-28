@@ -112,8 +112,8 @@ export const mergeDecisionSchema = z.object({
   merging: z.object({ headSha: z.string(), method: z.enum(MERGE_METHODS), at: z.string(), via: z.enum(MERGE_VIAS).optional() }).optional(),
   merged: factoryMergeSchema.optional(),
   watch: watchSchema.optional(),
-  /** Fingerprints of the decision comments last posted on the PR and in the source. */
-  comments: z.object({ pr: z.string().optional(), source: z.string().optional() }).optional(),
+  /** Fingerprints of the decision comments last posted on the PR and in the source, and of the confidence check run (lib/confidence.ts). */
+  comments: z.object({ pr: z.string().optional(), source: z.string().optional(), check: z.string().optional() }).optional(),
   /** The facts the decision read, for the inbox; absent when autonomy is off, which reads none. */
   review: reviewSchema.optional(),
   /** Set when the owner approved this head in the inbox or run detail; the merge then skips the agent's and the policy's reasons. */

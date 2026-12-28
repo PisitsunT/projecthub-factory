@@ -11,6 +11,9 @@ import { Refusal, visible, type Ctx } from "./scope";
 // The Board adapter for a runner, whose tasks are in the factory's own database. It runs here on the
 // job as stored; the runner sends only what it is reporting, which may be a stage the job has left.
 
+/** The tasks filed for a repo, by its registered name, that carry a tag. */
+export const taggedFor = (repo: string, tag: string) => and(sql`${tasks.tags} @> ${JSON.stringify([tag])}::jsonb`, sql`${tasks.overrides} -> 'repository' @> ${JSON.stringify([repo])}::jsonb`)!;
+
 const reported = z.strictObject({
   attempt: z.number().int(),
   stage_summary: z.string().nullable(),

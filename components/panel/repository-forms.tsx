@@ -16,7 +16,9 @@ import type { Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { AUTONOMY_LABELS, AUTONOMY_LEVELS, type Autonomy } from "@/lib/merge-decision";
 import { displayName } from "@/lib/repo-name";
+import { FIX_ROUNDS_MAX } from "@/lib/pr-fixes";
 import type { SettingsOutcome } from "@/lib/settings";
+import { TEST_PRUNE_LABELS, TEST_PRUNE_MODES, type TestPrune } from "@/lib/test-prune";
 import { useCan } from "./access";
 import { PANE_BODY, Section } from "./list-page";
 import { saying, useTeamAction } from "./people";
@@ -28,7 +30,7 @@ import { Failure, harnessItems, less, orNull, Pick, runsOnItems, TEAM } from "./
 type Place = Execution | typeof TEAM;
 
 type Mine = { shown: boolean; provider: string; execution: Place };
-type Rules = { displayName: string; taskPrefix: string; baseBranch: string; enabled: boolean; provider: string; execution: Place; autonomy: Autonomy; ciIntake: CiIntake; requireBugbot: boolean };
+type Rules = { displayName: string; taskPrefix: string; baseBranch: string; enabled: boolean; provider: string; execution: Place; autonomy: Autonomy; ciIntake: CiIntake; testPrune: TestPrune; fixRounds: number; requireBugbot: boolean };
 
 /** What the viewer changed in one repository and has not saved. */
 export type Edits = { mine: Partial<Mine>; rules: Partial<Rules> };
@@ -46,6 +48,8 @@ const savedRules = (row: RepoSettingsRow): Rules => ({
   execution: row.execution ?? TEAM,
   autonomy: row.autonomy,
   ciIntake: row.ci_intake,
+  testPrune: row.test_prune,
+  fixRounds: row.fix_rounds,
   requireBugbot: row.require_bugbot,
 });
 
@@ -181,6 +185,12 @@ export function MyRepository({
   );
 }
 
+const TEST_PRUNE: Record<TestPrune, string> = {
+  off: "Nobody is asked to look for tests that no longer test anything.",
+  backlog: "About once a week, a task to delete up to three stale tests goes to the backlog for someone to start. Its pull request always waits for your review.",
+  ready: "About once a week, a task to delete up to three stale tests is filed and started at once. Its pull request always waits for your review.",
+};
+
 const CI_INTAKE: Record<CiIntake, string> = {
   off: "A failing check on the base branch files nothing.",
   backlog: "When a required check fails on the base branch, its failed GitHub Actions jobs run once more. If they fail again, a bug task goes to the backlog for someone to start.",
@@ -263,6 +273,18 @@ export function TeamRules({ row, harnesses, edits, onEdits }: EditsOf<Rules> & {
           </FieldLabel>
           <FieldDescription>A pull request waits for it, and doesn&apos;t merge on its own with an unresolved medium or high finding. Turn it off for a repository without Bugbot.</FieldDescription>
         </Field>
+        <Pick
+          id="repo-fix-rounds"
+          label="Send a failing pull request back to its agent"
+          items={Array.from({ length: FIX_ROUNDS_MAX + 1 }, (_, n) => ({ value: String(n), label: n === 0 ? "Never" : n === 1 ? "Once" : `Up to ${n} times` }))}
+          value={String(values.fixRounds)}
+          onChange={(v) => set({ fixRounds: Number(v) })}
+          hint={
+            values.fixRounds === 0
+              ? "A pull request whose checks fail after the agent finished comes to you."
+              : "When checks fail after the agent finished, or a required Bugbot review has open medium or high findings, it gets the logs and fixes them. Each round costs another run. After the last one it comes to you."
+          }
+        />
       </Section>
       <Section title="CI failures">
         <Pick
@@ -272,6 +294,16 @@ export function TeamRules({ row, harnesses, edits, onEdits }: EditsOf<Rules> & {
           value={values.ciIntake}
           onChange={(v) => set({ ciIntake: v as CiIntake })}
           hint={CI_INTAKE[values.ciIntake]}
+        />
+      </Section>
+      <Section title="Stale tests">
+        <Pick
+          id="repo-test-prune"
+          label="A regular task to delete them"
+          items={TEST_PRUNE_MODES.map((mode) => ({ value: mode, label: TEST_PRUNE_LABELS[mode] }))}
+          value={values.testPrune}
+          onChange={(v) => set({ testPrune: v as TestPrune })}
+          hint={TEST_PRUNE[values.testPrune]}
         />
       </Section>
       {admin && (

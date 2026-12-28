@@ -18,6 +18,7 @@ import { decode, encode } from "./codec";
 import * as intents from "./intents";
 import * as job from "./jobs";
 import { liveQueries } from "./live";
+import { filePrunes, pruneInput } from "./prune";
 import * as repos from "./repos";
 import * as runs from "./runs";
 import { Refusal, visible, type Ctx, type Db } from "./scope";
@@ -73,6 +74,8 @@ export const RUNNER_OPS = {
   "github.token": op(z.strictObject({ repo: text }), repos.githubToken),
   /** Files the task a failing base branch becomes, or says why not (lib/ci-intake.ts). */
   "ci.file": op(ciFileInput, fileCiFailure),
+  /** Files the test-pruning tasks that are due (lib/test-prune.ts). */
+  "prune.file": op(pruneInput, filePrunes),
   "issues.repos": op(nothing, repos.issueRepos),
   "issues.reconcile": op(repos.issuesInput, repos.importIssues),
 
@@ -91,6 +94,8 @@ export const RUNNER_OPS = {
   "jobs.claimReplies": op(z.strictObject({ id: job.id, replyIds: strings.min(1), answer: text, at: z.date(), relaunch: text.optional() }), async (ctx, { id, replyIds, answer, at, relaunch }) =>
     claimReplies(ctx.db, (await job.heldJob(ctx, id)).id, replyIds, answer, at, relaunch),
   ),
+  "jobs.claimFix": op(job.fixInput, job.claimFix),
+  "jobs.releaseFix": op(z.strictObject({ id: job.id, head: text }), job.releaseFix),
   "jobs.claimFeedback": op(job.feedbackInput, job.claimFeedback),
   "jobs.releaseFeedback": op(z.strictObject({ id: job.id, feedback: text }), job.releaseFeedback),
   "jobs.audit": op(z.strictObject({ id: job.id, row: job.auditInput }), async (ctx, { id, row }) => {

@@ -11,6 +11,8 @@ export type WatchInput = {
   thread: ThreadState;
   /** False for a harness that reports no stages, so quiet says nothing about whether it is stuck. */
   tracked: boolean;
+  /** What the repo allows this stage in place of stuckAfterMinutes (lib/repo-definition.ts). */
+  quietMinutes?: number;
   now: Date;
 };
 
@@ -37,7 +39,7 @@ export function watch(input: WatchInput, limits: FactoryLimits): WatchAction {
   }
   if (!input.tracked) return input.nudgedAt ? { kind: "reset" } : { kind: "ok" };
   const stuck =
-    idle >= limits.stuckAfterMinutes ||
+    idle >= (input.quietMinutes ?? limits.stuckAfterMinutes) ||
     (input.thread === "stopped" && idle >= limits.stoppedGraceMinutes);
   if (!stuck) return input.nudgedAt && !nudged ? { kind: "reset" } : { kind: "ok" };
   if (!nudged) return { kind: "nudge", idleMinutes: Math.round(idle) };

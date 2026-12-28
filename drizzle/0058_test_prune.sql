@@ -1,0 +1,1 @@
+ALTER TABLE "repo_settings" ADD COLUMN "test_prune" text DEFAULT 'off' NOT NULL;

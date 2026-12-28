@@ -269,6 +269,8 @@ try {
     assert.equal(await ok(A, "jobs.leaseSlot", { key, slots: ["/slot"] }), null, `lease a login to ${key}`);
     assert.equal(await ok(A, "jobs.advanceStop", { id, from: stopped, next: { ...stopped, state: "confirmed" } }), false, `end the stop of ${key}`);
     assert.equal(await ok(A, "jobs.claimFeedback", { id, feedback: "f", stage: "implementing" }), false, `take the review of ${key}`);
+    assert.equal(await ok(A, "jobs.claimFix", { id, head: "h", why: ["build"] }), null, `send ${key} back to get green`);
+    await ok(A, "jobs.releaseFix", { id, head: "theirs" });
     assert.equal((await call(A, "jobs.claimReplies", { id, replyIds: ["r"], answer: "yes", at })).status, 409, `answer ${key}`);
     assert.equal((await call(A, "jobs.claimConflict", { id, head: "h" })).status, 409, `send ${key} back`);
     assert.equal((await call(A, "jobs.audit", { id, row: audit })).status, 409, `write in the log of ${key}`);
@@ -291,6 +293,9 @@ try {
   assert.equal((await call(A, "repos.secretsSet", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "repos.secretsUnset", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "issues.reconcile", { repo: REPO_B, issues: [], complete: true, readAt: at })).status, 409);
+  await db.update(repoSettings).set({ test_prune: "ready" }).where(eq(repoSettings.repo, REPO_B));
+  assert.deepEqual(await ok(A, "prune.file", { at }), { filed: [], errors: [] }, "nor a pruning task");
+  await db.update(repoSettings).set({ test_prune: "off" }).where(eq(repoSettings.repo, REPO_B));
   await db.update(repoSettings).set({ ci_intake: "ready" }).where(eq(repoSettings.repo, REPO_B));
   assert.deepEqual(await ok(A, "ci.file", { repo: REPO_B, sha: "c1", branch: "main", failed: [{ name: "build" }], at }), { skipped: "the repo is not registered or is disabled" }, "no CI task in a repository out of its reach");
   await db.update(repoSettings).set({ ci_intake: "off" }).where(eq(repoSettings.repo, REPO_B));

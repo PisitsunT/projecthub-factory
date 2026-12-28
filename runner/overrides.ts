@@ -1,6 +1,9 @@
 import { reportsModel } from "../lib/agent-team";
 import type { Execution } from "../lib/execution";
+import type { RepoName } from "../lib/github/app";
+import { github } from "../lib/github/pulls";
 import { harnessLabel, type Harness } from "../lib/harness";
+import { DEFINITION_PATH } from "../lib/repo-definition";
 import { imageProblem } from "../lib/sandbox";
 import type { EffectiveHarness, HarnessChoice } from "../lib/settings";
 import { allSources, sourceFor } from "../lib/sources";
@@ -136,6 +139,8 @@ export function splitByExecution<T extends { execution: Execution }>(planned: re
 export const overrideRuntime = {
   harnesses: () => api("machines.harnesses"),
   registry: (): Promise<Registry> => api("repos.read"),
+  /** The text of the repo's own definition on its base branch; null without one. */
+  definition: (repo: string, base: string): Promise<string | null> => github.fileAt(repo as RepoName, DEFINITION_PATH, base),
   localT3: () => readT3Runtime().up,
   note: (job: Job, key: string, body: string) => sourceFor(job.source).note(job, key, body),
   log: (event: string, detail: Record<string, unknown>) => sandboxRuntime.log(event, detail),
@@ -160,7 +165,7 @@ export function capabilities(): Omit<Capabilities, "checkout"> {
 export const fallbackNoteKey = (attempt: number) => `ticket-overrides:${attempt}`;
 
 export const fallbackComment = (notes: readonly string[]) =>
-  ["projecthub-factory could not apply this issue's override labels as they are:", "", ...notes.map((n) => `- ${n}`)].join("\n");
+  ["projecthub-factory could not apply everything this issue's labels or its repository ask for:","", ...notes.map((n) => `- ${n}`)].join("\n");
 
 /**
  * Tells the issue and the audit log about this attempt's fallbacks, once: the comment and the

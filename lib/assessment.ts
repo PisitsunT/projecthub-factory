@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { teamVerdictSchema, type TeamVerdict } from "./agent-team";
+import { dimensionsSchema, type Dimensions } from "./confidence";
 import { screenshotsInputSchema, type ScreenshotRef } from "./screenshots";
 
 // The agent's merge assessment, sent with stage pr. The agent recommends merge when it is confident
@@ -43,6 +44,7 @@ export const assessmentInputSchema = z
     interpretation: z.string().min(1).max(2000).describe("How you read the issue: what you built and why."),
     assumptions: z.array(z.string().min(1).max(500)).max(12).describe("Every assumption you filled a gap in the issue with."),
     confidence: confidenceSchema.optional().describe("Required: whether you are confident in what you built, and if not, why."),
+    dimensions: dimensionsSchema.optional().describe("One rating per dimension of the change, so the owner knows where to look. Advice only; it never changes whether the factory merges."),
     notes: z.string().min(1).max(2000).optional().describe("Anything else the owner should know."),
     screenshots: screenshotsInputSchema
       .optional()
@@ -62,6 +64,7 @@ export type MergeAssessment = {
   interpretation: string;
   assumptions: string[];
   confidence: { confident: boolean; reason?: string };
+  dimensions?: Dimensions;
   notes?: string;
   screenshots?: ScreenshotRef[];
   team?: TeamVerdict[];
@@ -78,7 +81,7 @@ function fromLegacy(a: AssessmentInput, { checks, reviewFocus }: z.infer<typeof 
 
 /** A validated report in either shape, in the current one. */
 export function normalizeAssessment(a: AssessmentInput): MergeAssessment {
-  const base = { recommendation: a.recommendation, interpretation: a.interpretation, assumptions: a.assumptions, ...(a.screenshots?.length && { screenshots: a.screenshots }), ...(a.team?.length && { team: a.team }) };
+  const base = { recommendation: a.recommendation, interpretation: a.interpretation, assumptions: a.assumptions, ...(a.dimensions && { dimensions: a.dimensions }), ...(a.screenshots?.length && { screenshots: a.screenshots }), ...(a.team?.length && { team: a.team }) };
   if (a.confidence) return { ...base, confidence: a.confidence, ...(a.notes && { notes: a.notes }) };
   return { ...base, ...fromLegacy(a, legacyFieldsSchema.parse(a)) };
 }

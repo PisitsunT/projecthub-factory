@@ -2,6 +2,7 @@ import type { PlannedCheck } from "./evidence";
 import { matchesAny } from "./globs";
 import { isProtectedPath } from "./protected-paths";
 import { CHECKS, RECIPE_PATH } from "./recipe";
+import { DEFINITION_PATH } from "./repo-definition";
 
 // What a PR must not change if its own checks are to count as proof. The recorded recipe's commands
 // are trusted (lib/evidence.ts `headEvidence` compares them), but a command is only as honest as the
@@ -66,6 +67,7 @@ export function usedScripts(commands: readonly string[], ...versions: readonly S
 export function trustedEdits({ files, required, base, head }: { files: readonly string[]; required: readonly PlannedCheck[] | null; base: Scripts | null; head: Scripts | null }): string[] {
   const reasons: string[] = [];
   if (files.includes(RECIPE_PATH)) reasons.push(`The pull request edits the recipe the factory trusts: ${RECIPE_PATH}.`);
+  if (files.includes(DEFINITION_PATH)) reasons.push(`The pull request edits the instructions the factory gives its agents: ${DEFINITION_PATH}.`);
   const guards = files.filter(isProtectedPath);
   if (guards.length > 0) reasons.push(`The pull request edits files that hold the factory's agents to account (${guards.slice(0, 3).join(", ")}${guards.length > 3 ? ` and ${guards.length - 3} more` : ""}). Only the owner changes them.`);
   const workflows = workflowsIn(files);

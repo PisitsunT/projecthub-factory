@@ -360,13 +360,18 @@ if (ops.config.factory.syncLinearLabels) void serial("labelSync", () => syncOver
 // The webhook imports a labelled issue at once; this catches the ones it missed.
 const issueSync = everyAtMost(600_000, () => syncIssues());
 void serial("issues", () => syncIssues());
+// The panel knows when each repo's last one was filed, so this only has to ask often enough.
+const filePrunes = () => api("prune.file", { everyDays: ops.config.factory.testPruneDays, at: new Date() });
+const hourlyPrunes = everyAtMost(3_600_000, filePrunes);
+void serial("prunes", filePrunes);
 setInterval(() => {
   void serial("tick", async () => {
     const result = { ...(await tick()), ...(await launchAndAnnounce()) };
     const cleaned = await hourlyCleanup();
     const labels = await labelSync?.();
     const issues = await issueSync();
-    return { ...result, ...(cleaned !== undefined && { cleaned }), ...(labels !== undefined && { labels }), ...(issues !== undefined && { issues }) };
+    const prunes = await hourlyPrunes();
+    return { ...result, ...(prunes !== undefined && { prunes }), ...(cleaned !== undefined && { cleaned }), ...(labels !== undefined && { labels }), ...(issues !== undefined && { issues }) };
   });
   // Its own step, so a snapshot that takes minutes never pushes the tick past its timeout.
   void serial("onboarding", () => advanceOnboarding());

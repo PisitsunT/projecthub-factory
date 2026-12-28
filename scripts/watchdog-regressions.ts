@@ -20,7 +20,10 @@ assert.deepEqual(watch(base, limits), { kind: "ok" }, "a running thread emitting
 assert.deepEqual(watch({ ...base, lastEventAt: ago(29) }, limits), { kind: "ok" }, "quiet but under the threshold");
 assert.deepEqual(watch({ ...base, thread: "stopped" }, limits), { kind: "ok" }, "a turn that just ended gets a grace period");
 assert.deepEqual(watch({ ...base, lastEventAt: ago(31) }, limits), { kind: "nudge", idleMinutes: 31 }, "quiet past the threshold");
-assert.deepEqual(watch({ ...base, thread: "stopped", lastEventAt: ago(3) }, limits), { kind: "nudge", idleMinutes: 3 }, "an interrupted thread");
+assert.deepEqual(watch({ ...base, lastEventAt: ago(31), quietMinutes: 60 }, limits), { kind: "ok" }, "unless the repo gives the stage longer");
+assert.deepEqual(watch({ ...base, lastEventAt: ago(11), quietMinutes: 10 }, limits), { kind: "nudge", idleMinutes: 11 }, "or less");
+assert.equal(watch({ ...base, thread: "stopped", lastEventAt: ago(3), quietMinutes: 60 }, limits).kind, "nudge", "a thread that stopped waits for nothing");
+assert.deepEqual(watch({ ...base, thread: "stopped", lastEventAt: ago(3) }, limits),{ kind: "nudge", idleMinutes: 3 }, "an interrupted thread");
 
 const nudged = { ...base, thread: "stopped" as const, nudgedAt: ago(10), nudgedStage: "implementing" as const, lastEventAt: ago(10) };
 assert.deepEqual(watch(nudged, limits), { kind: "ok" }, "never nudged twice in the same stage");

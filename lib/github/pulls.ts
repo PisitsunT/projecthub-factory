@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { FailedCheck } from "../ci-intake";
+import { CONFIDENCE_CHECK } from "../confidence";
 import type { ReviewComment } from "../inbox";
 import { DEFAULT_NO_CI_GRACE_MS, type BugbotFinding, type BugbotReview, type ChangedFile, type CheckState, type MergeMethod } from "../merge-decision";
 import { addedInPatch, findSecrets, pullSecrets, wholeFile, type AddedFile, type PullSecrets } from "../secret-scan";
@@ -75,6 +76,7 @@ const checkRunSchema = z.object({
   conclusion: z.string().nullable(),
   app: z.object({ slug: z.string() }).nullable().optional(),
   html_url: z.string().nullish(),
+  external_id: z.string().nullish(),
   check_suite: z.object({ id: z.number().int() }).nullish(),
   output: z.object({ title: z.string().nullish(), summary: z.string().nullish() }).nullish(),
 });
@@ -83,6 +85,8 @@ const checkRunsSchema = z.object({ total_count: z.number(), check_runs: z.array(
 const combinedStatusSchema = z.object({ state: z.string(), total_count: z.number() });
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
+/** The factory's own advice on the PR (lib/confidence.ts), which says nothing about whether the repo has CI or how it went. */
+const isOurs = (run: CheckRun) => run.name === CONFIDENCE_CHECK.name && run.external_id === CONFIDENCE_CHECK.externalId;
 /** Bugbot concludes neutral when it reviewed and posted findings, success when it found none. */
 const BUGBOT_REVIEWED = new Set(["success", "neutral"]);
 const isBugbot = (run: CheckRun) => /bugbot/i.test(run.name);
@@ -298,7 +302,7 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
     return events.findLast((e) => e.event === "merged")?.commit_id ?? null;
   }
 
-  /** Every check run and commit status on a commit, all pages. */
+  /** Every check run and commit status on a commit, all pages, without the factory's own check run. */
   async function commitReport(repo: RepoName, sha: string) {
     let combined: z.infer<typeof statusesSchema> = { state: "pending", total_count: 0, statuses: [] };
     const [runs, statuses] = await Promise.all([
@@ -311,7 +315,7 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
         return { total: combined.total_count, items: combined.statuses };
       }),
     ]);
-    return { runs: runs.items, status: { ...combined, statuses: statuses.items }, complete: runs.complete && statuses.complete };
+    return { runs: runs.items.filter((run) => !isOurs(run)), status: { ...combined, statuses: statuses.items }, complete: runs.complete && statuses.complete };
   }
 
   /** The checks the base branch requires. Branch protection and rulesets the App can't read (403, 404) count as requiring none. */
@@ -543,6 +547,12 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
       return { checks: checkStateOf(runs, status, complete).checks, failed };
     },
 
+    /** What failed so far on a PR's head, required or not, and where Bugbot's run on it stands. */
+    async headTrouble(repo: RepoName, sha: string): Promise<{ failed: FailedCheck[]; bugbot: BugbotReview }> {
+      const { runs, status } = await commitReport(repo, sha);
+      return { failed: failedDetailsOf(runs, status), bugbot: bugbotReviewOf(runs) };
+    },
+
     /** The commit's GitHub Actions runs, each at its latest attempt; none when the App may not read Actions. */
     async workflowRuns(repo: RepoName, sha: string): Promise<WorkflowRun[]> {
       const { status, json } = await request(repo, "GET", `/repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, { allow: [403, 404] });
@@ -589,6 +599,15 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
       const { json } = await request(repo, "GET", `/repos/${repo}/commits/${sha}`);
       const commit = z.object({ author: z.object({ login: z.string() }).nullish(), commit: z.object({ message: z.string(), author: z.object({ name: z.string() }).nullish() }) }).parse(json);
       return { author: commit.author?.login ?? commit.commit.author?.name ?? null, message: commit.commit.message };
+    },
+
+    /** Puts the agent's confidence on a commit as a finished, neutral check run; a newer one replaces it on the PR. False when the App may not write checks or the commit is gone. */
+    async postConfidence(repo: RepoName, sha: string, output: { title: string; summary: string }): Promise<boolean> {
+      const { status } = await request(repo, "POST", `/repos/${repo}/check-runs`, {
+        body: { name: CONFIDENCE_CHECK.name, external_id: CONFIDENCE_CHECK.externalId, head_sha: sha, status: "completed", conclusion: "neutral", output },
+        allow: [403, 404, 422],
+      });
+      return status < 300;
     },
 
     /** Creates or edits the one comment on the PR that carries `marker`, so a decision is never posted twice. */

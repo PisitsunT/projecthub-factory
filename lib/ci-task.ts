@@ -94,6 +94,32 @@ const HANDLING = [
   "- Open a pull request against the base branch as usual.",
 ].join("\n");
 
+/** The failed checks as list items, each name once, with its link and what it reports. */
+export function checkLines(all: readonly FailedCheck[]): string[] {
+  const failed = distinctChecks(all);
+  const listed = failed.slice(0, CHECKS_LISTED);
+  const room = Math.min(SUMMARY_MAX, Math.floor(SUMMARIES_MAX / listed.length));
+  const lines = listed.map((c) => {
+    const text = cut([c.title, c.summary].filter((t) => !!t).map((t) => oneLine(scrub(t!))).join(" - "), room);
+    return `${checkMark(c.name)}${c.conclusion ? ` (${c.conclusion})` : ""}${c.url && c.url.length <= URL_MAX ? ` ${c.url}` : ""}${text ? `\n  ${text}` : ""}`;
+  });
+  return failed.length > listed.length ? [...lines, `- and ${failed.length - listed.length} more`] : lines;
+}
+
+/** The end of each listed check's log, as many as fit in `room` characters with a blank line before each. */
+export function logSections(failed: readonly FailedCheck[], room: number): string[] {
+  const logs: string[] = [];
+  let left = room;
+  for (const c of distinctChecks(failed).slice(0, CHECKS_LISTED)) {
+    if (!c.log) continue;
+    const section = `## End of the log: ${cut(oneLine(c.name), NAME_MAX)}\n\n${fenced(c.log)}`;
+    if (section.length + 2 > left) continue;
+    logs.push(section);
+    left -= section.length + 2;
+  }
+  return logs;
+}
+
 /**
  * The agent is told what failed and what it may not do: the fix goes in the code, never in the
  * check, and a failure that is not the code's is reported as such. Logs take the room that is left.
@@ -101,28 +127,13 @@ const HANDLING = [
 export function ciTaskDraft(input: Pick<CiFileInput, "repo" | "sha" | "branch" | "failed" | "author" | "message" | "reran">, mode: Exclude<CiIntake, "off">): FileDraft {
   const failed = distinctChecks(input.failed);
   const listed = failed.slice(0, CHECKS_LISTED);
-  const room = Math.min(SUMMARY_MAX, Math.floor(SUMMARIES_MAX / listed.length));
-  const lines = listed.map((c) => {
-    const text = cut([c.title, c.summary].filter((t) => !!t).map((t) => oneLine(scrub(t!))).join(" - "), room);
-    return `${checkMark(c.name)}${c.conclusion ? ` (${c.conclusion})` : ""}${c.url && c.url.length <= URL_MAX ? ` ${c.url}` : ""}${text ? `\n  ${text}` : ""}`;
-  });
-  if (failed.length > listed.length) lines.push(`- and ${failed.length - listed.length} more`);
   const facts = [
     `Checks failed on \`${input.branch}\` of ${input.repo} at commit \`${input.sha}\`${input.author ? ` by ${input.author}` : ""}.`,
     input.message ? `Commit: ${cut(oneLine(input.message), MESSAGE_MAX)}` : null,
     input.reran ? "The failed jobs were run a second time on the same commit and failed again, so this is probably not a one-off." : null,
-    `## Failed checks\n\n${lines.join("\n")}`,
+    `## Failed checks\n\n${checkLines(failed).join("\n")}`,
   ].filter((part) => part !== null);
-
-  const logs: string[] = [];
-  let left = DESCRIPTION_MAX - [...facts, HANDLING].join("\n\n").length;
-  for (const c of listed) {
-    if (!c.log) continue;
-    const section = `## End of the log: ${cut(oneLine(c.name), NAME_MAX)}\n\n${fenced(c.log)}`;
-    if (section.length + 2 > left) continue;
-    logs.push(section);
-    left -= section.length + 2;
-  }
+  const logs = logSections(failed, DESCRIPTION_MAX - [...facts, HANDLING].join("\n\n").length);
 
   return {
     requestId: ciTaskId(input.repo, input.sha),
