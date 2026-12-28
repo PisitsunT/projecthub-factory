@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { CI_MAX_PER_DAY } from "./ci-intake";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./harness";
 import { pricingSchema } from "./pricing";
 import { REPO_NAME } from "./repo-name";
@@ -97,6 +98,8 @@ export const factorySchema = z
     noCiGraceMinutes: z.number().nonnegative().default(5),
     /** How long the runner watches the base branch's checks after it merged a PR, reverting when they fail. */
     postMergeWatchMinutes: z.number().positive().default(60),
+    /** Tasks for a failing base branch (lib/ci-intake.ts): the most per repo and day, whether its failed GitHub Actions jobs are run once more before one is filed, and whether the task quotes the end of their logs. */
+    ciIntake: z.object({ maxPerDay: z.number().int().positive().default(CI_MAX_PER_DAY), rerun: z.boolean().default(true), logs: z.boolean().default(true) }).prefault({}),
     /** Hours a Claude Code subagent worktree must sit untouched before cleanup considers it. */
     subagentIdleHours: z.number().nonnegative().default(6),
     /** Target repos the factory works in; the installer adds each one. */

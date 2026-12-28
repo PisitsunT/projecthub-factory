@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import type { MainCiDetail } from "./ci-intake";
 import type { FeedbackDetail } from "./inbox";
 import type { JobId } from "./sources/shapes";
 
@@ -23,7 +24,7 @@ export function verifyGithub(rawBody: string, signature: string | null, secret: 
 }
 
 export type IntentDraft = {
-  kind: "claim" | "stop" | "answer" | "merged" | "recheck_conflicts" | "request_changes" | "repo_push";
+  kind: "claim" | "stop" | "answer" | "merged" | "recheck_conflicts" | "request_changes" | "repo_push" | "main_ci_failed";
   /** Keys the intent instead of the delivery, so two deliveries about the same thing record it once. */
   key?: string;
   jobId?: JobId;
@@ -94,8 +95,38 @@ function reviewIntent(body: unknown): IntentDraft | null {
   return { kind: "request_changes", key: detail.id, prUrl: pull_request.html_url, detail: JSON.stringify(detail) };
 }
 
-/** The repo a push went to, whose base branch decides what the push means; null for any other delivery. */
-export const pushedRepo = (event: string, body: unknown) => (event === "push" ? (githubPushSchema.parse(body).repository.full_name ?? null) : null);
+const githubCheckSuiteSchema = z.object({
+  action: z.string(),
+  check_suite: z.object({ id: z.number().int(), head_sha: z.string(), head_branch: z.string().nullable(), conclusion: z.string().nullable() }),
+  repository: z.object({ default_branch: z.string(), full_name: z.string() }),
+});
+
+/** The repo a push or a finished check suite belongs to, whose base branch decides what it means; null for any other delivery. */
+export function eventRepo(event: string, body: unknown) {
+  if (event === "push") return githubPushSchema.parse(body).repository.full_name ?? null;
+  if (event === "check_suite") return githubCheckSuiteSchema.safeParse(body).data?.repository.full_name ?? null;
+  return null;
+}
+
+/** Conclusions that make a suite a failure worth a task; a cancelled or skipped suite is not one. */
+const CI_FAILED = new Set(["failure", "timed_out"]);
+
+/**
+ * A check suite that finished red on the repo's base branch. A pull request's branch, and any other
+ * branch, never counts; the runner decides whether the commit is still the tip and whether the
+ * repo wants a task (lib/ci-intake.ts).
+ */
+export function checkSuiteIntent(event: string, body: unknown, base: string | null = null): IntentDraft | null {
+  if (event !== "check_suite") return null;
+  const parsed = githubCheckSuiteSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { action, check_suite: suite, repository } = parsed.data;
+  if (action !== "completed" || !suite.conclusion || !CI_FAILED.has(suite.conclusion)) return null;
+  if (suite.head_branch !== (base ?? repository.default_branch)) return null;
+  const detail: MainCiDetail = { repo: repository.full_name, sha: suite.head_sha, branch: suite.head_branch, suiteId: suite.id };
+  // By suite, since the first of a commit to fail may hold only checks the branch doesn't require; the task's id keeps it to one per commit.
+  return { kind: "main_ci_failed", key: `main-ci:${repository.full_name.toLowerCase()}:${suite.head_sha}:${suite.id}`, detail: JSON.stringify(detail) };
+}
 
 /** Whether the push went to the branch the factory follows: the base branch the repo names, else GitHub's default branch. */
 const toBase = (push: z.infer<typeof githubPushSchema>, base: string | null) => push.ref === `refs/heads/${base ?? push.repository.default_branch}`;

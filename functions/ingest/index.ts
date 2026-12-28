@@ -11,7 +11,7 @@ import { bearer } from "../../lib/machine-key";
 import { machineOfReport } from "../../lib/machine-keys";
 import { isJobSource, sourceFor } from "../../lib/sources";
 import type { JobSource } from "../../lib/sources/types";
-import { githubIntent, githubPushIntent, pushedRepo, verifyGithub, type IntentDraft } from "../../lib/webhooks";
+import { checkSuiteIntent, eventRepo, githubIntent, githubPushIntent, verifyGithub, type IntentDraft } from "../../lib/webhooks";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
 attachDatabasePool(pool);
@@ -86,8 +86,10 @@ async function githubWebhook(request: Request) {
   const event = request.headers.get("x-github-event") ?? "?";
   if (!deliveryId) return Response.json({ error: "missing X-GitHub-Delivery" }, { status: 400 });
   const body = JSON.parse(raw) as unknown;
-  const base = await namedBase(pushedRepo(event, body));
-  return Response.json(await record("github", deliveryId, event, body, [githubIntent(event, body, base), githubPushIntent(event, body, base)], issueChange(event, body)));
+  const base = await namedBase(eventRepo(event, body));
+  return Response.json(
+    await record("github", deliveryId, event, body, [githubIntent(event, body, base), githubPushIntent(event, body, base), checkSuiteIntent(event, body, base)], issueChange(event, body)),
+  );
 }
 
 /** The base branch the owner named for the repo; null when they named none or the repo is not registered. */

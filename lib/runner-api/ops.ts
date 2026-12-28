@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { jobs, machines } from "../../db/schema";
+import { ciFileInput } from "../ci-intake";
 import { claimConflict } from "../conflicts";
 import { heartbeatSchema, inventorySchema, reportedHarnesses } from "../machine";
 import { readPrefsOf } from "../person-settings";
@@ -11,6 +12,7 @@ import { readSettings } from "../settings";
 import { linearStore } from "../sources";
 import { SourceGoneError } from "../sources/types";
 import * as board from "./board";
+import { fileCiFailure } from "./ci";
 import { claimDrafts, claimInput, readyTasks } from "./claim";
 import { decode, encode } from "./codec";
 import * as intents from "./intents";
@@ -69,6 +71,8 @@ export const RUNNER_OPS = {
   "repos.secretsUnset": op(repos.secretsInput, repos.dropSecretNames),
   /** What a machine without the GitHub App's key works on GitHub with. */
   "github.token": op(z.strictObject({ repo: text }), repos.githubToken),
+  /** Files the task a failing base branch becomes, or says why not (lib/ci-intake.ts). */
+  "ci.file": op(ciFileInput, fileCiFailure),
   "issues.repos": op(nothing, repos.issueRepos),
   "issues.reconcile": op(repos.issuesInput, repos.importIssues),
 

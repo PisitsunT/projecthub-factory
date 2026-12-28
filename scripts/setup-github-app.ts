@@ -30,8 +30,8 @@ const manifest = {
   redirect_url: `${base}/callback`,
   setup_url: `${base}/installed`,
   public: false,
-  default_permissions: { metadata: "read", contents: "write", pull_requests: "write", checks: "write", issues: "write", statuses: "read" },
-  default_events: ["pull_request", "pull_request_review", "push", "issues"],
+  default_permissions: { metadata: "read", contents: "write", pull_requests: "write", checks: "write", issues: "write", statuses: "read", actions: "write" },
+  default_events: ["pull_request", "pull_request_review", "push", "issues", "check_suite"],
 };
 
 const stored = () => (existsSync(GITHUB_APP_PATH) ? readAppFile() : undefined);

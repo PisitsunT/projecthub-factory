@@ -222,6 +222,7 @@ try {
     { id: "key-queued-b", kind: "retry_job", job_id: jobId("linear", "key-queued-b"), created_at: at },
     { id: "key-pinned-b", kind: "claim", job_id: jobId("linear", "key-pinned-b"), created_at: at },
     { id: "key-onboard-b", kind: "onboard_repo", detail: REPO_B, created_at: at },
+    { id: "key-ci-b", kind: "main_ci_failed", detail: JSON.stringify({ repo: REPO_B, sha: "c1", branch: "main" }), created_at: at },
     { id: "key-stop-a", kind: "stop", job_id: jobId("linear", "key-held-a"), created_at: at },
   ]);
   await db.insert(slackMessages).values({ id: "key-slack-b", job_id: heldB, kind: "question" as never, state: "open", channel: "C", ts: "1", created_at: at, updated_at: at });
@@ -290,6 +291,9 @@ try {
   assert.equal((await call(A, "repos.secretsSet", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "repos.secretsUnset", { repo: REPO_B, names: ["X"] })).status, 409);
   assert.equal((await call(A, "issues.reconcile", { repo: REPO_B, issues: [], complete: true, readAt: at })).status, 409);
+  await db.update(repoSettings).set({ ci_intake: "ready" }).where(eq(repoSettings.repo, REPO_B));
+  assert.deepEqual(await ok(A, "ci.file", { repo: REPO_B, sha: "c1", branch: "main", failed: [{ name: "build" }], at }), { skipped: "the repo is not registered or is disabled" }, "no CI task in a repository out of its reach");
+  await db.update(repoSettings).set({ ci_intake: "off" }).where(eq(repoSettings.repo, REPO_B));
   for (const repo of [REPO_B, REPO_B.toUpperCase(), "key-owner/unregistered"]) assert.equal((await call(A, "github.token", { repo })).status, 409, `no GitHub token for ${repo}`);
   assert.deepEqual(mintedFor, []);
   assert.equal((await ok(A, "github.token", { repo: REPO_A.toUpperCase() })).token, `ghs_${REPO_A}`, "but one for a repository it works in, under its registered name");

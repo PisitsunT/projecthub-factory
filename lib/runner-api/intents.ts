@@ -28,6 +28,7 @@ export const INTENT_ROUTES = {
   repo_push: "any",
   retry_stop: "owner",
   retry_job: "any",
+  main_ci_failed: "any",
   slack_test: "any",
 } as const satisfies Record<IntentKind, "any" | "owner" | "broadcast">;
 
