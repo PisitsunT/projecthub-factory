@@ -90,6 +90,7 @@ const seen = { ops: [] as { name: string; input: unknown }[], claimed: false, th
 const answers: Record<string, (input: never) => unknown> = {
   "machine.hello": () => ({ machine: "m", ingestUrl: `${base}/ingest` }),
   "machine.inventory": ({ inventory }: { inventory: { runnerSha: string } }) => ((seen.commit = inventory.runnerSha), true),
+  "machine.maxJobs": () => null,
   "live.queries": () => null,
   "settings.read": () => ({ provider: "claudeAgent", model: "claude-opus-5", execution: "local" }),
   "settings.notifications": () => null,
