@@ -13,6 +13,9 @@ export const heartbeatSchema = z.object({
 });
 export type Heartbeat = z.infer<typeof heartbeatSchema>;
 
+/** The most jobs at once the Machines page lets a machine have. */
+export const MAX_MACHINE_JOBS = 20;
+
 export const CONNECT_STATES = ["linked", "unlinked", UNKNOWN] as const;
 export type ConnectState = (typeof CONNECT_STATES)[number];
 

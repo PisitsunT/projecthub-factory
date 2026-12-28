@@ -2,6 +2,7 @@
 
 import { db } from "@/db/client";
 import { panelUser } from "@/lib/auth/server";
+import { setMaxJobs } from "@/lib/machine-jobs";
 import { issueKey, revokeKey } from "@/lib/machine-keys";
 import { claimMachine as claim, releaseMachine as release, shareMachine as share, shareWithProject as shareInProject } from "@/lib/machine-owner";
 import { connectMachine as connect } from "@/lib/machine-requests";
@@ -47,6 +48,11 @@ export async function issueMachineKey(id: string) {
 
 export async function revokeMachineKey(id: string) {
   return revokeKey(deps, id);
+}
+
+/** How many jobs the machine runs at once. */
+export async function setMachineJobs(id: string, max: number) {
+  return setMaxJobs(deps, id, max);
 }
 
 export async function releaseMachine(id: string) {

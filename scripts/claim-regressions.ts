@@ -4,7 +4,7 @@ import { eq, like, sql } from "drizzle-orm";
 
 const { db } = await import("../db/client");
 const { intentReceipts, intents, jobs, machines } = await import("../db/schema");
-const { announceClaims, checkPullRequests, claim, claimLaunch, deliverStops, threads, writeBack } = await import("../runner/ops");
+const { announceClaims, checkPullRequests, claim, claimLaunch, deliverStops, maxJobs, threads, writeBack } = await import("../runner/ops");
 const { TEST_MACHINE_ID } = await import("../lib/config");
 const { config } = await import("../runner/config");
 const { sourceFor } = await import("../lib/sources");
@@ -80,6 +80,18 @@ try {
   await db.update(jobs).set({ stage: "pr" }).where(eq(jobs.key, `${full}-busy`));
   await db.insert(jobs).values(linearJob(`${full}-after`, `${full}-after`));
   assert.equal(await claimLaunch(`${full}-after`, "pending:2", slot(full, { maxInFlight: 2 })), true, "a job in pr frees its slot");
+
+  // The Machines page's number wins over the one the runner sends, up and down.
+  const paged = `${prefix}-paged`;
+  const page = (max_jobs: number | null) => db.update(machines).set({ max_jobs }).where(eq(machines.id, paged));
+  await db.insert(machines).values({ id: paged, name: paged, last_seen_at: new Date(), heartbeat: {}, max_jobs: 1 });
+  await db.insert(jobs).values([linearJob(`${paged}-busy`, `${paged}-busy`, { stage: "implementing", machine_id: paged, t3_thread_id: "thread-paged" }), linearJob(`${paged}-next`, `${paged}-next`)]);
+  assert.equal(await claimLaunch(`${paged}-next`, "pending:1", slot(paged, { maxInFlight: 9 })), false, "lowered on the page, it starts no more than that");
+  await page(null);
+  assert.equal(await claimLaunch(`${paged}-next`, "pending:1", slot(paged)), false, "with nothing set there, the runner's own number holds");
+  await page(2);
+  assert.equal(await claimLaunch(`${paged}-next`, "pending:1", slot(paged)), true, "raised on the page, it takes more than its config says");
+  for (const max of [0, 21]) await assert.rejects(page(max), "the table takes 1 to 20 only");
 
   const elsewhere = `${prefix}-elsewhere`;
   await db.insert(jobs).values(linearJob(elsewhere, elsewhere, { repo: "ski043/other-repo" }));
@@ -172,14 +184,27 @@ try {
     sourceState: { state: "Todo", labels: [] },
   }));
   const source = { source: "linear", ready: async () => drafts, overrides: () => NO_OVERRIDES } as unknown as Adapter;
+  const claimAll = () => claim({ sources: [source], repos: async () => [REPO], registry: async () => [] });
   const maxInFlight = config.factory.maxInFlight;
   config.factory.maxInFlight = 2;
-  const claimed = await claim({ sources: [source], repos: async () => [REPO], registry: async () => [] }).finally(() => (config.factory.maxInFlight = maxInFlight));
-  assert.deepEqual(
-    claimed.claimed,
-    [`${prefix}-1`],
-    "with maxInFlight 2 and one free queued job in its repo, a machine claims one more; another machine's work does not count",
-  );
+  try {
+    assert.deepEqual(
+      (await claimAll()).claimed,
+      [`${prefix}-1`],
+      "with maxInFlight 2 and one free queued job in its repo, a machine claims one more; another machine's work does not count",
+    );
+    assert.equal(await maxJobs(TEST_MACHINE_ID), 2, "a machine the page says nothing of runs what its config says");
+    const seen = { name: TEST_MACHINE_ID, last_seen_at: new Date(), heartbeat: {} };
+    await db.insert(machines).values({ id: TEST_MACHINE_ID, ...seen, max_jobs: 3 }).onConflictDoUpdate({ target: machines.id, set: { ...seen, max_jobs: 3 } });
+    assert.equal(await maxJobs(TEST_MACHINE_ID), 3);
+    assert.deepEqual((await claimAll()).claimed, [`${prefix}-2`], "raised to 3 on the Machines page, it claims one more");
+    await db.update(machines).set({ max_jobs: 1 }).where(eq(machines.id, TEST_MACHINE_ID));
+    config.factory.maxInFlight = 1000;
+    assert.deepEqual((await claimAll()).claimed, [], "lowered there, it claims nothing more, whatever its config says");
+  } finally {
+    config.factory.maxInFlight = maxInFlight;
+    await db.delete(machines).where(eq(machines.id, TEST_MACHINE_ID));
+  }
 
   const lease = `${prefix}-lease`;
   await db.insert(intents).values({ id: lease, kind: "stop", created_at: new Date() });

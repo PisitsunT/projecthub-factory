@@ -32,6 +32,7 @@ import {
   launchSettings,
   leaseCodexSlot,
   machineInFlight,
+  maxJobs,
   pendingLaunches,
   prefsOf,
   recordHarness,
@@ -246,10 +247,11 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   if (repos.length === 0) return [];
   const recovered = await recoverPending(checkouts);
   const machine = await thisMachine();
-  if ((await machineInFlight(machine.id)) >= config.factory.maxInFlight) return recovered;
+  const [inFlight, maxInFlight] = await Promise.all([machineInFlight(machine.id), maxJobs(machine.id)]);
+  if (inFlight >= maxInFlight) return recovered;
   const queued = (await toLaunch(machine.id)).filter(({ repo }) => repos.includes(repo));
   if (queued.length === 0) return recovered;
-  const slot = { id: machine.id, repos, maxInFlight: config.factory.maxInFlight };
+  const slot = { id: machine.id, repos, maxInFlight };
   const [settings, harnesses, prefs] = await Promise.all([launchSettings(), overrideRuntime.harnesses(), prefsOf(queued.map((q) => q.job.person))]);
   const can = capabilities();
   const planned: (LaunchEntry & { execution: Execution })[] = [];

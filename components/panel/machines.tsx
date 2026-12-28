@@ -1,13 +1,13 @@
 "use client";
 
-import { ChevronDownIcon, ChevronRightIcon, FolderGit2Icon, FolderIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, FolderGit2Icon, FolderIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import { claimMachine, releaseMachine, shareMachine, shareWithProject } from "@/app/actions/personal";
+import { claimMachine, releaseMachine, setMachineJobs, shareMachine, shareWithProject } from "@/app/actions/personal";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import type { MachineRow } from "@/db/schema";
-import { isOnline, parseHeartbeat, parseInventory, UNKNOWN, type Heartbeat, type Inventory, type Known } from "@/lib/machine";
+import { isOnline, MAX_MACHINE_JOBS, parseHeartbeat, parseInventory, UNKNOWN, type Inventory, type Known } from "@/lib/machine";
 import type { WaitingMachine } from "@/lib/machine-requests";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
@@ -23,6 +23,9 @@ import { useFeed, type Feed } from "./sealed";
 import { useNow } from "./time";
 
 const CLOCK_TICK_MS = 30_000;
+/** A few quick presses are saved as one change. */
+const SAVE_AFTER_MS = 600;
+const MEMORY_HIGH = 0.75;
 const GIB = 1024 ** 3;
 
 const LIST = "/machines";
@@ -40,6 +43,13 @@ function ago(ms: number) {
 }
 
 const known = <T,>(value: Known<T> | null | undefined): T | null => (value === null || value === undefined || value === UNKNOWN ? null : (value as T));
+
+/** Its jobs and how many it may run: what the page saved, else what its runner reports from its config. Null until one is known. */
+function jobsOf(machine: MachineRow): { inFlight: number; max: number } | null {
+  const reported = known(parseHeartbeat(machine.heartbeat)?.capacity);
+  const max = machine.max_jobs ?? reported?.max;
+  return max === undefined ? null : { inFlight: reported?.inFlight ?? 0, max };
+}
 
 /** A project the viewer runs, so they can share a machine with it. */
 export type ShareTarget = { id: string; name: string };
@@ -74,11 +84,12 @@ function Meter({ label, value, used }: { label: string; value: string | null; us
   );
 }
 
-function Load({ heartbeat }: { heartbeat: Heartbeat | null }) {
+function Load({ machine }: { machine: MachineRow }) {
+  const heartbeat = parseHeartbeat(machine.heartbeat);
   const cpu = known(heartbeat?.cpu);
   const memory = known(heartbeat?.memory);
   const disk = known(heartbeat?.disk);
-  const jobs = known(heartbeat?.capacity);
+  const jobs = known(heartbeat?.capacity) && jobsOf(machine);
   return (
     <div className="grid grid-cols-2 gap-x-5 gap-y-4">
       <Meter label="Jobs" value={jobs && `${jobs.inFlight} of ${jobs.max}`} used={jobs && jobs.inFlight / jobs.max} />
@@ -164,14 +175,79 @@ function runsText({ machine, whose, who }: Item, me: string): { title: string; l
   }
 }
 
-/** Whose jobs the machine runs, and what the viewer may change about that. The server checks again. */
-function Runs({ item, me, projects }: { item: Item; me: string; projects: readonly ShareTarget[] }) {
+/** What the number of jobs at once means right now. */
+function limitNote({ machine, online }: Item, inFlight: number, max: number): { text: string; warn?: boolean } {
+  if (online === null) return { text: " " };
+  if (!online) return { text: "Used once it is back online." };
+  if (inFlight > max) return { text: `The ${inFlight} running now finish. New ones wait until fewer than ${max} run.` };
+  const memory = known(parseHeartbeat(machine.heartbeat)?.memory);
+  const used = memory ? memory.usedBytes / memory.totalBytes : 0;
+  if (used >= MEMORY_HIGH) return { text: `Memory is ${Math.round(used * 100)}% used. More jobs may slow it down.`, warn: true };
+  if (inFlight === max) return { text: `${max === 1 ? "It is" : `All ${max} are`} in use. New jobs wait.` };
+  return { text: `${inFlight === 0 ? "None" : inFlight} running now.` };
+}
+
+/** How many jobs the machine runs at once, for whoever manages it to change; saved as it is pressed. */
+function JobsAtOnce({ item, jobs, manages }: { item: Item; jobs: { inFlight: number; max: number }; manages: boolean }) {
+  const { id } = item.machine;
+  const { run } = useTeamAction();
+  /** Pressed but not yet in the live row. */
+  const [picked, setPicked] = useState<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const sent = useRef<number | null>(null);
+  if (picked === jobs.max) setPicked(null);
+  const max = picked ?? jobs.max;
+  const step = (by: number) => {
+    const next = Math.min(MAX_MACHINE_JOBS, Math.max(1, max + by));
+    setPicked(next);
+    clearTimeout(timer.current);
+    // Back where it was, there is nothing to save, unless the row doesn't show the last save yet.
+    if (next === jobs.max && (sent.current === null || sent.current === next)) return;
+    timer.current = setTimeout(() => {
+      sent.current = next;
+      run(async () => {
+        const outcome = await setMachineJobs(id, next).catch((e: unknown) => ({ ok: false as const, message: e instanceof Error ? e.message : String(e) }));
+        if (!outcome.ok) {
+          sent.current = null;
+          setPicked(null);
+        }
+        return outcome;
+      });
+    }, SAVE_AFTER_MS);
+  };
+  const note = limitNote(item, jobs.inFlight, max);
+  return (
+    <div className="flex items-center gap-3 p-3">
+      <div className="min-w-0 flex-1 text-sm">
+        <p className="font-medium">Jobs at once</p>
+        <p className={cn("text-pretty", note.warn ? "text-warning" : "text-muted-foreground")}>{note.text}</p>
+      </div>
+      {manages ? (
+        <div role="group" aria-label="Jobs at once" className="flex shrink-0 items-center rounded-lg border">
+          <Button variant="ghost" size="icon-sm" aria-label="Fewer jobs at once" disabled={max <= 1} onClick={() => step(-1)}>
+            <MinusIcon />
+          </Button>
+          <output className="min-w-8 text-center text-sm font-medium tabular-nums">{max}</output>
+          <Button variant="ghost" size="icon-sm" aria-label="More jobs at once" disabled={max >= MAX_MACHINE_JOBS} onClick={() => step(1)}>
+            <PlusIcon />
+          </Button>
+        </div>
+      ) : (
+        <span className="shrink-0 text-sm font-medium tabular-nums">{max}</span>
+      )}
+    </div>
+  );
+}
+
+/** Whose jobs the machine runs and how many at once, and what the viewer may change about that. The server checks again. */
+function Runs({ item, me, projects, manages }: { item: Item; me: string; projects: readonly ShareTarget[]; manages: boolean }) {
   const { machine, whose } = item;
   const { id, name } = machine;
   const mayWork = useCan("work");
   const admin = useCan("admin");
   const { pending, run } = useTeamAction();
   const { title, line } = runsText(item, me);
+  const jobs = jobsOf(machine);
   const waiting = "Waiting jobs that picked it no longer wait for it.";
   const actions = [
     mayWork && whose === "new" && (
@@ -244,6 +320,7 @@ function Runs({ item, me, projects }: { item: Item; me: string; projects: readon
           <p className="text-sm text-pretty text-muted-foreground">{line}</p>
         </div>
         {actions.length > 0 && <div className="flex flex-wrap gap-2 p-3">{actions}</div>}
+        {jobs && <JobsAtOnce item={item} jobs={jobs} manages={manages} />}
       </div>
     </Section>
   );
@@ -253,7 +330,7 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
   const { machine, keyed, online, problems, whose } = item;
   const mayWork = useCan("work");
   const admin = useCan("admin");
-  const mayKey = whose === "project" ? projects.some((p) => p.id === machine.project) : whose === "mine" ? mayWork : admin;
+  const manages = whose === "project" ? projects.some((p) => p.id === machine.project) : whose === "mine" ? mayWork : admin;
   const inventory = parseInventory(machine.inventory);
   const t3 = known(inventory?.t3);
   const started = !neverStarted(machine);
@@ -270,12 +347,12 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
             ))}
           </ul>
         )}
-        <Runs item={item} me={me} projects={projects} />
+        <Runs item={item} me={me} projects={projects} manages={manages} />
         {started && (
           <>
             <Section title={online === false ? "Load when last seen" : "Load"}>
               <div className={cn(online === false && "opacity-60")}>
-                <Load heartbeat={parseHeartbeat(machine.heartbeat)} />
+                <Load machine={machine} />
               </div>
             </Section>
             <Section title="Repositories">
@@ -283,7 +360,7 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
             </Section>
           </>
         )}
-        {mayKey && (
+        {manages && (
           <Section title="Key">
             <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
               <div className="min-w-0 flex-1 basis-40 text-sm">
@@ -332,7 +409,7 @@ type Shown = keyof typeof SHOWN;
 
 function Row({ item, open, cursor, onFocus }: { item: Item; open: boolean; cursor: boolean; onFocus: () => void }) {
   const { machine, online, problems, who } = item;
-  const jobs = known(parseHeartbeat(machine.heartbeat)?.capacity);
+  const jobs = jobsOf(machine);
   return (
     <ListRow id={machine.id} href={itemHref(machine.id)} open={open} cursor={cursor} onFocus={onFocus}>
       <span className={cn("size-2 shrink-0 rounded-full", online === null ? "bg-faint" : online ? "bg-success" : "bg-muted-foreground/40")} aria-hidden />

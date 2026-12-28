@@ -15,6 +15,7 @@ const { db } = await import("../db/client");
 const { agents, jobs, machines, members, projectMembers, projects, repoSettings, runs, tasks } = await import("../db/schema");
 const { linearJob } = await import("./fixtures");
 const { addAdmin, removeAdmin, withAccess } = await import("../lib/members");
+const { setMaxJobs } = await import("../lib/machine-jobs");
 const { checkMachine, checkPick, claimMachine, lacksMachine, machineFor, mayRun, releaseMachine, shareMachine, shareWithProject } = await import("../lib/machine-owner");
 const { deleteProject, moveRepository, removeProjectPerson, saveProject, saveProjectPerson } = await import("../lib/projects");
 const { readRegistry, writeDefaultRepo, writeRepository } = await import("../lib/repositories");
@@ -186,6 +187,27 @@ try {
   assert.deepEqual([await machine(M.own), await machine(M.member)], [[OWNER, false, null, false], [MEMBER, false, null, false]]);
   assert.deepEqual([await may(M.member, MEMBER, A), await may(M.member, MEMBER, B), await may(M.member, null, A), await may(M.member, null, B), await may(M.member, null, null)], [true, false, true, false, false], "a member's runs only their projects' work");
   assert.deepEqual([await may(M.own, OWNER, A), await may(M.own, OWNER, B), await may(M.own, OWNER, null)], [true, true, false]);
+
+  // --- how many jobs at once: whoever manages the machine says
+  const limit = async (id: string) => (await db.select({ max: machines.max_jobs }).from(machines).where(eq(machines.id, id)))[0]!.max;
+  const maySet = async (id: string) => {
+    const said: boolean[] = [];
+    for (const user of [admin, owner, member, other, null]) said.push((await setMaxJobs(as(user), id, 3)).ok);
+    return said;
+  };
+  assert.deepEqual(await maySet(M.own), [false, true, false, false, false], "their own: its person alone");
+  assert.deepEqual(await maySet(M.member), [false, false, true, false, false]);
+  assert.deepEqual(await maySet(M.fresh), [true, false, false, false, false], "a new one: an admin");
+  await db.update(machines).set({ shared: true }).where(eq(machines.id, M.fresh));
+  assert.deepEqual(await maySet(M.fresh), [true, false, false, false, false], "one shared with everyone: an admin");
+  await db.update(machines).set({ shared: false }).where(eq(machines.id, M.fresh));
+  for (const max of [0, 21, -1, 2.5, NaN, "7" as unknown as number]) assert.equal((await setMaxJobs(as(owner), M.own, max)).ok, false, `${max} is refused`);
+  assert.equal(await limit(M.own), 3, "and changes nothing");
+  assert.deepEqual(await setMaxJobs(as(owner), M.own, 1), { ok: true, message: `${M.own} runs up to 1 job at once.` });
+  await ok(shareWithProject(as(owner), M.own, A));
+  assert.equal(await limit(M.own), 1, "sharing it keeps the number");
+  assert.deepEqual(await maySet(M.own), [true, true, false, false, false], "one shared with a project: its owners and an admin");
+  await ok(shareWithProject(as(owner), M.own, null));
 
   assert.equal((await shareWithProject(as(member), M.member, A)).ok, false, "a member shares nothing");
   assert.equal((await shareWithProject(as(owner), M.own, B)).ok, false, "nor an owner with a project they are a member of");

@@ -151,7 +151,7 @@ export function CloudSection({ checks, maxParallel, isDefault, teamHref }: { che
         </Link>
         {maxParallel !== undefined && (
           <>
-            . How many run at once is <Cmd>factory.sandbox.maxParallel</Cmd> in the runner&apos;s config.json, and each also counts against <Cmd>factory.maxInFlight</Cmd>
+            . How many run at once is <Cmd>factory.sandbox.maxParallel</Cmd> in the runner&apos;s config.json, and each also counts against the machine&apos;s Jobs at once on the Machines page
           </>
         )}
         .

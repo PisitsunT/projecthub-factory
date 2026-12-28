@@ -46,6 +46,8 @@ export const RUNNER_OPS = {
     const updated = await db.update(machines).set({ inventory, inventory_at: at }).where(eq(machines.id, me)).returning({ id: machines.id });
     return updated.length > 0;
   }),
+  /** How many jobs at once the Machines page gives it; null leaves it to the runner's config. */
+  "machine.maxJobs": op(nothing, async ({ db, me }) => (await db.select({ max: machines.max_jobs }).from(machines).where(eq(machines.id, me)))[0]?.max ?? null),
   /** The harnesses any machine reports, which a label or a person's choice may name. */
   "machines.harnesses": op(nothing, async ({ db }) => reportedHarnesses(await db.select({ last_seen_at: machines.last_seen_at, inventory: machines.inventory }).from(machines), Date.now())),
   "live.queries": op(nothing, liveQueries),

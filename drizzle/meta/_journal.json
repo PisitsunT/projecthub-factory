@@ -393,6 +393,13 @@
       "when": 1798382077949,
       "tag": "0055_agent_team",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798426125516,
+      "tag": "0056_machine_max_jobs",
+      "breakpoints": true
     }
   ]
 }
