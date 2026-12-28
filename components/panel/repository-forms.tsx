@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { toastManager } from "@/components/ui/toast";
 import type { PersonRepoRow, RepoSettingsRow } from "@/db/schema";
 import { DEFAULT_BASE } from "@/lib/base-branch";
+import { CI_INTAKE_LABELS, CI_INTAKE_MODES, type CiIntake } from "@/lib/ci-intake";
 import type { Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { AUTONOMY_LABELS, AUTONOMY_LEVELS, type Autonomy } from "@/lib/merge-decision";
@@ -27,7 +28,7 @@ import { Failure, harnessItems, less, orNull, Pick, runsOnItems, TEAM } from "./
 type Place = Execution | typeof TEAM;
 
 type Mine = { shown: boolean; provider: string; execution: Place };
-type Rules = { displayName: string; taskPrefix: string; baseBranch: string; enabled: boolean; provider: string; execution: Place; autonomy: Autonomy; requireBugbot: boolean };
+type Rules = { displayName: string; taskPrefix: string; baseBranch: string; enabled: boolean; provider: string; execution: Place; autonomy: Autonomy; ciIntake: CiIntake; requireBugbot: boolean };
 
 /** What the viewer changed in one repository and has not saved. */
 export type Edits = { mine: Partial<Mine>; rules: Partial<Rules> };
@@ -44,6 +45,7 @@ const savedRules = (row: RepoSettingsRow): Rules => ({
   provider: row.provider ?? TEAM,
   execution: row.execution ?? TEAM,
   autonomy: row.autonomy,
+  ciIntake: row.ci_intake,
   requireBugbot: row.require_bugbot,
 });
 
@@ -179,6 +181,12 @@ export function MyRepository({
   );
 }
 
+const CI_INTAKE: Record<CiIntake, string> = {
+  off: "A failing check on the base branch files nothing.",
+  backlog: "When a required check fails on the base branch, its failed GitHub Actions jobs run once more. If they fail again, a bug task goes to the backlog for someone to start.",
+  ready: "When a required check fails on the base branch, its failed GitHub Actions jobs run once more. If they fail again, a bug task is filed and started at once.",
+};
+
 const MERGING: Record<Autonomy, string> = {
   off: "Every pull request waits for your review. The factory evaluates nothing.",
   trial: "The factory says whether it would merge each pull request, but never merges.",
@@ -255,6 +263,16 @@ export function TeamRules({ row, harnesses, edits, onEdits }: EditsOf<Rules> & {
           </FieldLabel>
           <FieldDescription>A pull request waits for it, and doesn&apos;t merge on its own with an unresolved medium or high finding. Turn it off for a repository without Bugbot.</FieldDescription>
         </Field>
+      </Section>
+      <Section title="CI failures">
+        <Pick
+          id="repo-ci-intake"
+          label="A red base branch becomes a task"
+          items={CI_INTAKE_MODES.map((mode) => ({ value: mode, label: CI_INTAKE_LABELS[mode] }))}
+          value={values.ciIntake}
+          onChange={(v) => set({ ciIntake: v as CiIntake })}
+          hint={CI_INTAKE[values.ciIntake]}
+        />
       </Section>
       {admin && (
         <DefaultBox title={row.is_default ? "The factory's default" : "Not the factory's default"} line="Tasks that name no repository go there, for everyone without a default of their own.">

@@ -29,6 +29,8 @@ export const INTENT_ATTEMPTS = {
   retry_stop: 3,
   // The owner sees the error on the inbox item and can retry again.
   retry_job: 3,
+  // Each try also looks whether the rerun it started has finished, and CI may take hours.
+  main_ci_failed: 50,
   slack_test: 1,
 } as const satisfies Record<IntentKind, number>;
 

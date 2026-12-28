@@ -21,6 +21,7 @@ import type { AssessmentInput } from "../lib/assessment";
 import type { ProjectRole } from "../lib/auth/roles";
 import type { CheckSource, EvidenceCheck, EvidenceSummary, Producer } from "../lib/evidence";
 import { DEFAULT_EXECUTION, type Execution } from "../lib/execution";
+import type { CiIntake } from "../lib/ci-intake";
 import type { Autonomy, MergeDecision } from "../lib/merge-decision";
 import type { NotificationConfig } from "../lib/notifications";
 import type { ScreenshotType } from "../lib/screenshots";
@@ -395,6 +396,7 @@ export const intentKind = pgEnum("intent_kind", [
   "repo_push",
   "retry_stop",
   "retry_job",
+  "main_ci_failed",
   "slack_test",
 ]);
 
@@ -610,6 +612,8 @@ export const repoSettings = pgTable(
     /** The branch jobs start from and pull requests target; null means main. See lib/base-branch.ts. */
     base_branch: text("base_branch"),
     autonomy: text("autonomy").$type<Autonomy>().notNull().default("off"),
+    /** What a failing check on the base branch becomes (lib/ci-intake.ts): off files nothing, backlog files a task for a human to pull in, ready files one the factory starts. */
+    ci_intake: text("ci_intake").$type<CiIntake>().notNull().default("off"),
     /** Globs a PR may not touch to merge on its own; null means the defaults. */
     protected_paths: jsonb("protected_paths").$type<string[]>(),
     /** Most additions plus deletions a PR may have to merge on its own; null means the default. */

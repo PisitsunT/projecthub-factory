@@ -48,6 +48,8 @@ const { cloneMissingRepos, cloneReposIdle } = await import("./clone-repos");
 const { advanceOnboarding, onboardRepo, repoPushed, requestRebuild } = await import("./onboarding");
 const { repoPushDetailSchema } = await import("../lib/webhooks");
 const { syncIssues } = await import("./issues");
+const { mainCiFailed } = await import("./main-ci");
+const { mainCiDetailSchema } = await import("../lib/ci-intake");
 const { keepRenewed, keepSubscribed } = await import("./realtime");
 
 const machine = await thisMachine();
@@ -126,6 +128,8 @@ async function handle(intent: IntentRow) {
       const attempt = await retryJob(intent.job_id!, retryDetailSchema.parse(JSON.parse(intent.detail ?? "null")));
       return { attempt, ...("started" in attempt ? await launchAndAnnounce() : {}) };
     }
+    case "main_ci_failed":
+      return { mainCi: await mainCiFailed(mainCiDetailSchema.parse(JSON.parse(intent.detail ?? "null"))) };
     case "slack_test":
       // Left by an older panel; this one sends its own.
       return { error: "the panel sends Slack messages itself now; send the test again" };

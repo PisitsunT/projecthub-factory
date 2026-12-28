@@ -44,5 +44,5 @@ export const intentInReach = (me: string): SQL =>
   sql`(not ${foreignJob(me, sql`${jobs.id} = ${intents.job_id}`)}
     and (${intents.kind} <> 'claim' or ${intents.detail} is null or ${intents.detail} = ${me})
     and (${intents.kind} not in ('onboard_repo', 'rebuild_repo_image') or not ${foreignRepoNamed(me, sql`${intents.detail}`)})
-    and (${intents.kind} <> 'repo_push' or not ${foreignRepoNamed(me, sql`case when ${intents.kind} = 'repo_push' then ${intents.detail}::jsonb->>'repo' end`)})
+    and (${intents.kind} not in ('repo_push', 'main_ci_failed') or not ${foreignRepoNamed(me, sql`case when ${intents.kind} in ('repo_push', 'main_ci_failed') then ${intents.detail}::jsonb->>'repo' end`)})
     and (${intents.pr_url} is null or not ${foreignRepoNamed(me, sql`substring(${intents.pr_url} from '^https://github\\.com/([^/]+/[^/]+)/')`)}))`;

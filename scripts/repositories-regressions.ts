@@ -35,6 +35,7 @@ const row = (repo: string, over: Partial<RepoRow> = {}): RepoRow => ({
   execution: null,
   base_branch: null,
   autonomy: "off",
+  ci_intake: "off",
   protected_paths: null,
   max_changed_lines: null,
   require_bugbot: true,

@@ -109,6 +109,17 @@ const stub = await serve(0, async (request) => {
       if (n === 3) return Response.json({ message: "Head branch was modified. Review and try the merge again." }, { status: 409 });
       return Response.json({ message: "Validation Failed" }, { status: 422 });
     }
+    if (url.pathname === "/repos/o/r/actions/runs" && url.searchParams.get("head_sha") === "h1") {
+      return Response.json({ total_count: 2, workflow_runs: [{ id: 11, check_suite_id: 21, run_attempt: 1, status: "completed", conclusion: "failure" }, { id: 12, check_suite_id: 22, run_attempt: 2, status: "in_progress", conclusion: null }] });
+    }
+    if (url.pathname === "/repos/o/r/actions/runs/11/jobs") {
+      return Response.json({ total_count: 3, jobs: [{ id: 31, name: "lint", conclusion: "success" }, { id: 32, name: "build", conclusion: "failure" }, { id: 33, name: "gone", conclusion: "failure" }] });
+    }
+    if (url.pathname === "/repos/o/r/actions/jobs/32/logs") return new Response(null, { status: 302, headers: { location: `http://localhost:${stub.port}/storage/32?sig=x` } });
+    if (url.pathname === "/storage/32") return new Response("the log");
+    if (url.pathname === "/repos/o/s/actions/runs") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    if (url.pathname === "/repos/o/r/actions/runs/11/rerun-failed-jobs" && request.method === "POST") return Response.json({}, { status: 201 });
+    if (url.pathname === "/repos/o/r/actions/runs/12/rerun-failed-jobs") return Response.json({ message: "This workflow run cannot be retried" }, { status: 403 });
     return Response.json({ message: "Not Found" }, { status: 404 });
 });
 const api = `http://localhost:${stub.port}`;
@@ -154,6 +165,13 @@ try {
   assert.equal(mints, 7, "after exactly one more mint");
 
   const client = pullsClient({ api, tokens: { get: async () => "ghs_stub", evict: () => {} } });
+  assert.deepEqual(await client.workflowRuns("o/r", "h1"), [{ id: 11, suite: 21, attempt: 1, completed: true }, { id: 12, suite: 22, attempt: 2, completed: false }]);
+  assert.deepEqual(await client.workflowRuns("o/s", "h1"), [], "an App that may not read Actions sees no runs");
+  assert.deepEqual([await client.rerunFailed("o/r", 11), await client.rerunFailed("o/r", 12)], [true, false], "a run GitHub won't repeat is told apart, not thrown");
+  assert.equal(await client.failedJobLog("o/r", 11, "build"), "the log");
+  assert.equal(seen.find((s) => s.path.startsWith("/repos/o/r/actions/jobs/32/"))?.auth, "Bearer ghs_stub");
+  assert.equal(seen.find((s) => s.path.startsWith("/storage/"))?.auth, null, "the App's token never follows the link to GitHub's storage");
+  assert.deepEqual([await client.failedJobLog("o/r", 11, "lint"), await client.failedJobLog("o/r", 11, "gone"), await client.failedJobLog("o/r", 99, "build")], [null, null, null], "a job that passed, a log GitHub no longer has, a run it won't show");
   const url = (n: number) => `https://github.com/o/r/pull/${n}`;
   assert.deepEqual(await client.pullRequest(url(1)), { state: "open", mergeable: "unknown", headSha: "h1", baseRef: "main", title: "PR 1" }, "null mergeable is unknown");
   assert.deepEqual(await client.pullRequest(url(2)), { state: "open", mergeable: "conflicting", headSha: "h2", baseRef: "develop", title: "PR 2" }, "false mergeable is conflicting");
@@ -224,9 +242,9 @@ async function setupScriptEndToEnd(api: string) {
     ) as Record<string, unknown>;
     assert.deepEqual(
       [manifest.name, manifest.public, manifest.hook_attributes, manifest.redirect_url, manifest.setup_url, manifest.default_events],
-      ["projecthub-factory-pisitsunt", false, { url: "https://ingest.invalid/webhooks/github", active: true }, `${base}/callback`, `${base}/installed`, ["pull_request", "pull_request_review", "push", "issues"]],
+      ["projecthub-factory-pisitsunt", false, { url: "https://ingest.invalid/webhooks/github", active: true }, `${base}/callback`, `${base}/installed`, ["pull_request", "pull_request_review", "push", "issues", "check_suite"]],
     );
-    assert.deepEqual(manifest.default_permissions, { metadata: "read", contents: "write", pull_requests: "write", checks: "write", issues: "write", statuses: "read" });
+    assert.deepEqual(manifest.default_permissions, { metadata: "read", contents: "write", pull_requests: "write", checks: "write", issues: "write", statuses: "read", actions: "write" });
 
     assert.equal((await fetch(`${base}/callback?code=good-code&state=wrong`)).status, 400, "a wrong state is refused");
     assert.throws(() => statSync(path), "and stores nothing");

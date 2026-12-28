@@ -10,6 +10,7 @@ import { baseBranch, baseBranchSchema } from "@/lib/base-branch";
 import { executionSchema, type Execution } from "@/lib/execution";
 import type { Harness } from "@/lib/harness";
 import { lockClaims, unpinStrays } from "@/lib/machine-owner";
+import { ciIntakeSchema } from "@/lib/ci-intake";
 import { autonomySchema } from "@/lib/merge-decision";
 import { displayName, labelMatches, REPO_NAME, repoName } from "@/lib/repo-name";
 import { scoped, type Scope } from "@/lib/scope";
@@ -178,6 +179,8 @@ export const repositoryInputSchema = z.object({
   provider: z.string().trim().min(1).nullable(),
   execution: executionSchema.nullable(),
   autonomy: autonomySchema,
+  /** What a failing base branch becomes (lib/ci-intake.ts); left out, it stays as it was. */
+  ciIntake: ciIntakeSchema.optional(),
   requireBugbot: z.boolean({ error: "Say whether pull requests wait for Bugbot." }),
   /** The branch jobs start from and pull requests target; empty means main. */
   baseBranch: baseBranchSchema,
@@ -213,6 +216,7 @@ export async function writeRepository(database: Db, choice: RepositoryChoice, by
         execution: choice.execution,
         base_branch: choice.baseBranch,
         autonomy: choice.autonomy,
+        ...(choice.ciIntake && { ci_intake: choice.ciIntake }),
         require_bugbot: choice.requireBugbot,
         updated_at: at,
         updated_by: by,

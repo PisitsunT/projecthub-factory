@@ -1,8 +1,9 @@
 import { z } from "zod";
+import type { FailedCheck } from "../ci-intake";
 import type { ReviewComment } from "../inbox";
 import { DEFAULT_NO_CI_GRACE_MS, type BugbotFinding, type BugbotReview, type ChangedFile, type CheckState, type MergeMethod } from "../merge-decision";
 import { addedInPatch, findSecrets, pullSecrets, wholeFile, type AddedFile, type PullSecrets } from "../secret-scan";
-import { GITHUB_API, GitHubError, githubRequest, installationTokens, type RepoName, type TokenSource } from "./app";
+import { GITHUB_API, GITHUB_API_VERSION, GitHubError, githubRequest, installationTokens, type RepoName, type TokenSource } from "./app";
 
 export type PullState = "open" | "closed" | "merged";
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
@@ -73,6 +74,9 @@ const checkRunSchema = z.object({
   status: z.string(),
   conclusion: z.string().nullable(),
   app: z.object({ slug: z.string() }).nullable().optional(),
+  html_url: z.string().nullish(),
+  check_suite: z.object({ id: z.number().int() }).nullish(),
+  output: z.object({ title: z.string().nullish(), summary: z.string().nullish() }).nullish(),
 });
 type CheckRun = z.infer<typeof checkRunSchema>;
 const checkRunsSchema = z.object({ total_count: z.number(), check_runs: z.array(checkRunSchema) });
@@ -143,7 +147,62 @@ export function requiredChecksOf(protection: unknown, rules: unknown): string[] 
 /** How checkState tells a repo without CI from CI that has not started; `seenAt` is when the factory first saw the head. Without `baseRef` it never says none. */
 export type CheckStateOptions = { baseRef?: string; seenAt?: number; graceMs?: number; now?: number };
 
-const statusesSchema = combinedStatusSchema.extend({ statuses: z.array(z.object({ context: z.string(), state: z.string() })).default([]) });
+const statusesSchema = combinedStatusSchema.extend({
+  statuses: z.array(z.object({ context: z.string(), state: z.string(), target_url: z.string().nullish(), description: z.string().nullish() })).default([]),
+});
+
+/** A GitHub Actions run; the check runs of its jobs are in its check suite. */
+export type WorkflowRun = { id: number; suite: number | null; attempt: number; completed: boolean };
+const workflowRunsSchema = z.object({
+  workflow_runs: z.array(z.object({ id: z.number().int(), check_suite_id: z.number().int().nullish(), run_attempt: z.number().int().nullish(), status: z.string().nullable() })),
+});
+
+const jobsSchema = z.object({ jobs: z.array(z.object({ id: z.number().int(), name: z.string(), conclusion: z.string().nullable() })) });
+
+const LOG_TIMEOUT_MS = 30_000;
+/** How much of a log's end is kept while the rest streams by, and how long a log is given up on. */
+export const LOG_TAIL_BYTES = 256 * 1024;
+const LOG_MAX_BYTES = 100 * 1024 * 1024;
+
+/** The end of a response, whole lines only; null for one too long to read through. */
+export async function tailOf(res: Response, keep = LOG_TAIL_BYTES, max = LOG_MAX_BYTES): Promise<string | null> {
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  let chunks: Uint8Array[] = [];
+  let held = 0;
+  let read = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    read += value.length;
+    if (read > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+    held += value.length;
+    if (held > 2 * keep) {
+      const end = Buffer.concat(chunks).subarray(-keep);
+      chunks = [end];
+      held = end.length;
+    }
+  }
+  const text = Buffer.concat(chunks).subarray(-keep).toString("utf8");
+  // The first line is cut anywhere, a secret's middle included.
+  return read > keep ? text.slice(text.indexOf("\n") + 1) : text;
+}
+
+/** The failed check runs and commit statuses with what each reports, Bugbot's run aside; a name reported twice is kept once, its run first. */
+export function failedDetailsOf(runs: readonly CheckRun[], status: z.infer<typeof statusesSchema>): FailedCheck[] {
+  const failedRuns = runs
+    .filter((run) => !isBugbot(run) && run.status === "completed" && !PASSING.has(run.conclusion ?? ""))
+    .map((run) => ({ name: run.name, url: run.html_url ?? null, title: run.output?.title ?? null, summary: run.output?.summary ?? null, conclusion: run.conclusion, suite: run.check_suite?.id ?? null }));
+  const statuses = status.statuses
+    .filter((s) => s.state === "failure" || s.state === "error")
+    .map((s) => ({ name: s.context, url: s.target_url ?? null, title: s.description ?? null, summary: null, conclusion: s.state }));
+  const named = new Set(failedRuns.map((c) => c.name));
+  return [...failedRuns, ...statuses.filter((s) => !named.has(s.name))];
+}
 
 /** The names of the failed check runs and commit statuses on a commit, Bugbot's run aside. */
 export function failedChecksOf(runs: readonly CheckRun[], status: z.infer<typeof statusesSchema>): string[] {
@@ -470,6 +529,66 @@ export function pullsClient({ api, tokens }: { api: string; tokens: TokenSource 
     async commitChecks(repo: RepoName, sha: string): Promise<{ checks: CheckState; failed: string[] }> {
       const { runs, status, complete } = await commitReport(repo, sha);
       return { checks: checkStateOf(runs, status, complete).checks, failed: failedChecksOf(runs, status) };
+    },
+
+    /**
+     * What failed on the commit, each check with its link and what it reports. With `requiredOnly`
+     * and a base branch that requires checks, only those; a base branch that requires none counts every failure.
+     */
+    async failedChecks(repo: RepoName, sha: string, { baseRef }: { baseRef?: string } = {}): Promise<{ checks: CheckState; failed: FailedCheck[] }> {
+      const { runs, status, complete } = await commitReport(repo, sha);
+      const all = failedDetailsOf(runs, status);
+      const required = baseRef ? await requiredStatusChecks(repo, baseRef) : [];
+      const failed = required.length > 0 ? all.filter((c) => required.includes(c.name)) : all;
+      return { checks: checkStateOf(runs, status, complete).checks, failed };
+    },
+
+    /** The commit's GitHub Actions runs, each at its latest attempt; none when the App may not read Actions. */
+    async workflowRuns(repo: RepoName, sha: string): Promise<WorkflowRun[]> {
+      const { status, json } = await request(repo, "GET", `/repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`, { allow: [403, 404] });
+      if (status !== 200) return [];
+      return workflowRunsSchema.parse(json).workflow_runs.map((r) => ({ id: r.id, suite: r.check_suite_id ?? null, attempt: r.run_attempt ?? 1, completed: r.status === "completed" }));
+    },
+
+    /**
+     * The end of the log of a run's failed job, by the check's name; null when there is none to read.
+     * GitHub answers with a signed link to its storage, which is fetched without the App's token.
+     */
+    async failedJobLog(repo: RepoName, run: number, name: string): Promise<string | null> {
+      const listed = await request(repo, "GET", `/repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`, { allow: [403, 404] });
+      if (listed.status !== 200) return null;
+      const job = jobsSchema.parse(listed.json).jobs.find((j) => j.name === name && !PASSING.has(j.conclusion ?? ""));
+      if (!job) return null;
+      const signal = AbortSignal.timeout(LOG_TIMEOUT_MS);
+      const asked = await fetch(`${api}/repos/${repo}/actions/jobs/${job.id}/logs`, {
+        headers: { authorization: `Bearer ${await tokens.get(repo)}`, "user-agent": "projecthub-factory", "x-github-api-version": GITHUB_API_VERSION },
+        redirect: "manual",
+        signal,
+      });
+      const link = asked.headers.get("location");
+      await asked.body?.cancel();
+      if (asked.status !== 302 || !link) return null;
+      const res = await fetch(link, { signal });
+      return res.ok ? tailOf(res) : null;
+    },
+
+    /** Runs a workflow run's failed jobs again; false when GitHub won't: no Actions write permission, or a run too old or not made of jobs. */
+    async rerunFailed(repo: RepoName, run: number): Promise<boolean> {
+      const { status } = await request(repo, "POST", `/repos/${repo}/actions/runs/${run}/rerun-failed-jobs`, { allow: [403, 404, 409, 422] });
+      return status < 300;
+    },
+
+    /** The commit a branch points at now; null when the branch does not exist. */
+    async branchTip(repo: RepoName, branch: string): Promise<string | null> {
+      const { status, json } = await request(repo, "GET", `/repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, { allow: [404] });
+      return status === 200 ? z.object({ object: z.object({ sha: z.string() }) }).parse(json).object.sha : null;
+    },
+
+    /** The author and message of a commit, for a task about it. */
+    async commitInfo(repo: RepoName, sha: string): Promise<{ author: string | null; message: string }> {
+      const { json } = await request(repo, "GET", `/repos/${repo}/commits/${sha}`);
+      const commit = z.object({ author: z.object({ login: z.string() }).nullish(), commit: z.object({ message: z.string(), author: z.object({ name: z.string() }).nullish() }) }).parse(json);
+      return { author: commit.author?.login ?? commit.commit.author?.name ?? null, message: commit.commit.message };
     },
 
     /** Creates or edits the one comment on the PR that carries `marker`, so a decision is never posted twice. */
