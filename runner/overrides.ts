@@ -12,6 +12,7 @@ import "./sources";
 import { api } from "./api";
 import { config } from "./config";
 import { thisMachine } from "./heartbeat";
+import { BOX_DRIVER, boxRuntime } from "./box";
 import { needsCodexSlot, sandboxHarness, sandboxRuntime, usableSlots } from "./sandbox";
 
 // Per ticket, the harness and where it runs are its override labels field by field over Settings.
@@ -25,6 +26,8 @@ export type Capabilities = {
   checkout: boolean;
   /** Why Modal cannot launch here; null when it can, even if every slot is busy right now. */
   modal: string | null;
+  /** Why a Box cannot launch here; null when it can. */
+  box: string | null;
   claude: boolean;
   /** A Codex login slot is usable; only a sandbox thread on Codex needs one. */
   codexSlot: boolean;
@@ -70,10 +73,25 @@ export function planLaunch(
   if (fits) harness = fits;
   else if (writer) notes.push(`No machine reports the writer's model ${writer.model} on ${nameOf(writer.provider)}, so it runs on ${harness.model} on ${nameOf(harness.provider)}.`);
 
+  /** What the ticket asked for and got, with the notes; null when it asked for nothing and nothing needs saying. */
+  const recorded = (execution: Execution) => {
+    const applied = {
+      ...(asked.provider === harness.provider && { provider: asked.provider }),
+      ...(asked.execution === execution && { execution }),
+    };
+    return Object.keys(applied).length > 0 || notes.length > 0 ? { ...applied, notes } : null;
+  };
+
   const inSandbox = sandboxHarness(harness, can.driverOf(harness.provider), can.claude, can.codexModel);
   const modal = can.modal ?? (needsCodexSlot(inSandbox.choice.provider) && !can.codexSlot ? "no Codex login slot is usable" : null);
   const noLocal = !can.local ? "this runner's T3 is not running" : !can.checkout ? "this runner has no checkout of the repo" : null;
   let execution = asked.execution ?? settings.execution;
+  if (execution === "box") {
+    // A Box job has no T3 and no human mid-run, and runs Claude Code only; nothing here falls back to another place.
+    const why = can.box ?? (can.driverOf(harness.provider) !== BOX_DRIVER ? `a Box runs only Claude Code, not ${nameOf(harness.provider)}` : !can.claude ? "this runner has no CLAUDE_CODE_OAUTH_TOKEN" : null);
+    if (why) return { kind: "wait", reason: `a Box cannot launch on this runner (${why})` };
+    return { kind: "launch", execution, harness, ticket: recorded(execution) };
+  }
   if (asked.execution === "modal" && modal) {
     if (noLocal) return { kind: "wait", reason: `Cloud sandboxes cannot launch on this runner (${modal}) and ${noLocal}` };
     execution = "local";
@@ -93,20 +111,16 @@ export function planLaunch(
     if (inSandbox.fallback) notes.push(`In a cloud sandbox, ${inSandbox.fallback}.`);
   }
 
-  const applied = {
-    ...(asked.provider === harness.provider && { provider: asked.provider }),
-    ...(asked.execution === execution && { execution }),
-  };
-  const ticket = Object.keys(applied).length > 0 || notes.length > 0 ? { ...applied, notes } : null;
-  return { kind: "launch", execution, harness, ticket };
+  return { kind: "launch", execution, harness, ticket: recorded(execution) };
 }
 
 export function splitByExecution<T extends { execution: Execution }>(planned: readonly T[]) {
-  const split: Record<Execution, T[]> = { local: [], modal: [] };
+  const split: Record<Execution, T[]> = { local: [], modal: [], box: [] };
   for (const entry of planned) {
     switch (entry.execution) {
       case "local":
       case "modal":
+      case "box":
         split[entry.execution].push(entry);
         break;
       default: {
@@ -135,6 +149,7 @@ export function capabilities(): Omit<Capabilities, "checkout"> {
   return {
     local: overrideRuntime.localT3(),
     modal,
+    box: boxRuntime.apiKey() ? null : "there is no UPSTASH_BOX_API_KEY",
     claude: Boolean(sandboxRuntime.claudeToken()),
     codexSlot: usableSlots(limits).length > 0,
     driverOf: sandboxRuntime.driverOf,

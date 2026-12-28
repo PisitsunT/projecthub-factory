@@ -50,4 +50,4 @@ export async function flushLocalOutbox() {
 }
 
 /** A job sandbox's outbox, read and cleared through its host; a sandbox already gone is logged and skipped. */
-export const flushSandboxOutbox = (key: string, host: JobHost) => flush(host, SANDBOX_STATE_DIR, SANDBOX_BUDGET_MS, { where: "sandbox", key });
+export const flushSandboxOutbox = (key: string, host: JobHost, state = SANDBOX_STATE_DIR) => flush(host, state, SANDBOX_BUDGET_MS, { where: "sandbox", key });

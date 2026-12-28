@@ -35,7 +35,7 @@ const SECTION_LABELS: Record<SectionKey, string> = { mine: "Your jobs", team: "N
 const isSection = (value: string | undefined): value is SectionKey => SECTIONS.some((s) => s === value);
 const sectionHref = (section: SectionKey) => `/settings?section=${section}`;
 
-const PLACES: Record<Execution, string> = { local: "A machine", modal: "Cloud sandbox" };
+const PLACES: Record<Execution, string> = { local: "A machine", modal: "Cloud sandbox", box: "Upstash Box" };
 const SLACK_LINE: Record<SlackTarget, string> = { owner: "Direct message", channel: "A channel", off: "Off" };
 
 /** No row is saved for the team, so each runner uses what its own config names. */

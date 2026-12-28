@@ -63,7 +63,7 @@ const table: { name: string; labels: ReturnType<typeof L>[]; want: ReturnType<ty
   {
     name: "an unknown place",
     labels: [L("Sky", "Runs on")],
-    want: { problems: ['The Runs on label "Sky" is neither Local nor Cloud, so it runs where Settings say.'] },
+    want: { problems: ['The Runs on label "Sky" is none of Local, Cloud, Box, so it runs where Settings say.'] },
   },
 ];
 for (const c of table) assert.deepEqual(ticketOverrides(asked(c.labels), harnesses), c.want, c.name);
@@ -83,12 +83,12 @@ assert.deepEqual(
 
 assert.deepEqual(desiredLabelGroups([...harnesses, harness("codex2", "codex", "codex", [])]), [
   { group: "Harness", children: ["Claude Code", "Codex", "Cursor", "Codex Lab"] },
-  { group: "Runs on", children: ["Local", "Cloud"] },
+  { group: "Runs on", children: ["Local", "Cloud", "Box"] },
 ], "one child per enabled harness name, disabled ones left out");
 
 // planLaunch: overrides field by field over Settings, the model, and each fallback.
 const settings = { harness: { provider: "claudeAgent", model: "claude-sonnet-5-5", from: "settings" as const }, execution: "local" as const };
-const can = { local: true, checkout: true, modal: null as string | null, claude: true, codexSlot: true, driverOf: (p: string) => harnesses.find((h) => h.id === p)?.driver ?? p, codexModel: "gpt-6-astra" };
+const can = { local: true, checkout: true, modal: null as string | null, box: null as string | null, claude: true, codexSlot: true, driverOf: (p: string) => harnesses.find((h) => h.id === p)?.driver ?? p, codexModel: "gpt-6-astra" };
 const plan = (labels: ReturnType<typeof L>[], over: Partial<typeof can> = {}, s: typeof settings | (Omit<typeof settings, "execution"> & { execution: "modal" }) = settings) =>
   planLaunch(asked(labels), s, harnesses, { ...can, ...over }, undefined);
 
@@ -182,8 +182,33 @@ const split = splitByExecution([
   { key: "a", execution: "local" as const },
   { key: "b", execution: "modal" as const },
   { key: "c", execution: "local" as const },
+  { key: "d", execution: "box" as const },
 ]);
-assert.deepEqual([split.local.map((e) => e.key), split.modal.map((e) => e.key)], [["a", "c"], ["b"]], "queued jobs split by their own execution");
+assert.deepEqual([split.local.map((e) => e.key), split.modal.map((e) => e.key), split.box.map((e) => e.key)], [["a", "c"], ["b"], ["d"]], "queued jobs split by their own execution");
+
+// A Box: asked for by label or Settings, Claude Code only, and it never falls back to another place.
+const boxed = { ...settings, execution: "box" as const };
+assert.deepEqual(
+  plan([L("factory")], {}, boxed as never),
+  { kind: "launch", execution: "box", harness: { provider: "claudeAgent", model: "claude-sonnet-5-5" }, ticket: null },
+  "Settings can send every job to a Box",
+);
+assert.deepEqual(
+  plan([L("Box", "Runs on")]),
+  { kind: "launch", execution: "box", harness: { provider: "claudeAgent", model: "claude-sonnet-5-5" }, ticket: { execution: "box", notes: [] } },
+  "a ticket's Runs on label picks a Box",
+);
+assert.deepEqual(
+  plan([L("Box", "Runs on")], { box: "there is no UPSTASH_BOX_API_KEY" }),
+  { kind: "wait", reason: "a Box cannot launch on this runner (there is no UPSTASH_BOX_API_KEY)" },
+  "no fallback to Local or Cloud, which differ in what a human can do mid-run",
+);
+assert.equal(plan([L("Box", "Runs on")], { claude: false }).kind, "wait", "a Box runs on the subscription token");
+assert.match(
+  (plan([L("Box", "Runs on"), L("Codex", "Harness")]) as { reason: string }).reason,
+  /a Box runs only Claude Code, not Codex/,
+  "Codex does not run in a Box",
+);
 
 // Card text: where the job runs, and the harness without the model.
 const machine = (over: Partial<Parameters<typeof runsOn>[0]>) => ({ execution: null, machine_id: null, sandbox_id: null, sandbox_snapshot: null, ...over });
@@ -193,6 +218,8 @@ assert.equal(whereLine(runsOn(machine({ machine_id: "m1" }))!, null), "Local · 
 assert.deepEqual(runsOn(machine({ execution: "modal", machine_id: "m1", sandbox_id: "sb" })), { kind: "modal", sandbox: "running" });
 assert.deepEqual(runsOn(machine({ machine_id: "m1", sandbox_snapshot: "im" })), { kind: "modal", sandbox: "hibernated" });
 assert.equal(whereLine({ kind: "modal", sandbox: null }, "Mac mini"), "Cloud sandbox");
+assert.deepEqual(runsOn(machine({ execution: "box", machine_id: "m1", sandbox_id: "box:b1" })), { kind: "box", sandbox: "running" });
+assert.equal(whereLine({ kind: "box", sandbox: null }, "Mac mini"), "Upstash Box");
 const stamp = Date.now();
 const cardJob = { ...linearJob(`card-${stamp}`, `CARD-${stamp}`), stage: "implementing" as const, provider: "codex", model: "gpt-6-astra", execution: "modal" as const, machine_id: "m1", sandbox_id: "sb" };
 const [card] = boardCards([cardJob as never], [], harnesses);
@@ -273,7 +300,7 @@ const result = await syncOverrideLabels([syncer]);
 const synced = result.synced?.linear;
 assert.deepEqual(synced, {
   team: "FAC",
-  created: ["Harness / Claude Code", "Harness / Cursor", "Harness / Codex Lab"],
+  created: ["Harness / Claude Code", "Harness / Cursor", "Harness / Codex Lab", "Runs on / Box"],
   problems: ['A label named "Local" exists outside the Runs on group; move it into the group in Linear.'],
 }, "the sync adds what is missing, reports a name taken elsewhere, and never renames or moves it");
 assert.deepEqual(await syncOverrideLabels([syncer]), { synced: { linear: { team: "FAC", created: [], problems: synced!.problems } } }, "a second sync creates nothing");

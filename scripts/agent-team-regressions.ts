@@ -73,7 +73,7 @@ assert.deepEqual(decide(team, assessment), { outcome: "handover", reasons: ["The
 assert.deepEqual(decide(team, null), { outcome: "handover", reasons: ["The agent didn't report an assessment."] });
 
 // The writer's launch
-const can = { local: true, checkout: true, modal: null, claude: true, codexSlot: true, driverOf: () => "claudeAgent", codexModel: "gpt" };
+const can = { local: true, checkout: true, modal: null, box: null, claude: true, codexSlot: true, driverOf: () => "claudeAgent", codexModel: "gpt" };
 const settings = { harness: { ...on("codex", "gpt"), from: "settings" }, execution: "local" } as never;
 const none = { harness: [] as string[], runsOn: [], repository: [] };
 const plan = (overrides: typeof none, writer?: typeof team.writer) => planLaunch(overrides, settings, harnesses, can, writer);

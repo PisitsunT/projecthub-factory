@@ -20,7 +20,7 @@ import { parseStop, stopLine, stopView } from "@/lib/stop";
 import { runFeedPath } from "@/lib/run-links";
 import { RUNS_ON_LABELS, ticketRecordSchema } from "@/lib/ticket-overrides";
 import { useCan, useCanIn } from "./access";
-import { HIDDEN_MACHINE, runsOn } from "./cards";
+import { HIDDEN_MACHINE, inCloud, runsOn, whereLine } from "./cards";
 import { AgentTree } from "./agent-tree";
 import { useArchiveAction, type ArchiveAction } from "./archive-action";
 import { EventFeed } from "./event-feed";
@@ -148,7 +148,7 @@ const STOP_BOX = {
 function StopBanner({ job, t3Href }: { job: JobRow; t3Href: string | null }) {
   const admin = useCan("admin");
   const work = useCanIn("work", job.project);
-  const sandboxed = runsOn(job)?.kind === "modal";
+  const sandboxed = inCloud(runsOn(job));
   const view = stopView(job.stop, sandboxed);
   const stop = parseStop(job.stop);
   if (!view || !stop) return null;
@@ -252,7 +252,7 @@ export function RunDetail({
   const where = job && runsOn(job);
   const stopThread = job && (parseStop(job.stop)?.thread ?? job.t3_thread_id);
 
-  const place = machineName && (where?.kind === "modal" ? `Cloud sandbox via ${machineName}` : `Local · ${machineName}`);
+  const place = machineName && (where?.kind === "modal" || where?.kind === "box" ? `${whereLine(where, null)} via ${machineName}` : `Local · ${machineName}`);
   const spend = jobSpend ? (
     <span title={jobSpend.attempt > 1 ? "Spend of this attempt" : "Spend"}>
       {jobSpend.attempt > 1 && `attempt ${jobSpend.attempt} · `}

@@ -18,6 +18,7 @@ import { sourceLink } from "@/lib/sources/shapes";
 import { stopLine, stopView } from "@/lib/stop";
 import { cn } from "@/lib/utils";
 import { useMe } from "./access";
+import { isCloud } from "@/lib/execution";
 import { jobEvidenceLine, prNumberOf, type BoardCard } from "./cards";
 import { currentEvidence, EvidenceChecks } from "./evidence";
 import { FullViewToggle, useEscapeToSidePanel, type FullView } from "./full-view";
@@ -101,7 +102,7 @@ function why({ kind, job, decision }: Item): { main: string; more?: ReactNode } 
     case "question":
       return { main: job.question ?? job.stage_summary ?? "The agent is waiting on an answer." };
     case "failed": {
-      const stop = stopView(job.stop, job.execution === "modal");
+      const stop = stopView(job.stop, isCloud(job.execution));
       return { main: job.stage_summary ?? "The job failed without a summary.", more: stop?.kind === "stopping" && stopLine(stop) };
     }
     case "stop_unconfirmed":

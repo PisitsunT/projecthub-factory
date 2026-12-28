@@ -74,13 +74,17 @@ export function t3EnvironmentId(machine: Pick<MachineRow, "inventory"> | undefin
 /** What the card can show of the harness's run: a Codex job whose report server posted has stages, and its cost once the runner read a priced usage. */
 export type CardHarness = { name: string; tracking: Tracking };
 
-export type RunsOn = { kind: "modal"; sandbox: SandboxState | null } | { kind: "local"; machineId: string };
+export type RunsOn = { kind: "modal" | "box"; sandbox: SandboxState | null } | { kind: "local"; machineId: string };
 
 export function runsOn(job: Pick<JobRow, "execution" | "machine_id" | "sandbox_id" | "sandbox_snapshot">): RunsOn | null {
   const sandbox = sandboxState(job);
+  if (job.execution === "box") return { kind: "box", sandbox };
   if (job.execution === "modal" || sandbox) return { kind: "modal", sandbox };
   return job.machine_id ? { kind: "local", machineId: job.machine_id } : null;
 }
+
+/** Whether the place is a machine of the job's own, which a stop ends by ending it. */
+export const inCloud = (where: RunsOn | null) => where !== null && where.kind !== "local";
 
 /** What stands for a machine the viewer doesn't see: someone else's, a new one, or one that is gone. */
 export const HIDDEN_MACHINE = "a machine you don't see";
@@ -89,6 +93,8 @@ export function whereLine(where: RunsOn, machineName: string | null) {
   switch (where.kind) {
     case "modal":
       return "Cloud sandbox";
+    case "box":
+      return "Upstash Box";
     case "local":
       return `Local · ${machineName ?? HIDDEN_MACHINE}`;
     default: {
@@ -144,7 +150,7 @@ const stagedAt = (run: RunRow) => run.stage_at?.getTime() ?? 0;
 export const prNumberOf =(url: string | null) => Number(url?.match(/\/pull\/(\d+)/)?.[1]) || null;
 
 function cardStop(job: JobRow): BoardCard["stop"] {
-  const view = stopView(job.stop, runsOn(job)?.kind === "modal");
+  const view = stopView(job.stop, inCloud(runsOn(job)));
   return view && { view, thread: parseStop(job.stop)?.thread ?? job.t3_thread_id };
 }
 

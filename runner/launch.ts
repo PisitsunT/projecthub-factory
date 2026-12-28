@@ -4,11 +4,15 @@ import { failureReason, type ExecError } from "../lib/exec";
 import { baseBranch, DEFAULT_BASE, withBaseBranch } from "../lib/base-branch";
 import type { RepoName } from "../lib/github/app";
 import { HostGoneError, hosts, localHost, type JobHost } from "../lib/host";
+import { BOX_LABEL } from "../lib/box-api";
+import { boxHost } from "../lib/box-host";
+import { boxRef, isBoxRef, jobRunStarted, startJobRun } from "../lib/box-job";
+import { setupBox } from "../lib/box-setup";
 import { terminateSandbox } from "../lib/modal-host";
 import { withPlaybook } from "../lib/playbook";
 import { launchVersion } from "../lib/playbook-version";
 import { checkPushes, localScanner } from "../lib/push-check";
-import { builtVersions, imageProblem, playbooksVersion, REPO_DIR } from "../lib/sandbox";
+import { builtVersions, imageProblem, playbooksVersion, PSTACK_PLUGIN, REPO_DIR } from "../lib/sandbox";
 import type { TaskKind } from "../lib/task-kinds";
 import { baseImageBuild } from "./base-image";
 import { modalSecretName, parseDetail, repoImage } from "../lib/onboarding";
@@ -42,7 +46,8 @@ import {
   withLocalImages,
   type LaunchSlot,
 } from "./ops";
-import { loginFailed, noteTokenWritten, retireSandbox, sandboxesInFlight } from "./lifecycle";
+import { boxRuntime } from "./box";
+import { boxesInFlight, loginFailed, noteTokenWritten, retireSandbox, sandboxesInFlight } from "./lifecycle";
 import { announceFallbacks, capabilities, overrideRuntime, planLaunch, splitByExecution } from "./overrides";
 import { CodexLoginError, createJobSandbox, ingestConfig, needsCodexSlot, sandboxHarness, sandboxRuntime, setupSandbox, usableSlots, type CodexLogin } from "./sandbox";
 
@@ -104,7 +109,7 @@ async function threadBranches(checkout: string, host: JobHost) {
 }
 
 type PendingLaunch = Awaited<ReturnType<typeof pendingLaunches>>[number];
-const inSandbox = (p: Pick<PendingLaunch, "execution" | "sandbox_id" | "codex_slot">) => p.execution === "modal" || p.sandbox_id !== null || p.codex_slot !== null;
+const inSandbox = (p: Pick<PendingLaunch, "execution" | "sandbox_id" | "codex_slot">) => p.execution === "modal" || p.execution === "box" || p.sandbox_id !== null || p.codex_slot !== null;
 
 /** Ends a launch that made no thread: its sandbox first, so a cleared row never points at a live one. */
 export async function releaseSandboxLaunch(key: string, marker: string, sandboxId: string | null, slot: string | null) {
@@ -120,7 +125,9 @@ async function recoverSandbox(p: PendingLaunch) {
   let found: { threadId: string } | undefined;
   if (p.sandbox_id) {
     try {
-      found = (await threadBranches(REPO_DIR, hosts.forJob(p))).find((b) => b.branch === p.branch);
+      const host = hosts.forJob(p);
+      // A box has no T3 to ask; its run, if it started, is the thread, and its id is the box's.
+      found = isBoxRef(p.sandbox_id) ? ((await jobRunStarted(host)) ? { threadId: p.sandbox_id } : undefined) : (await threadBranches(REPO_DIR, host)).find((b) => b.branch === p.branch);
     } catch (error) {
       if (!(error instanceof HostGoneError)) {
         const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -266,7 +273,9 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
     if (fresh.length > 0) repoDefaults.push({ repo: job.repo, problems: fresh });
     const image = repoImage(row, null);
     const modal = can.modal ?? (image.kind === "blocked" ? image.reason : null);
-    const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, checkout: checkouts.has(job.repo) }, job.agent_team?.writer);
+    // A box is made fresh for each job, so it cannot hold the secrets a repo's recipe keeps in a Modal secret.
+    const box = can.box ?? ((parseDetail(row?.onboarding_detail).secretsSet ?? []).length > 0 ? "this repo keeps secrets only a cloud sandbox can hold" : null);
+    const plan = planLaunch(asked, defaults, harnesses, { ...can, modal, box, checkout: checkouts.has(job.repo) }, job.agent_team?.writer);
     switch (plan.kind) {
       case "launch": {
         // The claim routed the job already; a Repository label that could not apply is told like any other fallback.
@@ -290,11 +299,12 @@ export async function launchQueued(onWorktree: (check: Record<string, unknown>) 
   if (noCheckout.length > 0) overrideRuntime.log("repo:no-checkout", { modal: noCheckout });
   const jobs = new Map(queued.map((q) => [q.key, q.job]));
   const claimed: Claimed = (entry) => announceFallbacks(jobs.get(entry.key)!, entry.ticket);
-  const { local, modal } = splitByExecution(planned);
+  const { local, modal, box } = splitByExecution(planned);
   return [
     ...recovered,
     ...(local.length > 0 ? await launchLocal(local, checkouts, slot, claimed, onWorktree) : []),
     ...(modal.length > 0 ? await launchInSandboxes(modal, slot, claimed, registry) : []),
+    ...(box.length > 0 ? await launchInBoxes(box, slot, claimed, registry) : []),
   ];
 }
 
@@ -424,6 +434,76 @@ export function withRecipeNote(message: string, row: RepoSettingsRow | undefined
     ...unmerged.setup.map((command) => `    ${command}`),
     ...(checks.length > 0 ? ["", "Verify with these checks; factory-verify runs the same ones:", ...checks.map(([name, command]) => `    ${name}: ${command}`)] : []),
   ].join("\n");
+}
+
+/**
+ * One Box per job, at most factory.box.maxParallel at once. The box holds no T3: Claude Code runs in it
+ * as one background `claude -p` (lib/box-agent.ts), whose box id is the job's thread id. A launch
+ * records the box on the job before anything runs in it, so a crash leaves it findable. A failure
+ * before the run starts ends the box; a start that may have started the run keeps it for launch recovery.
+ */
+export async function launchInBoxes(pending: readonly LaunchEntry[], slot: LaunchSlot, claimed: Claimed = async () => {}, registry: Registry = []) {
+  const limits = config.factory.box;
+  const runtime = boxRuntime;
+  const claudeToken = sandboxRuntime.claudeToken();
+  const byKey = new Map(pending.map((entry) => [entry.key, entry]));
+  const markers = new Map<string, string>();
+  let room = limits.maxParallel - (await boxesInFlight(slot.id));
+  return launchEntries(pending, {
+    async claim(key, marker) {
+      if (room <= 0) return false;
+      const entry = byKey.get(key)!;
+      if (!(await claimLaunch(key, marker, slot, entry.harness, { execution: "box", ticket: entry.ticket, base: entry.base, playbooks: launchVersion(playbooksVersion(), entry.kind, undefined, entry.team) }))) return false;
+      room--;
+      markers.set(key, marker);
+      await claimed(entry);
+      return true;
+    },
+    async start(entry) {
+      const marker = markers.get(entry.key)!;
+      const row = registry.find((r) => r.repo === entry.repo);
+      let host: JobHost;
+      let boxId: string;
+      let message: string;
+      try {
+        const api = runtime.api();
+        const created = await api.create({ labels: [BOX_LABEL, `job:${entry.key}`], size: limits.size, env: claudeToken ? { CLAUDE_CODE_OAUTH_TOKEN: claudeToken } : {} });
+        boxId = created.id;
+        try {
+          await recordSandbox(entry.key, marker, boxRef(created.id));
+        } catch (error) {
+          await api.delete(created.id);
+          throw error;
+        }
+        host = boxHost(created.id, api);
+        const paths = await setupBox(host, {
+          bundles: await runtime.bundles(),
+          playbooks: runtime.playbooks(),
+          ingest: { ingestUrl: config.ingestUrl, secret: config.secret },
+          githubToken: await sandboxRuntime.githubToken(entry.repo as RepoName),
+          repo: entry.repo,
+          ...(entry.base && { base: entry.base }),
+          branch: entry.branch,
+          pstack: { repo: config.factory.sandbox.pstack.repo, commit: config.factory.sandbox.pstack.commit, plugin: PSTACK_PLUGIN },
+        });
+        noteTokenWritten(boxRef(created.id));
+        // The recipe's setup commands run in the box as the agent's first step, which the message tells it to do.
+        message = await withPlaybook(withRecipeNote(entry.message, row), "box", host, paths.repoDir, entry.base);
+      } catch (error) {
+        throw new SandboxSetupError(`box setup failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      }
+      // Outside the setup guard: a start that timed out may have started the run, and launch recovery looks in the box.
+      await startJobRun(host, message, { model: entry.harness.model, maxUsd: limits.maxUsd });
+      return boxRef(boxId);
+    },
+    bind: bindThread,
+    release: async (key, marker) => {
+      const [row] = (await pendingLaunches()).filter((p) => p.key === key && p.marker === marker);
+      await releaseSandboxLaunch(key, marker, row?.sandbox_id ?? null, null);
+      room++;
+    },
+    now: Date.now,
+  });
 }
 
 export async function launchInSandboxes(pending: readonly LaunchEntry[], slot: LaunchSlot, claimed: Claimed = async () => {}, registry: Registry = []) {
