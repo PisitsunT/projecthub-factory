@@ -251,7 +251,7 @@ async function tick() {
 const beat = createBeat({
   machine,
   heartbeatCollectors: systemCollectors(async () => ({
-    max: ops.config.factory.maxInFlight,
+    max: await ops.maxJobs(machine.id),
     inFlight: await ops.machineInFlight(machine.id),
   })),
   inventoryCollectors: inventoryCollectors(),

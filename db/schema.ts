@@ -459,7 +459,10 @@ export const machines = pgTable("machines", {
   project: text("project").references(() => projects.id, { onDelete: "set null" }),
   /** Whose machine it was when it was shared with the project, for them alone to take back; null for one that was nobody's. */
   lent_by: text("lent_by"),
+  /** How many jobs it runs at once, set on the Machines page; null leaves it to maxInFlight in its config. See lib/machine-jobs.ts. */
+  max_jobs: integer("max_jobs"),
 }, (t) => [
+  check("machines_max_jobs_check", sql`${t.max_jobs} between 1 and 20`),
   check("machines_shared_check", sql`not (${t.shared} and ${t.person} is not null)`),
   check("machines_project_check", sql`${t.project} is null or (${t.person} is null and not ${t.shared})`),
 ]);

@@ -5,6 +5,7 @@ import { auditLog, codexSlotLeases, jobs, repoSettings, runs, type AuditRow, typ
 import { heldStoppingSql, PENDING, stopDeliverableSql, stoppingSql } from "../binding";
 import { attemptBranchSql } from "../branch-sql";
 import type { Execution } from "../execution";
+import { jobLimit } from "../machine-jobs";
 import { IN_FLIGHT } from "../stages";
 import type { JobId } from "../sources/shapes";
 import { stopSchema, type StopRecord } from "../stop";
@@ -244,7 +245,7 @@ export async function claimLaunch({ db, me }: Ctx, { key, marker, repos, maxInFl
         isNull(jobs.machine_id),
         runnable(me),
         inArray(jobs.repo, [...repos]),
-        sql`(select count(*) from jobs held where held.machine_id = ${me} and (held.stage in (${working}) or ${heldStoppingSql})) < ${maxInFlight}`,
+        sql`(select count(*) from jobs held where held.machine_id = ${me} and (held.stage in (${working}) or ${heldStoppingSql})) < ${jobLimit(me, maxInFlight)}`,
       ),
     )
     .returning({ key: jobs.key });

@@ -409,7 +409,7 @@ The panel's **Settings** page holds what you change day to day: under **Your job
 The optional `factory` object in `~/.config/projecthub-factory/config.json` overrides these defaults (from `lib/config.ts`):
 
 - `teamKey` (`FAC`) and `label` (`factory`): the Linear team and label to work on.
-- `maxInFlight` (4): how many jobs this Mac runs at once.
+- `maxInFlight` (4): how many jobs this Mac runs at once, until **Jobs at once** is set for it under **Machines**, which then wins.
 - `provider` (`claudeAgent`) and `model` (`claude-opus-5-6`): what new threads run on.
 - `stuckAfterMinutes` (30) and `failAfterNudgeMinutes` (30): when a quiet job gets nudged, and when it fails after the nudge.
 - `cleanupGraceDays` (3): how long a failed job's worktree is kept.
@@ -463,7 +463,7 @@ On a machine with the downloaded program, run `~/.config/projecthub-factory/bin/
 ## Troubleshooting
 
 - **Start with the runner log**: `~/Library/Logs/projecthub-factory/runner.log`. Each line is one JSON event. Errors name the step that failed.
-- **A task keeps waiting for a runner.** Check **Machines**: the machine it names, else its person's own, else a shared one, must be online with fewer jobs than `maxInFlight`.
+- **A task keeps waiting for a runner.** Check **Machines**: the machine it names, else its person's own, else a shared one, must be online with fewer jobs than its **Jobs at once**.
 - **A Linear issue isn't picked up.** Check that the runner's config has `linearApiKey`. Check that it is in your team (`teamKey`), has the label, and is in an unstarted state such as Todo. Also check that **Repositories** lists at least one repo or `factory.repos` isn't empty, and that the Linear webhook exists under Linear → Settings → API. The runner also polls every 90 seconds, so a missed webhook only delays the job.
 - **Machine shows offline.** The runner isn't sending heartbeats. Check `launchctl list | grep projecthub-factory`, then the log. Run `bun runner/index.ts --once` in the live checkout to do one pass by hand and see its output. "This machine's key is not valid" means it was revoked or replaced: [connect the machine](#connect-the-machine) again and restart its runner.
 - **Sign-up fails with "Invalid origin."** Neon Auth only accepts sign-ups from its trusted domains, and the panel's domain isn't one of them. Run `neon neon-auth domain add https://<your panel domain> --branch main`, then sign up again. See [the first admin account steps](docs/operations.md#panel-access-and-deploys).

@@ -428,7 +428,7 @@ export async function registerCheckouts() {
 
 /**
  * Claims ready jobs this machine has room for: its own working jobs plus the queued jobs no
- * machine holds yet in the repos it can launch stay under maxInFlight, so each machine queues only
+ * machine holds yet in the repos it can launch stay under its limit, so each machine queues only
  * what it could launch and the rest waits for one with room. The panel does the claim itself
  * (lib/runner-api/claim.ts). Each job goes to the repo its Repository label names, else to
  * the default repo (see lib/repositories.ts); with an empty registry, to this machine's first checkout.
@@ -715,6 +715,9 @@ export async function recordSandbox(key: string, marker: string, sandboxId: stri
 }
 
 export const machineInFlight = (machineId: string) => api("jobs.inFlight", null, machineId);
+
+/** How many jobs this machine runs at once: what the Machines page says, else its config. */
+export const maxJobs = async (machineId: string) => (await api("machine.maxJobs", null, machineId)) ?? config.factory.maxInFlight;
 
 export async function pendingLaunches() {
   const rows = await api("jobs.find", { held: "mine", is: ["pendingLaunch"] });

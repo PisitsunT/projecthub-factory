@@ -304,6 +304,9 @@ try {
   assert.equal((await call(A, "linear.comment", { id: heldB, comment: "c" })).status, 409);
   await ok(A, "jobs.releaseFeedback", { id: heldB, feedback: "f" });
   assert.deepEqual(await ok(A, "prefs.of", [BEN]), []);
+  await db.update(machines).set({ max_jobs: 7 }).where(eq(machines.id, M.ben));
+  assert.deepEqual([await ok(A, "machine.maxJobs"), await ok(B, "machine.maxJobs")], [null, 7], "each machine reads its own limit");
+  await db.update(machines).set({ max_jobs: null }).where(eq(machines.id, M.ben));
   assert.deepEqual((await ok(A, "runs.unclaimed")).filter((r) => r.session_id === "key-session-b"), []);
   assert.deepEqual(
     Object.keys(RUNNER_OPS).filter((name) => !asked.has(name)).sort(),

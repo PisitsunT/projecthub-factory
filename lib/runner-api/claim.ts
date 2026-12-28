@@ -3,6 +3,7 @@ import { z } from "zod";
 import { jobs, repoSettings, tasks } from "../../db/schema";
 import { canReclaimSql, stoppingSql } from "../binding";
 import { isJobKey } from "../factory";
+import { jobLimit } from "../machine-jobs";
 import { lockClaims, mayRun } from "../machine-owner";
 import { createBoardAdapter } from "../sources";
 import { jobId, type JobSource } from "../sources/shapes";
@@ -19,6 +20,7 @@ export const claimInput = z.strictObject({
   ready: z.array(z.strictObject({ source: z.custom<JobSource>((v) => typeof v === "string"), draft, target: z.string().min(1) })).max(1000),
   /** The repos this machine can launch in, whose waiting jobs count against its room. */
   targets: z.array(z.string()),
+  /** From the runner's config; the Machines page's number wins over it. */
   maxInFlight: z.number().int(),
 });
 
@@ -42,7 +44,7 @@ export async function claimDrafts(ctx: Ctx, { ready, targets, maxInFlight }: z.o
   return ctx.db.transaction(async (tx) => {
     await lockClaims(tx);
     const [counted] = await tx
-      .select({ count: sql<number>`count(*)::int` })
+      .select({ count: sql<number>`count(*)::int`, limit: jobLimit(me, maxInFlight) })
       .from(jobs)
       .where(
         or(
@@ -65,7 +67,7 @@ export async function claimDrafts(ctx: Ctx, { ready, targets, maxInFlight }: z.o
       return asked.get(key)!;
     };
     for (const { source, draft: offered, target } of ready) {
-      if (inFlight >= maxInFlight) break;
+      if (inFlight >= counted!.limit) break;
       // A Board task is what the Board says it is; only another source's work is the runner's to describe.
       const draft: JobDraft | undefined = source === "board" ? onBoard.get(offered.externalId) : offered;
       if (!draft || !(await runsHere(draft, target))) continue;
