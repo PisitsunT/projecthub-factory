@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { loadConfig } from "../lib/config";
 import { identify } from "../lib/machine-id";
 import { installedT3, isLinux, isWindows, runnerLogPath } from "../lib/platform";
 import { commandText, RUNNER_ROOT, startCommand } from "../lib/release";
+import { LABEL, plistPath as launchAgentPath } from "../lib/runner-service";
 import { installRunnerLinux } from "./install-runner-linux";
 import { installRunnerWindows } from "./install-runner-windows";
 import { writeShims } from "./write-file";
@@ -16,9 +17,8 @@ import { writeShims } from "./write-file";
 // scripts/install-runner-linux.ts with systemd.
 //   bun scripts/install-runner.ts [--uninstall | --restart [--if-installed] | --dry-run]
 
-export const LABEL = "com.projecthub-factory.runner";
 const root = RUNNER_ROOT;
-const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
+const plistPath = launchAgentPath();
 const logPath = runnerLogPath();
 const domain = `gui/${userInfo().uid}`;
 

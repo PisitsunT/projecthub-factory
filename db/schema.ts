@@ -470,6 +470,10 @@ export const machines = pgTable("machines", {
   lent_by: text("lent_by"),
   /** How many jobs it runs at once, set on the Machines page; null leaves it to maxInFlight in its config. See lib/machine-jobs.ts. */
   max_jobs: integer("max_jobs"),
+  /** When the Machines page asked its runner to uninstall itself; see lib/machine-uninstall.ts. */
+  uninstall_asked_at: ts("uninstall_asked_at"),
+  /** When its runner said it had. Read it with isUninstalled, since the machine may be back. */
+  uninstalled_at: ts("uninstalled_at"),
 }, (t) => [
   check("machines_max_jobs_check", sql`${t.max_jobs} between 1 and 20`),
   check("machines_shared_check", sql`not (${t.shared} and ${t.person} is not null)`),

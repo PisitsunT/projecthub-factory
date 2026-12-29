@@ -256,7 +256,7 @@ The program is not on your `PATH`, so give its full path, `~/.config/projecthub-
 
 - `connect` takes a key you made with **New key** on the Machines page.
 - `install` registers the background service; `install --dry-run` prints it without registering it.
-- `restart` restarts the service; `uninstall` removes it.
+- `restart` restarts the service; `uninstall` removes it. **Uninstall runner** on the Machines page does the same from the panel while the machine is online.
 - `version` prints the version.
 - `repo-secret owner/name NAME` and `sandbox-image` do what the scripts of those names do in a checkout.
 

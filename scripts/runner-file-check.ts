@@ -10,6 +10,7 @@ import { isWindows, runnerLogPath, slashed } from "../lib/platform";
 import { connectCode, hashOf } from "../lib/machine-key";
 import type { MachineRequest } from "../lib/machine-requests";
 import { decode, encode } from "../lib/runner-api/codec";
+import { plistPath, TASK, unitPath } from "../lib/runner-service";
 import { setupPs1, setupSh } from "../lib/setup-script";
 
 // Sets a machine up from factory-runner alone, as someone without this repository or Bun does: with
@@ -86,10 +87,12 @@ const job = {
   id: "board:t1", source: "board", external_id: "t1", key: task.key, title: task.title, url: task.url, description: task.description, repo: REPO,
   writeback: task.writeback, source_state: task.sourceState, stage: "queued", delivered_reply_ids: [], attempt: 1, budget_usd: 5, claimed_at: now, updated_at: now,
 };
-const seen = { ops: [] as { name: string; input: unknown }[], claimed: false, thread: undefined as string | undefined, commit: undefined as string | undefined, events: [] as { kind: string }[] };
+const seen = { uninstall: false, ops: [] as { name: string; input: unknown }[], claimed: false, thread: undefined as string | undefined, commit: undefined as string | undefined, events: [] as { kind: string }[] };
 const answers: Record<string, (input: never) => unknown> = {
   "machine.hello": () => ({ machine: "m", ingestUrl: `${base}/ingest` }),
   "machine.inventory": ({ inventory }: { inventory: { runnerSha: string } }) => ((seen.commit = inventory.runnerSha), true),
+  "machine.heartbeat": () => ({ uninstall: seen.uninstall }),
+  "machine.uninstalled": () => undefined,
   "machine.maxJobs": () => null,
   "live.queries": () => null,
   "settings.read": () => ({ provider: "claudeAgent", model: "claude-opus-5", execution: "local" }),
@@ -172,8 +175,8 @@ async function succeeds(program: string, args: string[], options?: Parameters<ty
 }
 let once = "";
 const log = () => (SERVICE ? (existsSync(runnerLogPath()) ? readFileSync(runnerLogPath(), "utf8") : "no log") : once).slice(-6000);
-async function until(what: string, done: () => boolean) {
-  for (const end = Date.now() + STEP_MS; !done(); await new Promise((next) => setTimeout(next, 500))) {
+async function until(what: string, done: () => boolean, ms = STEP_MS) {
+  for (const end = Date.now() + ms; !done(); await new Promise((next) => setTimeout(next, 500))) {
     assert.ok(Date.now() < end, `${what} did not happen in time\nasked: ${[...new Set(seen.ops.map((o) => o.name))].join(", ")}\n${log()}`);
   }
 }
@@ -297,12 +300,34 @@ try {
   say("update, which refuses a damaged download");
 
   if (SERVICE) {
+    /** Longer than a service waits before it starts a runner that ended again. */
+    const stopped = async () => {
+      await new Promise((next) => setTimeout(next, 3_000));
+      const asked = seen.ops.length;
+      await new Promise((next) => setTimeout(next, 15_000));
+      assert.equal(seen.ops.length, asked, `the runner has stopped\n${log()}`);
+    };
+    const registered = () =>
+      isWindows
+        ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `@(Get-ScheduledTask | Where-Object TaskName -eq '${TASK}').Count`], { encoding: "utf8" }).trim() !== "0"
+        : existsSync(process.platform === "linux" ? unitPath() : plistPath());
+    assert.ok(registered());
+    seen.uninstall = true;
+    // The runner asks at its next heartbeat, every 90 seconds.
+    await until("the goodbye of a runner the panel uninstalls", () => seen.ops.some((o) => o.name === "machine.uninstalled"), 240_000);
+    seen.uninstall = false;
+    // It ends what it is doing first; the supervisor on Windows gives it 20 seconds.
+    await new Promise((next) => setTimeout(next, 25_000));
+    await stopped();
+    assert.ok(!registered(), "nothing is left to start it at the next sign-in");
+    say("uninstall from the panel");
+
+    const before = seen.ops.length;
+    await succeeds(program, ["install"]);
+    await until("a report after it is installed again", () => seen.ops.length > before);
     await succeeds(program, ["uninstall"]);
-    await new Promise((next) => setTimeout(next, 3_000));
-    const asked = seen.ops.length;
-    await new Promise((next) => setTimeout(next, 15_000));
-    assert.equal(seen.ops.length, asked, "the runner has stopped");
-    say("uninstall");
+    await stopped();
+    say("install again and uninstall");
   }
   console.log(`${asset} sets a machine up on its own`);
 } finally {

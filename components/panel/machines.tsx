@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import type { MachineRow } from "@/db/schema";
-import { isOnline, MAX_MACHINE_JOBS, parseHeartbeat, parseInventory, UNKNOWN, type Inventory, type Known } from "@/lib/machine";
+import { isOnline, isUninstalled, MAX_MACHINE_JOBS, parseHeartbeat, parseInventory, uninstallAsked, UNKNOWN, type Inventory, type Known } from "@/lib/machine";
 import type { WaitingMachine } from "@/lib/machine-requests";
 import { cn } from "@/lib/utils";
 import { useAccess, useCan } from "./access";
@@ -16,6 +16,7 @@ import { CopyButton } from "./commands";
 import { Fact, Facts, ListBar, ListPage, ListRow, NoMatch, Pane, PANE_BODY, plural, Section } from "./list-page";
 import { MachineKey } from "./machine-key";
 import { machineProblems, neverStarted, type Problem } from "./machine-problems";
+import { MachineUninstall, type UninstallState } from "./machine-uninstall";
 import { PanelFooter, PanelHeader } from "./panel-header";
 import { ConfirmButton, useTeamAction } from "./people";
 import { useRowKeys } from "./row-keys";
@@ -60,6 +61,7 @@ type Item = {
   keyed: boolean;
   /** Null until the browser's clock is read. */
   online: boolean | null;
+  uninstall: UninstallState;
   seen: string;
   problems: Problem[];
   whose: "mine" | "everyone" | "project" | "new";
@@ -326,8 +328,10 @@ function Runs({ item, me, projects, manages }: { item: Item; me: string; project
   );
 }
 
+const stateWord = ({ online, uninstall }: Item) => (uninstall === "done" ? "Uninstalled" : online ? "Online" : "Offline");
+
 function MachinePane({ item, me, projects }: { item: Item; me: string; projects: readonly ShareTarget[] }) {
-  const { machine, keyed, online, problems, whose } = item;
+  const { machine, keyed, online, uninstall, problems, whose } = item;
   const mayWork = useCan("work");
   const admin = useCan("admin");
   const manages = whose === "project" ? projects.some((p) => p.id === machine.project) : whose === "mine" ? mayWork : admin;
@@ -335,7 +339,7 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
   const t3 = known(inventory?.t3);
   const started = !neverStarted(machine);
   return (
-    <Pane title={machine.name} closeHref={LIST} line={!started ? "Never seen" : online === null ? " " : `${online ? "Online" : "Offline"}, last seen ${item.seen}`}>
+    <Pane title={machine.name} closeHref={LIST} line={!started ? "Never seen" : online === null ? " " : `${stateWord(item)}, last seen ${item.seen}`}>
       <div className={cn(PANE_BODY, "gap-6")}>
         {problems.length > 0 && (
           <ul aria-label="Needs a look" className="divide-y rounded-lg border border-warning/50">
@@ -369,6 +373,11 @@ function MachinePane({ item, me, projects }: { item: Item; me: string; projects:
               </div>
               <MachineKey machine={machine} keyed={keyed} />
             </div>
+          </Section>
+        )}
+        {manages && started && (
+          <Section title="Runner">
+            <MachineUninstall machine={machine} state={uninstall} online={online} inFlight={jobsOf(machine)?.inFlight ?? 0} />
           </Section>
         )}
         <Section title="Details">
@@ -414,7 +423,7 @@ function Row({ item, open, cursor, onFocus }: { item: Item; open: boolean; curso
     <ListRow id={machine.id} href={itemHref(machine.id)} open={open} cursor={cursor} onFocus={onFocus}>
       <span className={cn("size-2 shrink-0 rounded-full", online === null ? "bg-faint" : online ? "bg-success" : "bg-muted-foreground/40")} aria-hidden />
       <span className="min-w-0 flex-1 truncate font-medium">{machine.name}</span>
-      {online !== null && <span className="sr-only">{online ? "Online" : "Offline"}</span>}
+      {online !== null && <span className={item.uninstall === "done" ? "shrink-0 text-xs text-muted-foreground" : "sr-only"}>{stateWord(item)}</span>}
       {problems[0] && (
         <span className="shrink-0 text-xs text-warning">
           {problems[0].label}
@@ -461,7 +470,9 @@ export function Machines({
     return {
       machine,
       keyed: keyed.includes(machine.id),
-      online: now === null ? null : isOnline(machine.last_seen_at, now),
+      // One that said goodbye is gone at once, not when its last heartbeat gets old.
+      online: now === null ? null : isOnline(machine.last_seen_at, now) && !isUninstalled(machine),
+      uninstall: isUninstalled(machine) ? "done" : now !== null && uninstallAsked(machine, now) ? "asked" : null,
       seen: neverStarted(machine) ? "never" : now === null ? "" : ago(now - machine.last_seen_at.getTime()),
       problems: now === null ? [] : machineProblems(machine, keyed.includes(machine.id), now),
       whose,

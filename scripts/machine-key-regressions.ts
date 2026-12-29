@@ -26,6 +26,8 @@ const { connectCode, hashesOf, hashOf, isMachineKey, MACHINE_HEADER, newMachineK
 const { issueKey, keyedMachines, revokeKey } = await import("../lib/machine-keys");
 const { askToConnect, connectMachine, REQUEST_TTL_MS, waitingMachine } = await import("../lib/machine-requests");
 const { settleMachines, shareWithProject } = await import("../lib/machine-owner");
+const { isUninstalled, ONLINE_WINDOW_MS, UNINSTALL_WINDOW_MS } = await import("../lib/machine");
+const { askUninstall } = await import("../lib/machine-uninstall");
 const { withAccess } = await import("../lib/members");
 const { decode, encode } = await import("../lib/runner-api/codec");
 const { handleRunner } = await import("../lib/runner-api/handler");
@@ -321,7 +323,7 @@ try {
     Object.keys(RUNNER_OPS).filter((name) => !asked.has(name)).sort(),
     [
       // About the asking machine only, or a broadcast every machine closes.
-      "intents.closeBroadcast", "intents.expirePairings", "intents.receipt", "intents.recordReceipt", "jobs.inFlight", "live.queries", "machine.heartbeat", "machine.inventory",
+      "intents.closeBroadcast", "intents.expirePairings", "intents.receipt", "intents.recordReceipt", "jobs.inFlight", "live.queries", "machine.heartbeat", "machine.inventory", "machine.uninstalled",
       // The factory's settings, and which logins and sandboxes are in use, by names the machine already has.
       "machines.harnesses", "repos.register", "sandboxes.owned", "settings.read", "slots.leased", "slots.releaseOrphans",
     ],
@@ -374,6 +376,27 @@ try {
   assert.equal((await ok(A, "jobs.patch", { id: mine, set: { stage: "merged", stage_at: at }, audit }))!.stage, "merged");
   assert.equal((await db.select().from(auditLog).where(eq(auditLog.job_id, mine))).length, 1);
   assert.equal((await ok(B, "jobs.patch", { key: "KEY-1", set: { stage: "verifying" } }))!.stage, "verifying", "and Ben's machine works on Ben's");
+
+  // --- uninstalling a runner from the page
+  const machineRow = async (id: string) => (await db.select().from(machines).where(eq(machines.id, id)))[0]!;
+  const beat = (as: { key: string; id: string }, when = new Date()) => ok(as, "machine.heartbeat", { name: as.id, heartbeat: { cpu: "unknown", memory: "unknown", disk: "unknown", capacity: "unknown" }, at: when });
+  assert.deepEqual([await beat(A), await beat(B)], [{ uninstall: false }, { uninstall: false }]);
+  assert.equal((await askUninstall(by(ann), M.ben)).ok, false, "nobody uninstalls the runner of someone else");
+  assert.equal((await askUninstall(by(boss), M.ben)).ok, false, "not even an admin");
+  assert.equal((await askUninstall(by(ben), M.ben, Date.now() + ONLINE_WINDOW_MS + 60_000)).ok, false, "an offline machine would find the order when it is back");
+  assert.equal((await machineRow(M.ben)).uninstall_asked_at, null);
+  assert.equal((await askUninstall(by(ben), M.ben)).ok, true);
+  assert.deepEqual([await beat(A), await beat(B)], [{ uninstall: false }, { uninstall: true }], "only the machine it is about is told");
+  await db.update(machines).set({ uninstall_asked_at: new Date(Date.now() - UNINSTALL_WINDOW_MS - 1_000) }).where(eq(machines.id, M.ben));
+  assert.deepEqual(await beat(B), { uninstall: false }, "an old order reaches no runner");
+  assert.equal((await askUninstall(by(ben), M.ben)).ok, true);
+  await ok(A, "machine.uninstalled", { at: new Date() });
+  assert.ok((await machineRow(M.ben)).uninstall_asked_at, "a machine speaks only for itself");
+  await ok(B, "machine.uninstalled", { at: new Date() });
+  const goneB = await machineRow(M.ben);
+  assert.deepEqual([goneB.uninstall_asked_at, isUninstalled(goneB)], [null, true]);
+  assert.deepEqual([await beat(A), await beat(B)], [{ uninstall: false }, { uninstall: false }], "a runner installed again keeps running");
+  assert.equal(isUninstalled(await machineRow(M.ben)), false, "and is no longer shown as uninstalled");
 
   // --- revoking one machine
   assert.equal((await revokeKey(by(ann), M.ann)).ok, true);
