@@ -1,18 +1,25 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { jobs, taskComments, taskImages, tasks, type JobRow } from "../../db/schema";
+import { jobs, repoSettings, taskComments, taskImages, tasks, type JobRow } from "../../db/schema";
 import { createBoardAdapter, parseJob } from "../sources";
 import type { JobId } from "../sources/shapes";
 import type { Job, ResumePlan, StopCheck } from "../sources/types";
-import { taskImagePath } from "../tasks";
+import { taskImagePath, taskRepo } from "../tasks";
 import { heldJob, id, readJob } from "./jobs";
-import { Refusal, visible, type Ctx } from "./scope";
+import { Refusal, visible, type Ctx, type Db } from "./scope";
 
 // The Board adapter for a runner, whose tasks are in the factory's own database. It runs here on the
 // job as stored; the runner sends only what it is reporting, which may be a stage the job has left.
 
-/** The tasks filed for a repo, by its registered name, that carry a tag. */
-export const taggedFor = (repo: string, tag: string) => and(sql`${tasks.tags} @> ${JSON.stringify([tag])}::jsonb`, sql`${tasks.overrides} -> 'repository' @> ${JSON.stringify([repo])}::jsonb`)!;
+/**
+ * The tasks of a repo that carry a tag. They are filed under its registered name, but the panel's
+ * form saves its label instead, so each is looked up the way the claim routes it.
+ */
+export async function taggedFor(db: Db, repo: string, tag: string) {
+  const registry = await db.select({ repo: repoSettings.repo, display_name: repoSettings.display_name, enabled: repoSettings.enabled, is_default: repoSettings.is_default }).from(repoSettings);
+  const tagged = await db.select({ id: tasks.id, overrides: tasks.overrides }).from(tasks).where(sql`${tasks.tags} @> ${JSON.stringify([tag])}::jsonb`);
+  return inArray(tasks.id, tagged.filter((t) => taskRepo(t, registry) === repo).map((t) => t.id));
+}
 
 const reported = z.strictObject({
   attempt: z.number().int(),

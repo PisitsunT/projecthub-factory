@@ -17,8 +17,6 @@ export type CiFiled = { filed: string; url: string; mode: "backlog" | "ready" } 
 
 const skip = (reason: CiSkip): CiFiled => ({ skipped: reason });
 
-const taggedForRepo = (repo: string) => taggedFor(repo, CI_TAG);
-
 /** Files the task for a failed base branch, or says why it did not. */
 export async function fileCiFailure(ctx: Ctx, raw: CiFileInput): Promise<CiFiled> {
   const input = ciFileInput.parse(raw);
@@ -43,17 +41,18 @@ export async function fileCiFailure(ctx: Ctx, raw: CiFileInput): Promise<CiFiled
     .where(and(sql`${jobs.merge_decision} -> 'merged' ->> 'sha' = ${input.sha}`, sql`${jobs.merge_decision} -> 'watch' ->> 'state' in ('watching', 'reverted', 'revert_failed')`));
   if (watched) return skip("the factory's own merge is being watched or was reverted");
 
+  const ofRepo = await taggedFor(db, repo, CI_TAG);
   const [open] = await db
     .select({ id: tasks.id })
     .from(tasks)
-    .where(and(taggedForRepo(repo), notInArray(tasks.status, ["done", "failed", "canceled"])));
+    .where(and(ofRepo, notInArray(tasks.status, ["done", "failed", "canceled"])));
   if (open) return skip("an open CI-failure task covers this repo");
 
   const since = new Date(input.at.getTime() - CI_LOOP_WINDOW_MS);
   const recent = await db
     .select({ status: tasks.status, description: tasks.description })
     .from(tasks)
-    .where(and(taggedForRepo(repo), gte(tasks.created_at, since)));
+    .where(and(ofRepo, gte(tasks.created_at, since)));
   if (recent.length >= input.maxPerDay) return skip("the daily limit is reached");
 
   // A check two repairs already failed to fix is left to a person.
