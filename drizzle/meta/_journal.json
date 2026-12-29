@@ -428,6 +428,13 @@
       "when": 1798463530061,
       "tag": "0060_quiet_minutes",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1798507071930,
+      "tag": "0061_machine_uninstall",
+      "breakpoints": true
     }
   ]
 }

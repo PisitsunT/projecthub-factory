@@ -6,6 +6,7 @@ import { setMaxJobs } from "@/lib/machine-jobs";
 import { issueKey, revokeKey } from "@/lib/machine-keys";
 import { claimMachine as claim, releaseMachine as release, shareMachine as share, shareWithProject as shareInProject } from "@/lib/machine-owner";
 import { connectMachine as connect } from "@/lib/machine-requests";
+import { askUninstall } from "@/lib/machine-uninstall";
 import { harnessesFor } from "@/lib/new-job-deps";
 import {
   savePersonDefault,
@@ -48,6 +49,11 @@ export async function issueMachineKey(id: string) {
 
 export async function revokeMachineKey(id: string) {
   return revokeKey(deps, id);
+}
+
+/** Has the machine's runner remove its own service and stop. */
+export async function uninstallRunner(id: string) {
+  return askUninstall(deps, id);
 }
 
 /** How many jobs the machine runs at once. */

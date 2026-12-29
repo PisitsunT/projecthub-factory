@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { posix } from "node:path";
 import { failureReason } from "../lib/exec";
 import { installedT3, runnerLogPath } from "../lib/platform";
 import { RUNNER_ROOT, startCommand } from "../lib/release";
+import { UNIT, unitPath as userUnitPath } from "../lib/runner-service";
 import { writeShims } from "./write-file";
 
 // The Linux half of scripts/install-runner.ts, for a server as much as a desktop: a systemd user
@@ -12,8 +13,7 @@ import { writeShims } from "./write-file";
 // it exits and appends to ~/.local/state/projecthub-factory/runner.log.
 //   bun scripts/install-runner.ts [--uninstall | --restart [--if-installed] | --dry-run]
 
-const { dirname, join } = posix;
-const UNIT ="projecthub-factory-runner.service";
+const { dirname } = posix;
 
 export type UnitPaths = { start: readonly string[]; root: string; path: string; t3: string; log: string };
 
@@ -57,7 +57,7 @@ const needed = (bin: string) => {
 
 export function installRunnerLinux(args: readonly string[]) {
   const root = RUNNER_ROOT;
-  const unitPath = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "systemd/user", UNIT);
+  const unitPath = userUnitPath();
   const log = runnerLogPath();
   // A shell without a full login, such as one from su, lacks the variable systemctl finds the user's systemd by.
   const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? `/run/user/${userInfo().uid}` };

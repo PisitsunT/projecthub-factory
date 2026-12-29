@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runnerLogPath, runnerStopPath } from "../lib/platform";
 import { RUNNER_ROOT, startCommand } from "../lib/release";
+import { TASK, taskArguments } from "../lib/runner-service";
 import { writeShims } from "./write-file";
 
 // The Windows half of scripts/install-runner.ts: a Task Scheduler task that starts runner/supervise.ts
@@ -10,7 +11,6 @@ import { writeShims } from "./write-file";
 // supervisor restarts the runner and writes %LOCALAPPDATA%\projecthub-factory\runner.log.
 //   bun scripts/install-runner.ts [--uninstall | --restart [--if-installed] | --dry-run]
 
-const TASK = "projecthub-factory-runner";
 /** Longer than the supervisor gives the runner before it kills it. */
 const STOP_WAIT_MS = 30_000;
 const root = RUNNER_ROOT;
@@ -18,7 +18,7 @@ const root = RUNNER_ROOT;
 const task = {
   // conhost gives the supervisor a console without a window; children share it, so none opens one.
   execute: join(process.env.SystemRoot ?? "C:\\Windows", "System32", "conhost.exe"),
-  arguments: `--headless ${startCommand("supervise", "runner/supervise.ts").map((part) => `"${part}"`).join(" ")}`,
+  arguments: taskArguments(startCommand("supervise", "runner/supervise.ts")),
   directory: root,
 };
 

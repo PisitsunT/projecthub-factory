@@ -3,7 +3,7 @@ import { z } from "zod";
 import { jobs, machines } from "../../db/schema";
 import { ciFileInput } from "../ci-intake";
 import { claimConflict } from "../conflicts";
-import { heartbeatSchema, inventorySchema, reportedHarnesses } from "../machine";
+import { heartbeatSchema, inventorySchema, reportedHarnesses, uninstallAsked } from "../machine";
 import { readPrefsOf } from "../person-settings";
 import type { PersonPrefs } from "../personal-registry";
 import { registerRepos } from "../repositories";
@@ -43,7 +43,16 @@ export const RUNNER_OPS = {
   }),
   "machine.heartbeat": op(z.strictObject({ name: text, heartbeat: heartbeatSchema, at: z.date() }), async ({ db, me }, { name, heartbeat, at }) => {
     const seen = { name, last_seen_at: at, heartbeat };
-    await db.insert(machines).values({ id: me, ...seen }).onConflictDoUpdate({ target: machines.id, set: seen });
+    const [row] = await db
+      .insert(machines)
+      .values({ id: me, ...seen })
+      .onConflictDoUpdate({ target: machines.id, set: seen })
+      .returning({ uninstall_asked_at: machines.uninstall_asked_at });
+    return { uninstall: uninstallAsked(row!, Date.now()) };
+  }),
+  /** Its runner removed its service and stops now. */
+  "machine.uninstalled": op(z.strictObject({ at: z.date() }), async ({ db, me }, { at }) => {
+    await db.update(machines).set({ uninstall_asked_at: null, uninstalled_at: at }).where(eq(machines.id, me));
   }),
   "machine.inventory": op(z.strictObject({ inventory: inventorySchema, at: z.date() }), async ({ db, me }, { inventory, at }) => {
     const updated = await db.update(machines).set({ inventory, inventory_at: at }).where(eq(machines.id, me)).returning({ id: machines.id });

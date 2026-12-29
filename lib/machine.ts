@@ -147,6 +147,16 @@ export const ONLINE_WINDOW_MS = 270_000;
 
 export const isOnline = (lastSeenAt: Date, now: number) => now - lastSeenAt.getTime() <= ONLINE_WINDOW_MS;
 
+/** A runner asks every tickSeconds, so one that hasn't answered by then can't, such as an older release. */
+export const UNINSTALL_WINDOW_MS = 600_000;
+type Uninstall = { uninstall_asked_at: Date | null; uninstalled_at: Date | null; last_seen_at: Date };
+
+/** The order still stands. After the window it never reaches a runner. */
+export const uninstallAsked = (m: Pick<Uninstall, "uninstall_asked_at">, now: number) => m.uninstall_asked_at !== null && now - m.uninstall_asked_at.getTime() <= UNINSTALL_WINDOW_MS;
+
+/** The runner said goodbye and nothing was heard since; one that is installed again reports in and ends this. Both times are the machine's own. */
+export const isUninstalled = (m: Pick<Uninstall, "uninstalled_at" | "last_seen_at">) => m.uninstalled_at !== null && m.uninstalled_at >= m.last_seen_at;
+
 /**
  * Every harness the machines report, one per provider id. Each id takes its entry from an online
  * machine over an offline one, and an enabled entry over a disabled one. Null when no machine has

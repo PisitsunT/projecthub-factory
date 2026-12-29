@@ -148,7 +148,11 @@ export async function collectInventory(collectors: InventoryCollectors): Promise
   return { runnerSha, t3, connect, projects, repos, harnesses, sandbox };
 }
 
-export const writeHeartbeat = async (machine: Machine, heartbeat: Heartbeat, now: Date) => void (await api("machine.heartbeat", { name: machine.name, heartbeat, at: now }, machine.id));
+/** Whether the Machines page wants this runner uninstalled; an older panel answers nothing. */
+export const writeHeartbeat = async (machine: Machine, heartbeat: Heartbeat, now: Date): Promise<boolean> => {
+  const answer: { uninstall?: boolean } | null | undefined = await api("machine.heartbeat", { name: machine.name, heartbeat, at: now }, machine.id);
+  return answer?.uninstall === true;
+};
 
 export const writeInventory = (machineId: string, inventory: Inventory, now: Date) => api("machine.inventory", { inventory, at: now }, machineId);
 
@@ -173,6 +177,7 @@ export function createBeat({
   inventoryCollectors: inventory,
   inventoryMs,
   timeoutMs = 60_000,
+  uninstall = () => {},
   log,
   now = Date.now,
 }: {
@@ -182,6 +187,8 @@ export function createBeat({
   inventoryMs: number;
   /** A stalled collector or pool must not hold `running` forever and skip every later beat. */
   timeoutMs?: number;
+  /** Called at each heartbeat while the Machines page wants this runner uninstalled. */
+  uninstall?: () => void;
   log: Log;
   now?: () => number;
 }) {
@@ -193,7 +200,7 @@ export function createBeat({
   async function beatOnce(withInventory: boolean) {
     const started = now();
     const heartbeat = await collectHeartbeat(heartbeatCollectors);
-    await writeHeartbeat(machine, heartbeat, new Date(now()));
+    if (await writeHeartbeat(machine, heartbeat, new Date(now()))) uninstall();
     log("heartbeat", { ms: now() - started, unknown: Object.entries(heartbeat).filter(([, v]) => v === UNKNOWN).map(([k]) => k) });
     if (!withInventory || (inventoryAt !== undefined && now() - inventoryAt < inventoryMs)) return;
     const collectedAt = now();

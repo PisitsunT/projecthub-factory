@@ -198,8 +198,10 @@ try {
   let sandboxGate: Promise<void> | undefined;
   let sandboxEntered = () => {};
   const beatMachine = { id: `${machine.id}-beat`, name: "Beat Mac", idFrom: "config" as const };
+  let uninstalls = 0;
   const beat = createBeat({
     machine: beatMachine,
+    uninstall: () => void uninstalls++,
     heartbeatCollectors: { ...ok, capacity: () => (hangCapacity ? never : ok.capacity()) },
     inventoryCollectors: {
       runnerSha: async () => (hangInventory ? never : inventoryA.runnerSha),
@@ -275,6 +277,11 @@ try {
     mark = events.length;
     await beat({ fresh: true });
     assert.deepEqual(since(mark), ["heartbeat", "inventory"], "a fresh beat collects at once");
+
+    assert.equal(uninstalls, 0);
+    await db.update(machines).set({ uninstall_asked_at: new Date() }).where(eq(machines.id, beatMachine.id));
+    await beat();
+    assert.equal(uninstalls, 1, "the panel's answer to a heartbeat brings the order to uninstall");
   } finally {
     await db.delete(machines).where(eq(machines.id, beatMachine.id));
   }

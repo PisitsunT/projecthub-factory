@@ -51,6 +51,7 @@ const { syncIssues } = await import("./issues");
 const { mainCiFailed } = await import("./main-ci");
 const { mainCiDetailSchema } = await import("../lib/ci-intake");
 const { keepRenewed, keepSubscribed } = await import("./realtime");
+const { thisHost, uninstallSelf } = await import("./uninstall");
 
 const machine = await thisMachine();
 
@@ -151,6 +152,7 @@ const recheck = recheckScheduler({
 const inProgress = new Set<string>();
 
 function takeIntents(rows: readonly OpenIntent[]) {
+  if (leaving) return;
   for (const { intent, owner, target } of rows) {
     if (intent.handled_at || inProgress.has(intent.id)) continue;
     // Every later snapshot repeats the open intents; a failed one waits for its retry time.
@@ -252,8 +254,23 @@ async function tick() {
   };
 }
 
-const beat = createBeat({
+/** Set once everything is running: before that, stopping isn't wired up yet, and the next heartbeat brings the order again. */
+let mayLeave = false;
+let leaving = false;
+/** Uninstalls this runner because the Machines page asked, after the step that runs now. */
+function leave() {
+  if (!mayLeave || leaving) return;
+  leaving = true;
+  const goodbye = () => api("machine.uninstalled", { at: new Date() });
+  void serial("uninstall", () => uninstallSelf(thisHost(() => shutDown("uninstalled")), goodbye)).then((done) => {
+    // It failed and is logged; the runner goes on, and the next heartbeat tries again.
+    if (!done) leaving = false;
+  });
+}
+
+const reportIn = createBeat({
   machine,
+  uninstall: leave,
   heartbeatCollectors: systemCollectors(async () => ({
     max: await ops.maxJobs(machine.id),
     inFlight: await ops.machineInFlight(machine.id),
@@ -262,6 +279,8 @@ const beat = createBeat({
   inventoryMs: ops.config.factory.inventoryMinutes * 60_000,
   log,
 });
+/** Silent once it leaves: a heartbeat after the goodbye would say the machine is back. */
+const beat: typeof reportIn = async (options) => (leaving ? undefined : reportIn(options));
 
 // The startup beat marks this machine online at once; the slower inventory waits until the reconcile is done.
 if (process.argv.includes("--once")) {
@@ -365,6 +384,8 @@ const filePrunes = () => api("prune.file", { everyDays: ops.config.factory.testP
 const hourlyPrunes = everyAtMost(3_600_000, filePrunes);
 void serial("prunes", filePrunes);
 setInterval(() => {
+  // Nothing new is started by a runner that is about to stop.
+  if (leaving) return;
   void serial("tick", async () => {
     const result = { ...(await tick()), ...(await launchAndAnnounce()) };
     const cleaned = await hourlyCleanup();
@@ -397,3 +418,4 @@ if (process.send) {
   });
   process.once("disconnect", () => shutDown("supervisor gone"));
 }
+mayLeave = true;
