@@ -36,7 +36,7 @@ export async function filePrunes({ db, me }: Ctx, { everyDays, at }: z.output<ty
       const [blocking] = await db
         .select({ id: tasks.id })
         .from(tasks)
-        .where(and(taggedFor(repo, PRUNE_TAG), or(notInArray(tasks.status, ["done", "failed", "canceled"]), gte(tasks.created_at, new Date(at.getTime() - everyMs)))))
+        .where(and(await taggedFor(db, repo, PRUNE_TAG), or(notInArray(tasks.status, ["done", "failed", "canceled"]), gte(tasks.created_at, new Date(at.getTime() - everyMs)))))
         .limit(1);
       if (blocking) continue;
       filed.push((await createBoardAdapter(async () => db).file!(pruneDraft(pruneTaskId(repo, everyMs, at), repo, mode))).key);

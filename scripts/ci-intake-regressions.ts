@@ -399,6 +399,11 @@ const skipped = (result: { skipped?: string; ci?: object }) => result.skipped ??
   await db.insert(repoSettings).values(repoRow("o/busy", { ci_intake: "backlog" }));
   const file = (sha: string, failed: { name: string }[], maxPerDay = 3) => api("ci.file", { repo: "o/busy", sha, branch: "main", failed, maxPerDay, at: new Date() });
   assert.ok("filed" in (await file(SHA(1), [{ name: "build" }], 2)));
+  const saved = (await taskOf("o/busy", SHA(1)))!;
+  const named = (repository: string) => db.update(tasks).set({ overrides: { ...saved.overrides, repository: [repository] } }).where(eq(tasks.id, saved.id));
+  await named("busy");
+  assert.deepEqual(await file(SHA(2), [{ name: "build" }], 2), { skipped: "an open CI-failure task covers this repo" }, "also one saved in the panel, which names the repo by its label");
+  await named("o/busy");
   await done("o/busy", SHA(1));
   assert.ok("filed" in (await file(SHA(2), [{ name: "build" }], 2)));
   await done("o/busy", SHA(2));

@@ -57,6 +57,16 @@ try {
   assert.deepEqual((await run(later(0.1))).filed, []);
   assert.deepEqual((await run(later(30))).filed, [], "nothing piles up behind an open task");
 
+  // Saved in the panel, a task names its repo by its label
+  const named = (repository: string) => db.update(tasks).set({ overrides: { ...waiting.overrides, repository: [repository] } }).where(eq(tasks.id, waiting.id));
+  await named("backlog");
+  assert.deepEqual((await run(later(30))).filed, [], "by the name part");
+  await db.update(repoSettings).set({ display_name: "Prune Me" }).where(eq(repoSettings.repo, BACKLOG));
+  await named("prune me");
+  assert.deepEqual((await run(later(30))).filed, [], "by its display name");
+  await db.update(repoSettings).set({ display_name: null }).where(eq(repoSettings.repo, BACKLOG));
+  await named(BACKLOG);
+
   // And not before the interval, however the last one ended
   for (const status of ["done", "failed", "canceled"] as const) {
     await db.update(tasks).set({ status }).where(and(inArray(tasks.id, [waiting.id, started.id])));
